@@ -438,6 +438,116 @@ A -draw 'point 3,3' -blur 0x1 -resize 90x70!
 P.png -draw 'point 3,3' -blur 0x1 -resize 90x70!
 P.gif -draw 'point 3,3' -blur 0x1 -resize 90x70!
 G -draw 'point 3,3' -blur 0x1 -resize 90x70!
+# HDRI clamping: operators that clamp vs keep out-of-range values
+A -level 10%,90% -resize 90x70!
+A -level 10%,90% -blur 0x2
+A -level 10%,90%,1.5 -resize 90x70!
+A -level 10%,90%,1.5 -blur 0x2
+A +level -20%,120% -resize 90x70!
+A -level-colors gray20,gray80 -resize 90x70!
+A -level-colors gray20,gray80 -blur 0x2
+A -linear-stretch 2%x2% -resize 90x70!
+A -linear-stretch 2%x2% -blur 0x2
+A -brightness-contrast 10x20 -resize 90x70!
+A -brightness-contrast 10x20 -blur 0x2
+A -sharpen 0x1 -resize 90x70!
+A -sharpen 0x1 -blur 0x2
+A -unsharp 0x1 -resize 90x70!
+A -unsharp 0x1 -blur 0x2
+A -function polynomial 1.5,0 -resize 90x70!
+A -function polynomial 1.5,0 -blur 0x2
+A -color-matrix 1.5,0,0,0,1.5,0,0,0,1.5 -resize 90x70!
+A -color-matrix 1.5,0,0,0,1.5,0,0,0,1.5 -blur 0x2
+A -edge 1 -resize 90x70!
+A -edge 1 -blur 0x2
+A -rotate 10 +repage -resize 90x70!
+A -rotate 10 -blur 0x2
+A -distort SRT 10 -resize 90x70!
+A -distort SRT 10 -blur 0x2
+A -charcoal 1
+A -shear 5x0
+# follow-on operators after out-of-range values
+A -edge 1 -modulate 110,120
+A -edge 1 -colorspace Gray
+A -edge 1 -auto-level
+A -edge 1 -evaluate multiply 0.5
+A -edge 1 -posterize 4
+A -edge 1 -scale 50%
+A -brightness-contrast 10x20 -modulate 110,120
+A -brightness-contrast 10x20 -colorspace Gray
+A -brightness-contrast 10x20 -auto-level
+A -brightness-contrast 10x20 -evaluate multiply 0.5
+A -brightness-contrast 10x20 -posterize 4
+A -brightness-contrast 10x20 -scale 50%
+# blends with out-of-range inputs (alone and followed by resize)
+A -edge 1 ( +clone -flop ) -compose Over -composite
+A -edge 1 ( +clone -flop ) -compose Over -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Multiply -composite
+A -edge 1 ( +clone -flop ) -compose Multiply -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Screen -composite
+A -edge 1 ( +clone -flop ) -compose Screen -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Overlay -composite
+A -edge 1 ( +clone -flop ) -compose Overlay -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Darken -composite
+A -edge 1 ( +clone -flop ) -compose Darken -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Lighten -composite
+A -edge 1 ( +clone -flop ) -compose Lighten -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Plus -composite
+A -edge 1 ( +clone -flop ) -compose Plus -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Difference -composite
+A -edge 1 ( +clone -flop ) -compose Difference -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Exclusion -composite
+A -edge 1 ( +clone -flop ) -compose Exclusion -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Hard-Light -composite
+A -edge 1 ( +clone -flop ) -compose Hard-Light -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Soft-Light -composite
+A -edge 1 ( +clone -flop ) -compose Soft-Light -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Linear-Light -composite
+A -edge 1 ( +clone -flop ) -compose Linear-Light -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Linear-Burn -composite
+A -edge 1 ( +clone -flop ) -compose Linear-Burn -composite -resize 90x70!
+A -edge 1 ( +clone -flop ) -compose Minus-Src -composite
+A -edge 1 ( +clone -flop ) -compose Minus-Src -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Over -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Over -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Multiply -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Multiply -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Screen -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Screen -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Overlay -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Overlay -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Darken -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Darken -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Lighten -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Lighten -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Plus -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Plus -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Difference -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Difference -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Exclusion -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Exclusion -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Hard-Light -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Hard-Light -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Soft-Light -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Soft-Light -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Linear-Light -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Linear-Light -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Linear-Burn -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Linear-Burn -composite -resize 90x70!
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Minus-Src -composite
+A -brightness-contrast 10x20 ( +clone -flop ) -compose Minus-Src -composite -resize 90x70!
+# palette, gray and alpha inputs with HDRI clamping
+P.png -brightness-contrast 10x20 -resize 90x70!
+P.png -level 10%,90% -resize 90x70!
+P.png -edge 1 -resize 90x70!
+G -brightness-contrast 10x20 -resize 90x70!
+G -level 10%,90% -resize 90x70!
+G -edge 1 -resize 90x70!
+T -brightness-contrast 10x20 -resize 90x70!
+T -level 10%,90% -resize 90x70!
+T -sharpen 0x1 -resize 90x70!
+A ( +clone -edge 1 ) -compose Copy -composite -resize 90x70!
+A -brightness-contrast 10x20 ( -size 120x100 xc:rgba(128,128,128,0.5) ) -compose Difference -composite
 """
 
 

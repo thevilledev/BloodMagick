@@ -267,9 +267,9 @@ priv fn all_finite(s: [f32]) -> bool {
     }
     let s = sum.to_array()
     let g = 1.0f32 / wa
-    dst[0] = clamp(s[0] * g)
-    dst[1] = clamp(s[1] * g)
-    dst[2] = clamp(s[2] * g)
+    dst[0] = s[0] * g
+    dst[1] = s[1] * g
+    dst[2] = s[2] * g
 }
 
 /// Fast interior RGB EWA sampler writing directly to `dst[0..3]`.
@@ -311,9 +311,9 @@ priv fn all_finite(s: [f32]) -> bool {
     }
     let s = sum.to_array()
     let g = 1.0f32 / wa
-    dst[0] = clamp(s[0] * g)
-    dst[1] = clamp(s[1] * g)
-    dst[2] = clamp(s[2] * g)
+    dst[0] = s[0] * g
+    dst[1] = s[1] * g
+    dst[2] = s[2] * g
 }
 
 /// `sample_ewa` for colour images where the ellipse lies well inside the picture, which is nearly
@@ -431,8 +431,8 @@ pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge,
                             }
                         }
                         let px = sample_ewa(from, table, table32, edge, ell, u, v)
-                        for c in 0..n { part[o + c] = clamp(px[c].to_f32()) }
-                        if alpha { part[o + n] = clamp(px[3].to_f32()) }
+                        for c in 0..n { part[o + c] = px[c].to_f32() }
+                        if alpha { part[o + n] = px[3].to_f32() }
                         u += m[0]
                         v += m[3]
                         o += ch
@@ -455,8 +455,8 @@ pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge,
                     let p = source_of(map, (ox + x.to_i64()).to_f64() + 0.5, y.to_f64() + 0.5)
                     let v: [f64; 4] = if p is .Some(at) { sample_ewa(from, table, table32, edge, ellipse_of(at, from.w, from.h), at[0], at[1]) } else { [beyond.r.to_f64(), beyond.g.to_f64(), beyond.b.to_f64(), beyond.a.to_f64()] }
                     let o = k * stride + x * ch
-                    for c in 0..n { part[o + c] = clamp(v[c].to_f32()) }
-                    if alpha { part[o + n] = clamp(v[3].to_f32()) }
+                    for c in 0..n { part[o + c] = v[c].to_f32() }
+                    if alpha { part[o + n] = v[3].to_f32() }
                 }
             }
             left = right

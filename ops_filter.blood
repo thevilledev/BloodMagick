@@ -364,7 +364,6 @@ pub fn sharpen(src: Image, radius: f64, sigma: f64) -> Image needs { std.tasks.T
     let total = 1.0 + g0
     let out = src.clone()
     mix(mut out, ((2.0 + g0) / total).to_f32(), soft, (-1.0 / total).to_f32(), true)
-    par_pixels(mut out, ClampAll {})
     out
 }
 
@@ -384,23 +383,20 @@ pub fn unsharp(src: Image, radius: f64, sigma: f64, gain: f64, threshold: f64) -
         let gv = std.simd.f32x8.splat(g)
         let tv = std.simd.f32x8.splat(t)
         let two = std.simd.f32x8.splat(2.0)
-        let zero = std.simd.f32x8.splat(0.0)
-        let full = std.simd.f32x8.splat(FULL)
         let x: u64 = 0
         while x + 8 <= part.len() {
             let o = std.simd.f32x8.load_slice(r, x)
             let b = std.simd.f32x8.load_slice(part, x)
             let d = o - b
             let res = std.simd.f32x8.select(two * std.simd.f32x8.abs(d) >= tv, o + gv * d, o)
-            let v = std.simd.f32x8.min(std.simd.f32x8.max(res, zero), full)
-            std.simd.f32x8.store_slice(v, mut part, x)
+            std.simd.f32x8.store_slice(res, mut part, x)
             x += 8
         }
         while x < part.len() {
             let o = r[x]
             let d = o - part[x]
             let big = 2.0 * d.abs() >= t
-            part[x] = clamp(if big { o + g * d } else { o })
+            part[x] = if big { o + g * d } else { o }
             x += 1
         }
     }
@@ -415,12 +411,13 @@ pub fn edge_detect(src: Image, radius: f64) -> Image needs { std.tasks.Tasks } {
     let sum = separable(src, k, k)
     let out = src.clone()
     mix(mut out, (w * w).to_f32(), sum, -1.0, false)
-    par_pixels(mut out, ClampAll {})
     out
 }
 
 pub fn charcoal(src: Image, radius: f64, sigma: f64) -> Image needs { std.tasks.Tasks } {
-    let out = blur(edge_detect(src, radius), radius, sigma)
+    let e = edge_detect(src, radius)
+    par_pixels(mut e, ClampAll {})
+    let out = blur(e, radius, sigma)
     normalize(mut out, Channels {})
     apply_tone(mut out, Tone.Negate, Channels {}, false)
     out.to_space(.Gray)

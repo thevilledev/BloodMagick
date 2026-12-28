@@ -60,8 +60,8 @@ pub enum Tone {
     Negate,
     /// Moves `black`..`white` to the full range, then applies a gamma exponent.
     Level { black: f64, scale: f64, gamma: f64 },
-    /// Linear `Level` with `gamma == 1.0`, clamped to `0..=FULL` in one pass.
-    LevelClamp { black: f64, scale: f64 },
+    /// `Level`, clamped to `0..=FULL` in one pass.
+    LevelClamp { black: f64, scale: f64, gamma: f64 },
     /// `+level`: moves the full range to `black`..`white`.
     Unlevel { black: f64, white: f64, gamma: f64 },
     Eval { op: Evaluate, v: f64 },
@@ -81,12 +81,15 @@ pub enum Tone {
             let v = scale * (q.to_f64() - black)
             (65535.0 * gamma_of(v, gamma)).to_f32()
         },
-        .LevelClamp { black, scale } => clamp((65535.0 * (scale * (q.to_f64() - black))).to_f32()),
+        .LevelClamp { black, scale, gamma } => {
+            let v = scale * (q.to_f64() - black)
+            clamp((65535.0 * gamma_of(v, gamma)).to_f32())
+        },
         .Unlevel { black, white, gamma } => (gamma_of(q.to_f64() / 65535.0, gamma) * (white - black) + black).to_f32(),
         .Eval { op, v } => evaluate_one(op, q.to_f64(), v).to_f32(),
-        .Linear { slope, base } => clamp((65535.0 * (slope * (q.to_f64() / 65535.0) + base)).to_f32()),
+        .Linear { slope, base } => (65535.0 * (slope * (q.to_f64() / 65535.0) + base)).to_f32(),
         .Posterize { levels } => {
-            let n = std.f64.floor(q.to_f64() / 65535.0 * (levels - 1.0) + 0.5)
+            let n = std.f64.floor(clamp(q).to_f64() / 65535.0 * (levels - 1.0) + 0.5)
             clamp((65535.0 * n / std.num.max(levels - 1.0, 1.0)).to_f32())
         },
         .Solarize { at } => if q.to_f64() > at { FULL - q } else { q },
@@ -139,8 +142,8 @@ impl Pixel for ToneOp {
     match t {
         .Negate => for i in 0..d.len() { d[i] = FULL - d[i] },
         .Level { black, scale, gamma } => if gamma == 1.0 { for i in 0..d.len() { d[i] = (65535.0 * (scale * (d[i].to_f64() - black))).to_f32() } } else { for i in 0..d.len() { d[i] = tone(t, d[i]) } },
-        .LevelClamp { black, scale } => for i in 0..d.len() { d[i] = clamp((65535.0 * (scale * (d[i].to_f64() - black))).to_f32()) },
-        .Linear { slope, base } => for i in 0..d.len() { d[i] = clamp((65535.0 * (slope * (d[i].to_f64() / 65535.0) + base)).to_f32()) },
+        .LevelClamp { black, scale, gamma } => if gamma == 1.0 { for i in 0..d.len() { d[i] = clamp((65535.0 * (scale * (d[i].to_f64() - black))).to_f32()) } } else { for i in 0..d.len() { d[i] = tone(t, d[i]) } },
+        .Linear { slope, base } => for i in 0..d.len() { d[i] = (65535.0 * (slope * (d[i].to_f64() / 65535.0) + base)).to_f32() },
         .Clamp => for i in 0..d.len() { d[i] = clamp(d[i]) },
         .Through { curve } => for i in 0..d.len() { d[i] = curve.get(d[i]) },
         _ => for i in 0..d.len() { d[i] = tone(t, d[i]) },
@@ -160,7 +163,7 @@ pub fn apply_tone(mut img: Image, move t0: Tone, c0: Channels, alpha_too: bool) 
     let c = c0
     if !c.named { c.a = alpha_too }
     let costly = match t {
-        .Level { gamma, .. } => gamma != 1.0,
+        .Level { gamma, .. } | .LevelClamp { gamma, .. } => gamma != 1.0,
         .Unlevel { gamma, .. } => gamma != 1.0,
         .Eval { op, .. } => match op { .Cosine | .Sine | .Exponential | .InverseLog | .Log | .Pow => true, _ => false },
         _ => false,
@@ -184,9 +187,44 @@ priv fn in_range(img: Image) -> bool {
     true
 }
 
-/// `-level` for a black and white point on the 0 to 65535 scale.
+/// `-level` for a black and white point on the 0 to 65535 scale (unclamped, e.g. `-gamma`, `-auto-level`).
 pub fn level_tone(black: f64, white: f64, gamma: f64) -> Tone {
     Tone.Level { black: black, scale: reciprocal(white - black), gamma: reciprocal(gamma) }
+}
+
+/// `-level`, `-level-colors`, and `-linear-stretch`, clamped to `0..=FULL`.
+pub fn level_clamp_tone(black: f64, white: f64, gamma: f64) -> Tone {
+    Tone.LevelClamp { black: black, scale: reciprocal(white - black), gamma: reciprocal(gamma) }
+}
+
+@derive(Copy) priv struct LevelColoursOp { lo: [f64; 3], scale: [f64; 3], colours: u64, on: bool }
+impl Pixel for LevelColoursOp {
+    @inline fn apply(k: Self, mut p: [f32]) {
+        for c in 0..k.colours {
+            p[c] = if k.on {
+                clamp((65535.0 * (k.scale[c] * (p[c].to_f64() - k.lo[c]))).to_f32())
+            } else {
+                (p[c].to_f64() / 65535.0 * k.scale[c] + k.lo[c]).to_f32()
+            }
+        }
+    }
+}
+
+/// `-level-colors` / `+level-colors` across all colour channels in one pass.
+pub fn level_colours(mut img: Image, a: Colour, b: Colour, on: bool) needs { std.tasks.Tasks } {
+    if !a.is_gray() || !b.is_gray() { img.to_colour() }
+    if a.is_gray() && b.is_gray() {
+        apply_tone(mut img, if on { level_clamp_tone(a.r.to_f64(), b.r.to_f64(), 1.0) } else { Tone.Unlevel { black: a.r.to_f64(), white: b.r.to_f64(), gamma: 1.0 } }, Channels {}, false)
+        return
+    }
+    let lo: [f64; 3] = [a.r.to_f64(), a.g.to_f64(), a.b.to_f64()]
+    let hi: [f64; 3] = [b.r.to_f64(), b.g.to_f64(), b.b.to_f64()]
+    let scale: [f64; 3] = if on {
+        [reciprocal(hi[0] - lo[0]), reciprocal(hi[1] - lo[1]), reciprocal(hi[2] - lo[2])]
+    } else {
+        [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]
+    }
+    par_pixels(mut img, LevelColoursOp { lo: lo, scale: scale, colours: img.colours(), on: on })
 }
 
 pub fn contrast_tone(brightness: f64, contrast: f64) -> Tone {
@@ -315,7 +353,7 @@ pub fn contrast_stretch(mut img: Image, black: f64, white: f64, c: Channels) nee
         let hi = r.1
         if lo != hi {
             let scale = reciprocal(hi.to_f64() - lo.to_f64())
-            apply_tone(mut img, Tone.LevelClamp { black: lo.to_f64(), scale: scale }, c, true)
+            apply_tone(mut img, Tone.LevelClamp { black: lo.to_f64(), scale: scale, gamma: 1.0 }, c, true)
         } else if img.alpha {
             let only = Channels { r: false, g: false, b: false, a: true, named: true }
             apply_tone(mut img, Tone.Clamp, only, false)
@@ -332,7 +370,7 @@ pub fn contrast_stretch(mut img: Image, black: f64, white: f64, c: Channels) nee
         if lo == hi { continue }
         let only = Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }
         let scale = reciprocal(hi.to_f64() - lo.to_f64())
-        apply_tone(mut img, Tone.LevelClamp { black: lo.to_f64(), scale: scale }, only, false)
+        apply_tone(mut img, Tone.LevelClamp { black: lo.to_f64(), scale: scale, gamma: 1.0 }, only, false)
     }
 }
 
@@ -371,7 +409,7 @@ pub fn linear_stretch(mut img: Image, black: f64, white: f64) needs { std.tasks.
         if sum >= white { break }
         hi -= 1
     }
-    apply_tone(mut img, level_tone(lo.to_f64(), hi.to_f64(), 1.0), Channels {}, true)
+    apply_tone(mut img, level_clamp_tone(lo.to_f64(), hi.to_f64(), 1.0), Channels {}, true)
 }
 
 /// The lowest and highest sample of the selected colour channels.
@@ -645,7 +683,7 @@ impl Pixel for MatrixOp {
         let b = p[2].to_f64()
         for c in 0..p.len() {
             let m = k.m[c]
-            p[c] = clamp((m[0] * r + m[1] * g + m[2] * b + m[4] * a + m[5] * 65535.0).to_f32())
+            p[c] = (m[0] * r + m[1] * g + m[2] * b + m[4] * a + m[5] * 65535.0).to_f32()
         }
     }
 }

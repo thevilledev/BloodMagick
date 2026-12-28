@@ -84,6 +84,30 @@ priv fn reaches_outside(m: Compose) -> bool {
 
 priv const EPS_COMPOSE: f64 = 0.000000000001
 
+/// Overlap-clamped blend for modes whose overlap formula clamps inputs in ImageMagick
+/// while keeping the uncovered `rest` contribution unclamped.
+@inline priv fn blend_one_clamped(m: Compose, s: f64, sa: f64, d: f64, da: f64) -> f64 {
+    let rest = s * sa * (1.0 - da) + d * da * (1.0 - sa)
+    let sc = clamp_unit(s)
+    let dc = clamp_unit(d)
+    let overlap = match m {
+        .Screen => sc + dc - sc * dc,
+        .Difference => (sc - dc).abs(),
+        .Exclusion => sc + dc - 2.0 * sc * dc,
+        .LinearBurn => std.num.max(sc + dc - 1.0, 0.0),
+        .LinearLight => std.num.max(2.0 * sc + dc - 1.0, 0.0),
+        .HardLight => if 2.0 * sc < 1.0 { 2.0 * sc * dc } else { 1.0 - 2.0 * (1.0 - sc) * (1.0 - dc) },
+        .SoftLight => {
+            if 2.0 * sc <= 1.0 { dc - (1.0 - 2.0 * sc) * dc * (1.0 - dc) } else {
+                let g = if 4.0 * dc <= 1.0 { ((16.0 * dc - 12.0) * dc + 4.0) * dc } else { std.f64.sqrt(dc) }
+                dc + (2.0 * sc - 1.0) * (g - dc)
+            }
+        },
+        _ => sc + dc - sc * dc,
+    }
+    sa * da * overlap + rest
+}
+
 /// One pixel: `s` over `d`, both as `[r, g, b, a]` from 0 to 1 without premultiplying.
 priv fn blend_pixel(m: Compose, s: [f64; 4], d: [f64; 4], arg: [f64; 4]) -> [f64; 4] {
     let sa = s[3]
@@ -202,9 +226,22 @@ priv fn from_hcl(hue: f64, c: f64, luma: f64) -> (f64, f64, f64) {
     (std.num.clamp(v.0 + m, 0.0, 1.0), std.num.clamp(v.1 + m, 0.0, 1.0), std.num.clamp(v.2 + m, 0.0, 1.0))
 }
 
+/// Modes whose blend formulas clamp their inputs to 0..=1 in ImageMagick.
+priv fn clamps_inputs(m: Compose) -> bool {
+    match m {
+        .Screen | .Difference | .Exclusion | .LinearDodge | .LinearBurn | .LinearLight | .HardLight | .SoftLight => true,
+        _ => false,
+    }
+}
+
 @inline priv fn load_pixel(p: [f32], n: u64, alpha: bool) -> [f64; 4] {
     let r = p[0].to_f64() / 65535.0
     [r, if n < 3 { r } else { p[1].to_f64() / 65535.0 }, if n < 3 { r } else { p[2].to_f64() / 65535.0 }, if alpha { p[n].to_f64() / 65535.0 } else { 1.0 }]
+}
+
+@inline priv fn load_pixel_clamped(p: [f32], n: u64, alpha: bool) -> [f64; 4] {
+    let r = clamp(p[0]).to_f64() / 65535.0
+    [r, if n < 3 { r } else { clamp(p[1]).to_f64() / 65535.0 }, if n < 3 { r } else { clamp(p[2]).to_f64() / 65535.0 }, if alpha { clamp(p[n]).to_f64() / 65535.0 } else { 1.0 }]
 }
 
 /// Draws `src` onto `dst` with its top left corner at (`x`, `y`). `arg` holds the numbers that
@@ -230,6 +267,7 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
     let alpha = dst.alpha
     let n = dst.colours()
     let outside = reaches_outside(m)
+    let clamp_in = clamps_inputs(m)
     let s = src.data.view_of()
     let sch = src.channels
     let sn = src.colours()
@@ -243,23 +281,79 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
     if bottom <= top { return }
     let rows = rows_per((bottom - top) * stride * 2, stride)
     let quick = m == .Over && n == sn && !alpha
+    let full_copy = m == .Copy && x >= 0 && y >= 0 && x + sw <= w.to_i64() && y + sh <= dst.h.to_i64()
+    let clamp_translucent = clamp_in && (salpha || alpha) && m != .LinearDodge
     std.tasks.par_for_chunks_mut<f32>(mut dst.data.slice_mut(top * stride, bottom * stride), rows * stride) { i: u64, mut part: [f32] =>
         each_row(mut part, stride, top + i * rows) { r: u64, mut row: [f32] =>
             let sy = r.to_i64() - y
             let in_y = sy >= 0 && sy < sh
             let a = if outside { 0 } else { std.num.clamp(x, 0, w.to_i64()).to_u64() }
             let b = if outside { w } else { std.num.clamp(x + sw, 0, w.to_i64()).to_u64() }
+            if full_copy {
+                for c in a..b {
+                    let sx = c.to_i64() - x
+                    if !(in_y && sx >= 0 && sx < sw) { continue }
+                    let at = (sy * sw + sx).to_u64() * sch
+                    let o = c * ch
+                    if sn < 3 { for j in 0..n { row[o + j] = s[at] } }
+                    else { for j in 0..std.num.min(n, sn) { row[o + j] = s[at + j] } }
+                    if alpha { row[o + n] = if salpha { s[at + sn] } else { FULL } }
+                }
+                return
+            }
+            if quick {
+                for c in a..b {
+                    let sx = c.to_i64() - x
+                    let inside = in_y && sx >= 0 && sx < sw
+                    let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
+                    let o = c * ch
+                    let k = if salpha { clamp(s[at + sn]) / FULL } else { 1.0 }
+                    if k >= 1.0 { for j in 0..n { row[o + j] = clamp(s[at + j]) } }
+                    else if k > 0.0 { for j in 0..n { row[o + j] = clamp(s[at + j] * k + row[o + j] * (1.0 - k)) } }
+                    else { for j in 0..n { row[o + j] = clamp(row[o + j]) } }
+                }
+                return
+            }
+            if clamp_translucent {
+                for c in a..b {
+                    let sx = c.to_i64() - x
+                    let inside = in_y && sx >= 0 && sx < sw
+                    let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
+                    let o = c * ch
+                    let none: [f64; 4] = [0.0; 4]
+                    let p = if inside { load_pixel(s[at..at + sch], sn, salpha) } else { none }
+                    let q = load_pixel(row[o..o + ch], n, alpha)
+                    let sa = clamp_unit(p[3])
+                    let da = clamp_unit(q[3])
+                    let aa = sa + da - sa * da
+                    for j in 0..n {
+                        let v = if aa <= 0.0 { 0.0 } else { blend_one_clamped(m, p[j], sa, q[j], da) / aa }
+                        row[o + j] = clamp((v * 65535.0).to_f32())
+                    }
+                    if alpha { row[o + n] = clamp((aa * 65535.0).to_f32()) }
+                }
+                return
+            }
+            if clamp_in {
+                for c in a..b {
+                    let sx = c.to_i64() - x
+                    let inside = in_y && sx >= 0 && sx < sw
+                    let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
+                    let o = c * ch
+                    let none: [f64; 4] = [0.0; 4]
+                    let p = if inside { load_pixel_clamped(s[at..at + sch], sn, salpha) } else { none }
+                    let q = load_pixel_clamped(row[o..o + ch], n, alpha)
+                    let v = blend_pixel(m, p, q, arg)
+                    for j in 0..n { row[o + j] = clamp((v[j] * 65535.0).to_f32()) }
+                    if alpha { row[o + n] = clamp((v[3] * 65535.0).to_f32()) }
+                }
+                return
+            }
             for c in a..b {
                 let sx = c.to_i64() - x
                 let inside = in_y && sx >= 0 && sx < sw
                 let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
                 let o = c * ch
-                if quick {
-                    let k = if salpha { s[at + sn] / FULL } else { 1.0 }
-                    if k >= 1.0 { for j in 0..n { row[o + j] = s[at + j] } }
-                    else if k > 0.0 { for j in 0..n { row[o + j] = s[at + j] * k + row[o + j] * (1.0 - k) } }
-                    continue
-                }
                 if !inside && m != .Src {
                     // Outside the overlay these modes clear alpha, and `Clear` colours too.
                     if m == .Clear { for j in 0..n { row[o + j] = 0.0 } }
@@ -270,8 +364,8 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
                 let p = if inside { load_pixel(s[at..at + sch], sn, salpha) } else { none }
                 let q = load_pixel(row[o..o + ch], n, alpha)
                 let v = blend_pixel(m, p, q, arg)
-                for j in 0..n { row[o + j] = (v[j] * 65535.0).to_f32() }
-                if alpha { row[o + n] = (v[3] * 65535.0).to_f32() }
+                for j in 0..n { row[o + j] = clamp((v[j] * 65535.0).to_f32()) }
+                if alpha { row[o + n] = clamp((v[3] * 65535.0).to_f32()) }
             }
         }
     }
