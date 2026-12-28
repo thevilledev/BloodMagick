@@ -218,7 +218,7 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
         if std.bytes.eq(kind, b"VP8X") && b.len() >= 10 {
             canvas_w = le24(b, 4) + 1
             canvas_h = le24(b, 7) + 1
-            if canvas_w > 16_383 || canvas_h > 16_383 || canvas_w * canvas_h * 4 > MAX_SAMPLES {
+            if canvas_w > MAX_SAMPLES / 4 || canvas_h > MAX_SAMPLES / 4 / canvas_w {
                 fail Stop.Say("WebP canvas exceeds the size limit")
             }
         } else if std.bytes.eq(kind, b"ANIM") && b.len() >= 6 {
