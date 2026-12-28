@@ -24,9 +24,9 @@ example in what `compare -metric AE` counts. Everything here ran on x86-64.
 
 These stop with an error:
 
-- **Formats:** reading PDF, PostScript, HEIC, AVIF, JPEG XL, camera raw and MIFF.
+- **Formats:** reading PDF, PostScript, HEIC, AVIF, JPEG XL, and camera raw.
 - **Rarer operators:** `-liquid-rescale`, `-fft`, `-kuwahara`, `-paint`, `-polaroid`, `-shade`, `-sketch`, and `-spread`.
-- **Built-in pictures:** `rose:`, `logo:` and `plasma:`.
+- **Built-in pictures:** `wizard:`, `granite:`, and `netscape:`.
 
 These are accepted but do nothing: options about displays, logging and limits, and
 `-quantize`, `-endian`, `-attenuate`, `-style`, `-weight` and `-stretch`. For a bold font,
