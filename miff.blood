@@ -83,6 +83,8 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
         let rows: u64 = 0
         let depth: u64 = 8
         let matte = false
+        let pseudo = false
+        let ncolors: u64 = 0
         let sp: Space = .Srgb
         let is_float = false
         let comp = "none"
@@ -134,6 +136,8 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
                 val = std.text.from_utf8_lossy(d[vs..at])
             }
             match key {
+                "class" => { pseudo = std.text.ascii_lower_str(val) == "pseudoclass" },
+                "colors" => { ncolors = miff_parse_u64(val) },
                 "columns" => { cols = miff_parse_u64(val) },
                 "rows" => { rows = miff_parse_u64(val) },
                 "depth" => { depth = miff_parse_u64(val) },
@@ -191,9 +195,26 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
             }
         }
 
-        // Decode pixel bytes.
+        // Read palette for PseudoClass images (3 RGB channels * ncolors * bpp).
         let bpp = depth / 8
-        let raw_len = cols * rows * ch * bpp
+        let palette: Vec<f32> = []
+        if pseudo {
+            if ncolors == 0 || ncolors > 65536 { fail Stop.Say("MIFF: invalid PseudoClass color count $ncolors") }
+            let pal_bytes = ncolors * 3 * bpp
+            if pal_bytes > d.len() - at { fail Stop.Say("MIFF: truncated colormap") }
+            for i in 0..ncolors * 3 {
+                let s: f32 = if depth == 8 { d[at + i].to_f32() * 257.0 }
+                    else if depth == 16 { miff_be16(d, at + i * 2).to_f32() }
+                    else if is_float { f32.from_bits(miff_be32(d, at + i * 4)) * FULL }
+                    else { (miff_be32(d, at + i * 4).to_f64() / 4294967295.0 * 65535.0).to_f32() }
+                palette.push(s)
+            }
+            at += pal_bytes
+        }
+
+        // Decode pixel bytes.
+        let idx_bytes: u64 = if ncolors <= 256 { 1 } else { 2 }
+        let raw_len = if pseudo { cols * rows * (idx_bytes + (if matte { bpp } else { 0 })) } else { cols * rows * ch * bpp }
         let pixels: Vec<u8> = []
         if comp == "none" || comp == "undefined" || comp.len() == 0 {
             if raw_len > d.len() - at { fail Stop.Say("MIFF: truncated pixel data") }
@@ -223,8 +244,9 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
             fail Stop.Say("MIFF: unsupported compression '$comp'")
         }
 
-        let img = Image.blank(cols, rows, ch, matte, std.num.min(depth, 16))
-        img.space = sp
+        let out_ch = if pseudo { 3 + (if matte { 1 } else { 0 }) } else { ch }
+        let img = Image.blank(cols, rows, out_ch, matte, std.num.min(depth, 16))
+        img.space = if pseudo { .Srgb } else { sp }
         img.page = page
         img.meta.format = "MIFF"
         img.meta.delay = delay
@@ -235,20 +257,40 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
         img.meta.exif = exif
         img.meta.xmp = xmp
         img.meta.props = props
-        let total = cols * rows * ch
-        if depth == 8 {
-            for i in 0..total { img.data[i] = pixels[i].to_f32() * 257.0 }
-        } else if depth == 16 {
-            for i in 0..total { img.data[i] = miff_be16(pixels, i * 2).to_f32() }
-        } else if is_float {
-            for i in 0..total {
-                let bits = miff_be32(pixels, i * 4)
-                img.data[i] = f32.from_bits(bits) * FULL
+        if pseudo {
+            let stride = idx_bytes + (if matte { bpp } else { 0 })
+            for i in 0..cols * rows {
+                let po = i * stride
+                let idx = if idx_bytes == 1 { pixels[po].to_u64() } else { miff_be16(pixels, po) }
+                let ci = std.num.min(idx, ncolors - 1) * 3
+                let o = i * out_ch
+                img.data[o] = palette[ci]
+                img.data[o + 1] = palette[ci + 1]
+                img.data[o + 2] = palette[ci + 2]
+                if matte {
+                    let ao = po + idx_bytes
+                    img.data[o + 3] = if depth == 8 { pixels[ao].to_f32() * 257.0 }
+                        else if depth == 16 { miff_be16(pixels, ao).to_f32() }
+                        else if is_float { f32.from_bits(miff_be32(pixels, ao)) * FULL }
+                        else { (miff_be32(pixels, ao).to_f64() / 4294967295.0 * 65535.0).to_f32() }
+                }
             }
         } else {
-            for i in 0..total {
-                let v = miff_be32(pixels, i * 4).to_f64() / 4294967295.0
-                img.data[i] = (v * 65535.0).to_f32()
+            let total = cols * rows * ch
+            if depth == 8 {
+                for i in 0..total { img.data[i] = pixels[i].to_f32() * 257.0 }
+            } else if depth == 16 {
+                for i in 0..total { img.data[i] = miff_be16(pixels, i * 2).to_f32() }
+            } else if is_float {
+                for i in 0..total {
+                    let bits = miff_be32(pixels, i * 4)
+                    img.data[i] = f32.from_bits(bits) * FULL
+                }
+            } else {
+                for i in 0..total {
+                    let v = miff_be32(pixels, i * 4).to_f64() / 4294967295.0
+                    img.data[i] = (v * 65535.0).to_f32()
+                }
             }
         }
         out.push(img)
