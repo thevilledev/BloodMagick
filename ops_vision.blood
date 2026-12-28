@@ -552,8 +552,15 @@ pub fn subimage_search(haystack: Image, needle: Image) -> (u64, u64, f64, f64) n
     b.to_space(.Srgb)
     a.to_colour()
     b.to_colour()
-    a.drop_alpha()
-    b.drop_alpha()
+    let cmp_ch: u64 = if a.alpha || b.alpha {
+        a.add_alpha()
+        b.add_alpha()
+        4
+    } else {
+        a.drop_alpha()
+        b.drop_alpha()
+        3
+    }
     let sw = a.w - b.w + 1
     let sh = a.h - b.h + 1
     let av = a.data.view_of()
@@ -562,29 +569,22 @@ pub fn subimage_search(haystack: Image, needle: Image) -> (u64, u64, f64, f64) n
     let bw = b.w
     let bh = b.h
     let row_best_err = Vec.filled<f64>(sh, 1.0e30)
-    let row_best_x = Vec.filled<u64>(sh, 0)
     std.tasks.par_for_chunks_mut<f64>(mut row_best_err, 1) { sy: u64, mut part: [f64] =>
         let best_e = 1.0e30
-        let best_x: u64 = 0
         for sx in 0..sw {
             let sse: f64 = 0.0
             for ny in 0..bh {
-                let ao = ((sy + ny) * aw + sx) * 3
-                let bo = ny * bw * 3
-                for k in 0..bw * 3 {
+                let ao = ((sy + ny) * aw + sx) * cmp_ch
+                let bo = ny * bw * cmp_ch
+                for k in 0..bw * cmp_ch {
                     let d = av[ao + k].to_f64() - bv[bo + k].to_f64()
                     sse += d * d
                 }
                 if sse >= best_e { break }
             }
-            if sse < best_e {
-                best_e = sse
-                best_x = sx
-            }
+            if sse < best_e { best_e = sse }
         }
         part[0] = best_e
-        // Store best_x in a separate pass below if needed; wait — we compute it cleanly below.
-        let _ = best_x
     }
     let best_y: u64 = 0
     let best_sse = row_best_err[0]
@@ -600,9 +600,9 @@ pub fn subimage_search(haystack: Image, needle: Image) -> (u64, u64, f64, f64) n
     for sx in 0..sw {
         let sse: f64 = 0.0
         for ny in 0..bh {
-            let ao = ((best_y + ny) * aw + sx) * 3
-            let bo = ny * bw * 3
-            for k in 0..bw * 3 {
+            let ao = ((best_y + ny) * aw + sx) * cmp_ch
+            let bo = ny * bw * cmp_ch
+            for k in 0..bw * cmp_ch {
                 let d = av[ao + k].to_f64() - bv[bo + k].to_f64()
                 sse += d * d
             }
@@ -613,8 +613,7 @@ pub fn subimage_search(haystack: Image, needle: Image) -> (u64, u64, f64, f64) n
             best_x = sx
         }
     }
-    let _ = row_best_x
-    let abs_rmse = std.f64.sqrt(best_sse / (bw * bh * 3).to_f64())
+    let abs_rmse = std.f64.sqrt(best_sse / (bw * bh * cmp_ch).to_f64())
     let norm_rmse = abs_rmse / 65535.0
     (best_x, best_y, abs_rmse, norm_rmse)
 }
