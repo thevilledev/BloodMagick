@@ -484,8 +484,7 @@ priv fn compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     if subimage {
         let res = subimage_search(e.images[0], e.images[1])?
         std.sys.Stdio.write_err_bytes("${six(res.2)} (${six(res.3)}) @ ${res.0},${res.1}") catch { std.sys.IoError { .. } => { fail Stop.Say("unable to write comparison metric") } }
-        let patches = crop(e.images[0], "${e.images[1].w}x${e.images[1].h}+${res.0}+${res.1}", .NorthWest)?
-        let patch = if patches.len() > 0 { patches[0].clone() } else { e.images[0].clone() }
+        let patch = slice_patch(e.images[0], res.0, res.1, e.images[1].w, e.images[1].h)
         e.images = [marked_difference(patch, e.images[1], high, lowlight, e.st.fuzz)]
         e.store(args[last])?
         return if res.3 > 0.0000001 { 1 } else { 0 }

@@ -125,5 +125,26 @@ test "vision operators: clahe, local-contrast, selective-blur, canny, connected-
         let patches = crop(img, "6x6+5+5", .NorthWest)?
         let found = subimage_search(img, patches[0])?
         assert found.0 == 5 && found.1 == 5 && found.3 < 0.0001
+
+        // Subimage search distinguishes alpha differences even when RGB matches
+        let a_img = img.clone()
+        a_img.add_alpha()
+        for i in 0..16 * 16 { a_img.data[i * 4 + 3] = 0.0 }
+        let alpha_found = subimage_search(a_img, patches[0])?
+        assert alpha_found.3 > 0.4
+
+        // Write-mask protects pixels even when an operator adds an alpha channel
+        let trans = img.clone()
+        trans.add_alpha()
+        for i in 0..16 * 16 { trans.data[i * 4 + 3] = 0.0 }
+        apply_write_mask(mut trans, img, make_write_mask(mask))
+        assert (trans.data[3] - FULL).abs() < 1.0
+        assert trans.data[15 * 4 + 3].abs() < 1.0
+
+        // slice_patch ignores virtual page offset
+        let paged = img.clone()
+        paged.page = Page { w: 100, h: 100, x: 40, y: 40 }
+        let sp = slice_patch(paged, 5, 5, 6, 6)
+        assert (sp.data[0] - 50000.0).abs() < 1.0
     }
 }

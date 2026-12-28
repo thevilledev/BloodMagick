@@ -639,3 +639,20 @@ pub fn subimage_search(haystack: Image, needle: Image) -> (u64, u64, f64, f64) n
     let norm_rmse = abs_rmse / 65535.0
     (best_x, best_y, abs_rmse, norm_rmse)
 }
+
+/// Extracts an exact pixel-relative rectangle `(x0, y0, pw, ph)` from `src`, ignoring virtual canvas page offsets.
+pub fn slice_patch(src: Image, x0: u64, y0: u64, pw: u64, ph: u64) -> Image {
+    let out = src.like(pw, ph)
+    let ch = src.channels
+    let sv = src.data.view_of()
+    for y in 0..ph {
+        let sy = std.num.min(y0 + y, src.h - 1)
+        for x in 0..pw {
+            let sx = std.num.min(x0 + x, src.w - 1)
+            let so = (sy * src.w + sx) * ch
+            let do_ = (y * pw + x) * ch
+            for c in 0..ch { out.data[do_ + c] = sv[so + c] }
+        }
+    }
+    out
+}
