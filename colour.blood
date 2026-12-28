@@ -312,7 +312,7 @@ priv fn encode_pixel(mut p: [f32], space: Space, curve: Curve) {
             p[1] = (-0.1687367 * r - 0.331264 * g + 0.5 * b + 32767.5).to_f32()
             p[2] = (0.5 * r - 0.418688 * g - 0.081312 * b + 32767.5).to_f32()
         },
-        .Srgb | .Gray | .LinearGray => {},
+        .Srgb | .Gray | .LinearGray | .Cmyk => {},
     }
 }
 
@@ -354,7 +354,7 @@ priv fn decode_pixel(mut p: [f32], space: Space, curve: Curve) {
             p[1] = (y - 0.34413567816504303521 * u - 0.71413649331646789076 * v).to_f32()
             p[2] = (y + 1.7719999994750401 * u).to_f32()
         },
-        .Srgb | .Gray | .LinearGray => {},
+        .Srgb | .Gray | .LinearGray | .Cmyk => {},
     }
 }
 
@@ -392,6 +392,42 @@ impl Recast for ToGray {
     }
 }
 
+@derive(Copy) priv struct FromCmyk { alpha: bool }
+impl Recast for FromCmyk {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        let inv = 1.0 / 65535.0
+        let k_rem = 1.0 - clamp_unit(s[3].to_f64() * inv)
+        d[0] = ((1.0 - clamp_unit(s[0].to_f64() * inv)) * k_rem * 65535.0).to_f32()
+        d[1] = ((1.0 - clamp_unit(s[1].to_f64() * inv)) * k_rem * 65535.0).to_f32()
+        d[2] = ((1.0 - clamp_unit(s[2].to_f64() * inv)) * k_rem * 65535.0).to_f32()
+        if k.alpha { d[3] = s[4] }
+    }
+}
+
+@derive(Copy) priv struct ToCmyk { alpha: bool }
+impl Recast for ToCmyk {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        let inv = 1.0 / 65535.0
+        let c = 1.0 - clamp_unit(s[0].to_f64() * inv)
+        let m = 1.0 - clamp_unit(s[1].to_f64() * inv)
+        let y = 1.0 - clamp_unit(s[2].to_f64() * inv)
+        let kk = std.num.min(c, std.num.min(m, y))
+        if kk >= 1.0 - 1e-12 {
+            d[0] = 0.0
+            d[1] = 0.0
+            d[2] = 0.0
+            d[3] = FULL
+        } else {
+            let scale = 65535.0 / (1.0 - kk)
+            d[0] = ((c - kk) * scale).to_f32()
+            d[1] = ((m - kk) * scale).to_f32()
+            d[2] = ((y - kk) * scale).to_f32()
+            d[3] = (kk * 65535.0).to_f32()
+        }
+        if k.alpha { d[4] = s[3] }
+    }
+}
+
 /// Converts the pixels to another colour space, by way of sRGB.
 pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
     if img.space == to { return }
@@ -400,6 +436,10 @@ pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
         .LinearGray => {
             par_pixels(mut img, Bend { curve: Curve.new({ x => from_linear(x) }) })
             img.space = .Gray
+        },
+        .Cmyk => {
+            par_recast(mut img, if img.alpha { 4 } else { 3 }, FromCmyk { alpha: img.alpha })
+            img.space = .Srgb
         },
         _ => {
             par_pixels(mut img, Decode { space: img.space, curve: Curve.new({ x => from_linear(x) }) })
@@ -420,6 +460,11 @@ pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
     }
     img.to_colour()
     if to == .Srgb { return }
+    if to == .Cmyk {
+        par_recast(mut img, if img.alpha { 5 } else { 4 }, ToCmyk { alpha: img.alpha })
+        img.space = .Cmyk
+        return
+    }
     par_pixels(mut img, Encode { space: to, curve: Curve.new({ x => to_linear(x) }) })
     img.space = to
 }
@@ -435,6 +480,7 @@ pub fn space_named(name: str) -> Option<Space> {
         "lab" | "cielab" => .Some(.Lab),
         "xyz" => .Some(.Xyz),
         "ycbcr" | "yuv" | "rec601ycbcr" => .Some(.YCbCr),
+        "cmyk" => .Some(.Cmyk),
         _ => .None,
     }
 }
@@ -442,6 +488,6 @@ pub fn space_named(name: str) -> Option<Space> {
 pub fn space_name(s: Space) -> str {
     match s {
         .Srgb => "sRGB", .Gray => "Gray", .Linear => "RGB", .LinearGray => "LinearGray", .Hsl => "HSL",
-        .Hsb => "HSB", .Lab => "CIELab", .Xyz => "XYZ", .YCbCr => "YCbCr",
+        .Hsb => "HSB", .Lab => "CIELab", .Xyz => "XYZ", .YCbCr => "YCbCr", .Cmyk => "CMYK",
     }
 }

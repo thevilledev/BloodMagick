@@ -2,8 +2,8 @@
 /// is full intensity, interleaved, top row first. Alpha, when present, is the last channel.
 namespace bloodmagick
 
-/// What the colour samples mean. Gray spaces have one colour channel, the others three.
-@derive(Copy, Eq, Show) pub enum Space { Srgb, Gray, Linear, LinearGray, Hsl, Hsb, Lab, Xyz, YCbCr }
+/// What the colour samples mean. Gray spaces have one colour channel, CMYK has four, the others three.
+@derive(Copy, Eq, Show) pub enum Space { Srgb, Gray, Linear, LinearGray, Hsl, Hsb, Lab, Xyz, YCbCr, Cmyk }
 
 /// The virtual canvas an image sits on: `-page`, and what `-crop` leaves behind.
 @derive(Copy, Eq, Show) pub struct Page { pub w: u64 = 0, pub h: u64 = 0, pub x: i64 = 0, pub y: i64 = 0 }

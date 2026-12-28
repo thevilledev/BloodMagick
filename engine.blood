@@ -127,9 +127,20 @@ pub fn Engine.setting(mut e: Engine, opt: str, value: str) -> bool fails { Stop 
         "metric" => { e.st.metric = low },
         "seed" => { e.st.seed = std.num.max(whole_number(opt, value)?, 1).to_u64() },
         "path" => { e.st.path = value.clone() },
+        "intent" => {
+            e.st.intent = if !on { .Perceptual } else {
+                match low {
+                    "perceptual" => .Perceptual,
+                    "relative" | "relative-colorimetric" => .RelativeColorimetric,
+                    "saturation" => .Saturation,
+                    "absolute" | "absolute-colorimetric" => .AbsoluteColorimetric,
+                    _ => { fail Stop.Say("unrecognized rendering intent '$value'") },
+                }
+            }
+        },
         // Accepted for compatibility: they change speed, logging or a display, never the pixels.
         "monitor" | "regard-warnings" | "synchronize" | "taint" | "limit" | "debug" | "log" | "respect-parentheses" | "respect-parenthesis" | "ping" | "endian" | "colormap" | "treedepth" | "attenuate" | "bench"
-        | "precision" | "support" | "orient-none" | "direction" | "encoding" | "display" | "remote" | "window" | "text-font" | "style" | "stretch" | "weight" | "noop" | "black-point-compensation" | "intent" | "concurrent"
+        | "precision" | "support" | "orient-none" | "direction" | "encoding" | "display" | "remote" | "window" | "text-font" | "style" | "stretch" | "weight" | "noop" | "black-point-compensation" | "concurrent"
         | "interpolate" | "quantize" | "illuminant" | "red-primary" | "green-primary" | "blue-primary" | "white-point" | "foreground" | "iconic" | "iconGeometry" | "immutable" | "name" | "pause" | "update" | "view" | "visual" | "silent"
         | "snaps" | "backdrop" | "shared-memory" | "use-pixmap" | "window-group" | "affinity" | "preview" | "duration" => {},
         "caption" | "title" => { e.st.defines.insert(name, value.clone()) },
@@ -845,7 +856,7 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
             return .Some(quantize(img, n, s.dither).expand(img))
         },
         "ordered-dither" => ordered_dither(mut img, value)?,
-        "colorspace" => { let .Some(k) = space_named(if on { value } else { "srgb" }) else { if std.text.ascii_lower_str(value) == "cmyk" { fail Stop.Say("CMYK images aren't supported") }; fail Stop.Say("unrecognized colorspace '$value'") }; img.to_space(k) },
+        "colorspace" => { let .Some(k) = space_named(if on { value } else { "srgb" }) else { fail Stop.Say("unrecognized colorspace '$value'") }; img.to_space(k) },
         "type" => {
             match std.text.ascii_lower_str(value) {
                 "grayscale" => img.to_space(.Gray), "grayscalealpha" => { img.to_space(.Gray); img.add_alpha() }, "bilevel" => bilevel(mut img),
@@ -855,7 +866,7 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
         "alpha" | "matte" => alpha_option(mut img, if name == "matte" { if on { "set" } else { "off" } } else { value }, s)?,
         "noise" => { if on { let r = std.num.max(nth(v, 0, 1.0).to_u64(), 1); return .Some(statistic(img, "median", r, r)?) }; add_noise(mut img, value, s.seed + index)? },
         "strip" => strip(mut img, false),
-        "profile" => profile(mut img, value, on)?,
+        "profile" => profile(mut img, value, on, s)?,
         "unique-colors" | "unique" => {
             let px = packed_pixels(img)
             let p = few_colours(px, 1_000_000) ?? []
@@ -934,7 +945,61 @@ pub fn strip(mut img: Image, thumbnail: bool) {
     }
 }
 
-priv fn profile(mut img: Image, value: str, on: bool) needs { std.sys.Fs } fails { Stop } {
+priv fn icc_error(e: incantation.icc.Error) -> Stop {
+    match e {
+        .Malformed => Stop.Say("corrupt ICC profile"),
+        .Unsupported => Stop.Say("unsupported ICC profile format"),
+        .IncompatibleProfiles => Stop.Say("incompatible ICC profiles for conversion"),
+    }
+}
+
+priv fn space_for_icc(cs: incantation.icc.ColorSpace) -> Space {
+    match cs {
+        .Gray => .Gray,
+        .Cmyk => .Cmyk,
+        .Xyz => .Xyz,
+        .Lab => .Lab,
+        .Rgb => .Srgb,
+    }
+}
+
+/// Converts `img` pixels from `src_bytes` ICC profile to `dst_bytes` ICC profile using `intent`.
+pub fn apply_icc_transform(mut img: Image, src_bytes: [u8], dst_bytes: [u8], intent: incantation.icc.Intent) needs { std.tasks.Tasks } fails { Stop } {
+    let src_prof = incantation.icc.parse(src_bytes) catch { e => { fail icc_error(e) } }
+    let dst_prof = incantation.icc.parse(dst_bytes) catch { e => { fail icc_error(e) } }
+    let t = incantation.icc.Transform.new(src_prof, dst_prof, intent) catch { e => { fail icc_error(e) } }
+
+    let want_src = space_for_icc(src_prof.color_space)
+    if img.space != want_src { img.to_space(want_src) }
+
+    let src_ch = img.channels
+    let dst_base = dst_prof.color_space.channels()
+    let dst_ch = dst_base + (if img.alpha { 1 } else { 0 })
+    if src_ch == dst_ch {
+        let stride = img.w * src_ch
+        let rows = rows_per(img.data.len(), stride)
+        std.tasks.par_for_chunks_mut<f32>(mut img.data, rows * stride) { _: u64, mut part: [f32] =>
+            t.apply_interleaved_f32(mut part, src_ch, FULL)
+        }
+    } else {
+        let out = Vec.filled<f32>(img.w * img.h * dst_ch, 0.0)
+        let src_view = img.data.view_of()
+        let dst_stride = img.w * dst_ch
+        let rows = rows_per(out.len(), dst_stride)
+        let alpha = img.alpha
+        std.tasks.par_for_chunks_mut<f32>(mut out, rows * dst_stride) { i: u64, mut part: [f32] =>
+            let r_count = part.len() / dst_stride
+            let src_start = i * rows * img.w * src_ch
+            let src_end = src_start + r_count * img.w * src_ch
+            t.convert_interleaved_f32(src_view[src_start..src_end], src_ch, mut part, dst_ch, alpha, FULL)
+        }
+        img.data = out
+        img.channels = dst_ch
+    }
+    img.space = space_for_icc(dst_prof.color_space)
+}
+
+priv fn profile(mut img: Image, value: str, on: bool, s: Settings) needs { std.sys.Fs, std.tasks.Tasks } fails { Stop } {
     let low = std.text.ascii_lower_str(value)
     if !on {
         for name in low.split(",") {
@@ -951,8 +1016,9 @@ priv fn profile(mut img: Image, value: str, on: bool) needs { std.sys.Fs } fails
     match e {
         "exif" => { img.meta.exif = d }, "xmp" => { img.meta.xmp = d }, "iptc" => { img.meta.iptc = d },
         _ => {
-            // Attaching a profile is exact. Converting between two needs a colour engine.
-            if img.meta.icc.len() > 0 && img.meta.icc != d { fail Stop.Say("converting between color profiles isn't supported: use +profile icm first to replace it") }
+            if img.meta.icc.len() > 0 && img.meta.icc != d {
+                apply_icc_transform(mut img, img.meta.icc, d, s.intent)?
+            }
             img.meta.icc = d
         },
     }
