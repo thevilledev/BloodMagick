@@ -369,8 +369,10 @@ priv fn nth_num(v: Vec<Num>, i: u64) -> u64 { if i < v.len() { v[i].v.to_u64() }
 priv fn alike_pair(a0: Image, b0: Image) -> (Image, Image) needs { std.tasks.Tasks } {
     let a = a0.clone()
     let b = b0.clone()
-    if a.space == .Cmyk && b.space != .Cmyk { a.to_space(.Srgb) }
-    if b.space == .Cmyk && a.space != .Cmyk { b.to_space(.Srgb) }
+    if a.space != b.space && (a.space == .Cmyk || b.space == .Cmyk) {
+        a.to_space(.Srgb)
+        b.to_space(.Srgb)
+    }
     if !a.is_gray() || !b.is_gray() { a.to_colour(); b.to_colour() }
     if a.alpha || b.alpha { a.add_alpha(); b.add_alpha() }
     (a, b)
