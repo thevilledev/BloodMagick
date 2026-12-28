@@ -112,7 +112,7 @@ test "vision operators: clahe, local-contrast, selective-blur, canny, connected-
         let after = solid(16, 16, WHITE)
         after.to_colour()
         after.drop_alpha()
-        apply_write_mask(mut after, img, mask)
+        apply_write_mask(mut after, img, make_write_mask(mask))
         assert (after.data[0] - 5000.0).abs() < 1.0
         assert (after.data[15 * 3] - FULL).abs() < 1.0
 

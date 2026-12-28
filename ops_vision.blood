@@ -21,15 +21,28 @@ pub fn interpolate_named(name: str) -> Option<Interpolate> {
     }
 }
 
+/// Extracts a grayscale [0, 1] write-mask from `src` (white = 1.0 protects, black = 0.0 writes).
+pub fn make_write_mask(src: Image) -> WriteMask {
+    let n = src.w * src.h
+    let data = Vec.filled<f32>(n, 0.0)
+    let ch = src.channels
+    let is_gray = src.is_gray()
+    let sv = src.data.view_of()
+    for i in 0..n {
+        let o = i * ch
+        let mval: f64 = if is_gray { sv[o].to_f64() } else { luma(sv[o], sv[o + 1], sv[o + 2]) }
+        data[i] = clamp_unit(mval / 65535.0).to_f32()
+    }
+    WriteMask { w: src.w, h: src.h, data }
+}
+
 /// Blends `after` with `before` using `mask` (ImageMagick write-mask semantics: white protects `before`, black allows `after`).
-pub fn apply_write_mask(mut after: Image, before: Image, mask: Image) needs { std.tasks.Tasks } {
+pub fn apply_write_mask(mut after: Image, before: Image, mask: WriteMask) needs { std.tasks.Tasks } {
     if after.w != before.w || after.h != before.h || after.channels != before.channels { return }
     let ch = after.channels
     let w = after.w
     let mw = mask.w
     let mh = mask.h
-    let mch = mask.channels
-    let mgray = mask.is_gray()
     let bview = before.data.view_of()
     let mview = mask.data.view_of()
     let stride = w * ch
@@ -42,9 +55,7 @@ pub fn apply_write_mask(mut after: Image, before: Image, mask: Image) needs { st
             let my = std.num.min(y, mh - 1)
             for x in 0..w {
                 let mx = std.num.min(x, mw - 1)
-                let mo = (my * mw + mx) * mch
-                let mval: f64 = if mgray { mview[mo].to_f64() } else { luma(mview[mo], mview[mo + 1], mview[mo + 2]) }
-                let protect = clamp_unit(mval / 65535.0)
+                let protect = mview[my * mw + mx].to_f64()
                 let keep = 1.0 - protect
                 let po = (ry * w + x) * ch
                 let bo = (y * w + x) * ch

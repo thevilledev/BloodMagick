@@ -521,9 +521,10 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
             if on && value.len() > 0 {
                 let imgs = read_images(value, e.st)?
                 if imgs.len() == 0 { fail Stop.Say("unable to open mask '$value'") }
-                e.st.mask = .Some(imgs[0].clone())
+                let wm = make_write_mask(imgs[0])
+                for j in 0..e.images.len() { e.images[j].meta.mask = .Some(wm.clone()) }
             } else {
-                e.st.mask = .None
+                for j in 0..e.images.len() { e.images[j].meta.mask = .None }
             }
         },
         _ => {
@@ -533,11 +534,15 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
             let i: u64 = 0
             // Each image is handed over, so that operators can work in place.
             for one in move std.mem.take(mut e.images) {
-                let keep_before = e.st.mask.is_some() && !(name == "set" || name == "repage" || name == "strip" || name == "profile" || name == "orient")
+                let img_mask = one.meta.mask.clone()
+                let keep_before = img_mask.is_some() && !(name == "set" || name == "repage" || name == "strip" || name == "profile" || name == "orient")
                 let before: Option<Image> = if keep_before { .Some(one.clone()) } else { .None }
                 let .Some(img) = one_image(move one, opt, value, second, e.st, i, count)? else { return false }
                 if before is .Some(b) {
-                    if e.st.mask is .Some(m) { apply_write_mask(mut img, b, m) }
+                    if img_mask is .Some(m) {
+                        apply_write_mask(mut img, b, m)
+                        img.meta.mask = .Some(m)
+                    }
                 }
                 i += 1
                 match name { "set" | "repage" | "strip" | "profile" | "orient" => {}, _ => { img.meta.palette = 0 } }
