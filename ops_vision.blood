@@ -38,12 +38,23 @@ pub fn make_write_mask(src: Image) -> WriteMask {
 
 /// Blends `after` with `before` using `mask` (ImageMagick write-mask semantics: white protects `before`, black allows `after`).
 pub fn apply_write_mask(mut after: Image, before: Image, mask: WriteMask) needs { std.tasks.Tasks } {
-    if after.w != before.w || after.h != before.h || after.channels != before.channels { return }
+    if after.w != before.w || after.h != before.h { return }
+    let src_before = if after.channels != before.channels {
+        let b = before.clone()
+        if !after.is_gray() && b.is_gray() { b.to_colour() }
+        if after.is_gray() && !b.is_gray() { b.to_space(.Gray) }
+        if after.alpha && !b.alpha { b.add_alpha() }
+        if !after.alpha && b.alpha { b.drop_alpha() }
+        if b.channels != after.channels { return }
+        b
+    } else {
+        before.clone()
+    }
     let ch = after.channels
     let w = after.w
     let mw = mask.w
     let mh = mask.h
-    let bview = before.data.view_of()
+    let bview = src_before.data.view_of()
     let mview = mask.data.view_of()
     let stride = w * ch
     let rows = rows_per(after.data.len(), stride)
