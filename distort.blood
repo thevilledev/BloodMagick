@@ -77,6 +77,12 @@ priv fn ewa_table() -> Vec<f64> {
     out
 }
 
+priv fn ewa_table_f32(weights: [f64]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(weights.len())
+    for w in weights { out.push(w.to_f32()) }
+    out
+}
+
 @inline priv fn outside_index(i: i64, n: i64, edge: Edge) -> Option<u64> {
     if i >= 0 && i < n { return .Some(i.to_u64()) }
     match edge {
@@ -92,7 +98,7 @@ priv fn ewa_table() -> Vec<f64> {
 
 /// The area of the source that one output pixel covers, as an ellipse. It depends only on how the map
 /// stretches, so an affine map needs just one.
-@derive(Copy) priv struct Ellipse { ea: f64, eb: f64, ec: f64, slope: f64, wide: f64, high: f64, near: bool }
+priv struct Ellipse { ea: f64, eb: f64, ec: f64, half: f64, slope: f64, wide: f64, high: f64, reach: i64, near: bool }
 
 /// From the derivatives of the source position: `at` as `source_of` gives it.
 priv fn ellipse_of(at: [f64; 6], w: u64, h: u64) -> Ellipse {
@@ -131,12 +137,15 @@ priv fn ellipse_of(at: [f64; 6], w: u64, h: u64) -> Ellipse {
     let high = std.f64.sqrt(qa * f / area)
     let wide = std.f64.sqrt(f / qa)
     let k = LUT.to_f64() / f
+    let ea = qa * k
+    let slope = -qb / (2.0 * qa)
+    let reach = (wide * 2.0 + 2.0 + high * slope.abs()).to_i64() + 1
     // Far outside, or too large an area to be worth the time: the nearest pixel.
-    Ellipse { ea: qa * k, eb: qb * k, ec: qc * k, slope: -qb / (2.0 * qa), wide: wide, high: high, near: wide * high > 4.0 * (w * h).to_f64() }
+    Ellipse { ea: ea, eb: qb * k, ec: qc * k, half: 0.5 / ea, slope: slope, wide: wide, high: high, reach: reach, near: wide * high > 4.0 * (w * h).to_f64() }
 }
 
 /// The elliptical average round (`u`, `v`).
-priv fn sample_ewa(src: Image, table: [f64], edge: Edge, e: Ellipse, u: f64, v: f64) -> [f64; 4] {
+priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Ellipse, u: f64, v: f64) -> [f64; 4] {
     let n = src.colours()
     let ch = src.channels
     let sw = src.w.to_i64()
@@ -150,9 +159,12 @@ priv fn sample_ewa(src: Image, table: [f64], edge: Edge, e: Ellipse, u: f64, v: 
     if !e.near {
         let v1 = std.f64.ceil(v0 - e.high).to_i64()
         let v2 = std.f64.floor(v0 + e.high).to_i64()
+        let ui = u0.to_i64()
+        if v1 >= 0 && v2 < sh - 1 && ui - e.reach > 0 && ui + e.reach < sw - 1 && ch >= 3 { return inside_ewa(src, table32, e, u0, v0, v1, v2) }
+        if edge is .Fill(_) && (v2 < 0 || v1 >= sh || ui + e.reach < 0 || ui - e.reach >= sw) {
+            return [fill.r.to_f64(), fill.g.to_f64(), fill.b.to_f64(), fill.a.to_f64()]
+        }
         let count = (2.0 * e.wide).to_i64() + 1
-        let reach = (e.wide * 2.0 + 2.0 + e.high * e.slope.abs()).to_i64() + 1
-        if v1 >= 0 && v2 < sh - 1 && u0.to_i64() - reach > 0 && u0.to_i64() + reach < sw - 1 && ch >= 3 { return inside_ewa(src, table, e, u0, v0, v1, v2) }
         for row_v in v1..v2 + 1 {
             let dv = row_v.to_f64() - v0
             let start = std.f64.ceil(u0 + dv * e.slope - e.wide).to_i64()
@@ -198,56 +210,102 @@ priv fn sample_ewa(src: Image, table: [f64], edge: Edge, e: Ellipse, u: f64, v: 
     [sum[0] * g, sum[1] * g, sum[2] * g, sum[3] * 65535.0 / wa]
 }
 
-/// `sample_ewa` for colour images where the ellipse lies well inside the picture, which is nearly
-/// everywhere. The channels of a pixel are added at once.
-@overflow(wrap) @inline priv fn inside_ewa(src: Image, table: [f64], e: Ellipse, u0: f64, v0: f64, v1: i64, v2: i64) -> [f64; 4] {
-    let ch = src.channels
-    let all = src.data.view_of()
-    let sum = std.simd.f64x4.splat(0.0)
-    let wa: f64 = 0.0
+/// Fast interior RGB EWA sampler writing directly to `dst[0..3]`.
+@overflow(wrap) @inline priv fn inside_ewa_rgb(all: [f32], w: i64, table: [f32], e: Ellipse, u0: f64, v0: f64, v1: i64, v2: i64, mut dst: [f32]) {
+    let sum = std.simd.f32x4.splat(0.0)
+    let wa: f32 = 0.0
     let top = LUT.to_f64()
-    let w = src.w.to_i64()
-    let half = 0.5 / e.ea
+    let ddq = 2.0 * e.ea
     let v = v1
     while v <= v2 {
         let dv = v.to_f64() - v0
         let base = e.ec * dv * dv
         let lean = e.eb * dv
-        // Where this row crosses the ellipse, so that only pixels that count are read.
         let root = lean * lean - 4.0 * e.ea * (base - top)
         if root > 0.0 {
-            let middle = u0 - lean * half
-            let reach = std.f64.sqrt(root) * half
+            let middle = u0 - lean * e.half
+            let reach = std.f64.sqrt(root) * e.half
             let start = std.f64.ceil(middle - reach)
             let taps = std.f64.floor(middle + reach).to_i64() - start.to_i64() + 1
             if taps > 0 {
-                let at = ((v * w + start.to_i64()) * ch.to_i64()).to_u64()
-                let row = all[at..at + taps.to_u64() * ch + 1]
+                let at = ((v * w + start.to_i64()) * 3).to_u64()
+                let row = all[at..at + taps.to_u64() * 3 + 1]
                 let du = start - u0
+                let q = (e.ea * du + lean) * du + base
+                let dq = e.ea * (2.0 * du + 1.0) + lean
                 let p: u64 = 0
                 while p + 4 <= row.len() {
-                    let q = (e.ea * du + lean) * du + base
-                    let weight = table[std.num.min(if q > 0.0 { q } else { 0.0 }, top).to_u64()]
-                    let px = widen4(row, p)
-                    if ch == 4 {
-                        let wal = weight * (std.simd.f64x4.lane(px, 3) / 65535.0)
-                        sum = sum + std.simd.f64x4.splat(wal) * std.simd.f64x4.from_array([std.simd.f64x4.lane(px, 0), std.simd.f64x4.lane(px, 1), std.simd.f64x4.lane(px, 2), 1.0])
-                    } else { sum = sum + std.simd.f64x4.splat(weight) * px }
+                    let qi = if q <= 0.0 { 0u64 } else if q >= top { LUT } else { q.to_u64() }
+                    let weight = table[qi]
+                    sum = sum + std.simd.f32x4.splat(weight) * std.simd.f32x4.load_slice(row, p)
                     wa += weight
-                    du += 1.0
-                    p += ch
+                    q += dq
+                    dq += ddq
+                    p += 3
                 }
             }
         }
         v += 1
     }
     let s = sum.to_array()
-    if ch == 4 {
-        let g = reciprocal(s[3])
-        return [s[0] * g, s[1] * g, s[2] * g, s[3] * 65535.0 / wa]
+    let g = 1.0f32 / wa
+    dst[0] = clamp(s[0] * g)
+    dst[1] = clamp(s[1] * g)
+    dst[2] = clamp(s[2] * g)
+}
+
+/// `sample_ewa` for colour images where the ellipse lies well inside the picture, which is nearly
+/// everywhere. The channels of a pixel are accumulated in `f32x4` with incremental `q`.
+@overflow(wrap) @inline priv fn inside_ewa(src: Image, table: [f32], e: Ellipse, u0: f64, v0: f64, v1: i64, v2: i64) -> [f64; 4] {
+    let ch = src.channels
+    let all = src.data.view_of()
+    let sum = std.simd.f32x4.splat(0.0)
+    let wa: f32 = 0.0
+    let top = LUT.to_f64()
+    let w = src.w.to_i64()
+    let ddq = 2.0 * e.ea
+    let v = v1
+    if ch == 3 {
+        let rgb: [f32; 3] = [0.0; 3]
+        inside_ewa_rgb(all, w, table, e, u0, v0, v1, v2, mut rgb)
+        return [rgb[0].to_f64(), rgb[1].to_f64(), rgb[2].to_f64(), 65535.0]
     }
-    let g = 1.0 / wa
-    [s[0] * g, s[1] * g, s[2] * g, 65535.0]
+    let inv65535: f32 = 1.0 / 65535.0
+    while v <= v2 {
+        let dv = v.to_f64() - v0
+        let base = e.ec * dv * dv
+        let lean = e.eb * dv
+        let root = lean * lean - 4.0 * e.ea * (base - top)
+        if root > 0.0 {
+            let middle = u0 - lean * e.half
+            let reach = std.f64.sqrt(root) * e.half
+            let start = std.f64.ceil(middle - reach)
+            let taps = std.f64.floor(middle + reach).to_i64() - start.to_i64() + 1
+            if taps > 0 {
+                let at = ((v * w + start.to_i64()) * 4).to_u64()
+                let row = all[at..at + taps.to_u64() * 4 + 1]
+                let du = start - u0
+                let q = (e.ea * du + lean) * du + base
+                let dq = e.ea * (2.0 * du + 1.0) + lean
+                let p: u64 = 0
+                while p + 4 <= row.len() {
+                    let qi = if q <= 0.0 { 0u64 } else if q >= top { LUT } else { q.to_u64() }
+                    let weight = table[qi]
+                    let px = std.simd.f32x4.load_slice(row, p)
+                    let wal = weight * (std.simd.f32x4.lane(px, 3) * inv65535)
+                    sum = sum + std.simd.f32x4.splat(wal) * std.simd.f32x4.from_array([std.simd.f32x4.lane(px, 0), std.simd.f32x4.lane(px, 1), std.simd.f32x4.lane(px, 2), 1.0])
+                    wa += weight
+                    q += dq
+                    dq += ddq
+                    p += 4
+                }
+            }
+        }
+        v += 1
+    }
+    let s = sum.to_array()
+    let g = reciprocal(s[3].to_f64())
+    [s[0].to_f64() * g, s[1].to_f64() * g, s[2].to_f64() * g, s[3].to_f64() * 65535.0 / wa.to_f64()]
 }
 
 /// Fills a `w`x`h` canvas whose top left corner is at (`ox`, `oy`) in output coordinates.
@@ -261,10 +319,55 @@ pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge,
     let alpha = from.alpha
     let weights = ewa_table()
     let table = weights.view_of()
-    // An affine map stretches the same everywhere.
-    let whole: Option<Ellipse> = if map is .Affine(_a) { if source_of(map, 0.5, 0.5) is .Some(at) { .Some(ellipse_of(at, from.w, from.h)) } else { .None } } else { .None }
+    let weights32 = ewa_table_f32(table)
+    let table32 = weights32.view_of()
     let stride = w * ch
     let rows = if out.data.len() < 20_000 { h + 1 } else { 64 }
+    if map is .Affine { m } {
+        let ell = ellipse_of([0.0, 0.0, m[0], m[1], m[3], m[4]], from.w, from.h)
+        let all = from.data.view_of()
+        let sw = from.w.to_i64()
+        let sh = from.h.to_i64()
+        let fast_rgb = !ell.near && ch == 3
+        std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+            let count = part.len() / stride
+            let left: u64 = 0
+            while left < w {
+                let right = std.num.min(left + 64, w)
+                let x0 = (ox + left.to_i64()).to_f64() + 0.5
+                for k in 0..count {
+                    let yf = (oy + (i * rows + k).to_i64()).to_f64() + 0.5
+                    let u = m[0] * x0 + m[1] * yf + m[2]
+                    let v = m[3] * x0 + m[4] * yf + m[5]
+                    let o = k * stride + left * ch
+                    for _x in left..right {
+                        if fast_rgb {
+                            let u0 = u - 0.5
+                            let v0 = v - 0.5
+                            let v1 = std.f64.ceil(v0 - ell.high).to_i64()
+                            let v2 = std.f64.floor(v0 + ell.high).to_i64()
+                            let ui = u0.to_i64()
+                            if v1 >= 0 && v2 < sh - 1 && ui - ell.reach > 0 && ui + ell.reach < sw - 1 {
+                                inside_ewa_rgb(all, sw, table32, ell, u0, v0, v1, v2, mut part[o..o + 3])
+                                u += m[0]
+                                v += m[3]
+                                o += 3
+                                continue
+                            }
+                        }
+                        let px = sample_ewa(from, table, table32, edge, ell, u, v)
+                        for c in 0..n { part[o + c] = clamp(px[c].to_f32()) }
+                        if alpha { part[o + n] = clamp(px[3].to_f32()) }
+                        u += m[0]
+                        v += m[3]
+                        o += ch
+                    }
+                }
+                left = right
+            }
+        }
+        return out
+    }
     std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
         let count = part.len() / stride
         // Square tiles keep the source pixels they need in the cache, whatever the angle.
@@ -275,7 +378,7 @@ pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge,
                 let y = oy + (i * rows + k).to_i64()
                 for x in left..right {
                     let p = source_of(map, (ox + x.to_i64()).to_f64() + 0.5, y.to_f64() + 0.5)
-                    let v: [f64; 4] = if p is .Some(at) { sample_ewa(from, table, edge, whole ?? ellipse_of(at, from.w, from.h), at[0], at[1]) } else { [beyond.r.to_f64(), beyond.g.to_f64(), beyond.b.to_f64(), beyond.a.to_f64()] }
+                    let v: [f64; 4] = if p is .Some(at) { sample_ewa(from, table, table32, edge, ellipse_of(at, from.w, from.h), at[0], at[1]) } else { [beyond.r.to_f64(), beyond.g.to_f64(), beyond.b.to_f64(), beyond.a.to_f64()] }
                     let o = k * stride + x * ch
                     for c in 0..n { part[o + c] = clamp(v[c].to_f32()) }
                     if alpha { part[o + n] = clamp(v[3].to_f32()) }

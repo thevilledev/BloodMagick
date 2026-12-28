@@ -160,21 +160,54 @@ pub fn separable(src: Image, kx: Vec<f32>, ky: Vec<f32>) -> Image needs { std.ta
 }
 
 @inline(never) priv fn column_pass(s: [f32], stride: u64, h: u64, top: i64, k: [f32], mut out: [f32]) {
+    let kn = k.len()
+    let inside = top >= 0 && top + kn.to_i64() <= h.to_i64()
     // Work in stretches that stay in the first-level cache.
     let from: u64 = 0
     while from < stride {
         let n = std.num.min(2048, stride - from)
-        for x in from..from + n { out[x] = 0.0 }
-        for j in 0..k.len() {
-            let at = edge(top + j.to_i64(), h) * stride + from
-            add_scaled(s[at..at + n], k[j], mut out[from..from + n])
+        let zero = std.simd.f32x8.splat(0.0)
+        let z: u64 = 0
+        while z + 32 <= n {
+            std.simd.f32x8.store_slice(zero, mut out, from + z)
+            std.simd.f32x8.store_slice(zero, mut out, from + z + 8)
+            std.simd.f32x8.store_slice(zero, mut out, from + z + 16)
+            std.simd.f32x8.store_slice(zero, mut out, from + z + 24)
+            z += 32
+        }
+        while z < n { out[from + z] = 0.0; z += 1 }
+        if inside {
+            let at = top.to_u64() * stride + from
+            for j in 0..kn {
+                add_scaled(s[at..at + n], k[j], mut out[from..from + n])
+                at += stride
+            }
+        } else {
+            for j in 0..kn {
+                let at = edge(top + j.to_i64(), h) * stride + from
+                add_scaled(s[at..at + n], k[j], mut out[from..from + n])
+            }
         }
         from += n
     }
 }
 
 @inline priv fn add_scaled(r: [f32], w: f32, mut o: [f32]) requires r.len() == o.len() {
-    for x in 0..o.len() { o[x] = o[x] + r[x] * w }
+    let n = o.len()
+    let wv = std.simd.f32x8.splat(w)
+    let x: u64 = 0
+    while x + 32 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x) + wv * std.simd.f32x8.load_slice(r, x), mut o, x)
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x + 8) + wv * std.simd.f32x8.load_slice(r, x + 8), mut o, x + 8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x + 16) + wv * std.simd.f32x8.load_slice(r, x + 16), mut o, x + 16)
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x + 24) + wv * std.simd.f32x8.load_slice(r, x + 24), mut o, x + 24)
+        x += 32
+    }
+    while x + 8 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x) + wv * std.simd.f32x8.load_slice(r, x), mut o, x)
+        x += 8
+    }
+    while x < n { o[x] = o[x] + r[x] * w; x += 1 }
 }
 
 /// Puts back the channels that `-channel` leaves out.
@@ -227,19 +260,37 @@ impl Pixel for ClampAll { @inline fn apply(_k: Self, mut p: [f32]) { for c in 0.
 
 /// `-unsharp`: adds `gain` times what a blur removes, where that is more than `threshold`.
 pub fn unsharp(src: Image, radius: f64, sigma: f64, gain: f64, threshold: f64) -> Image needs { std.tasks.Tasks } {
-    let soft = blur(src, radius, sigma)
-    let out = src.clone()
+    let out = blur(src, radius, sigma)
     let stride = out.w * out.channels
     let rows = rows_per(out.data.len(), stride)
-    let s = soft.data.view_of()
+    let orig = src.data.view_of()
     let g = gain.to_f32()
     let t = (threshold * 65535.0).to_f32()
     std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
-        let r = s[i * rows * stride..i * rows * stride + part.len()]
-        for x in 0..part.len() {
-            let d = part[x] - r[x]
-            let big = 2.0 * d.abs() >= t
-            part[x] = clamp(if big { part[x] + g * d } else { part[x] })
+        let r = orig[i * rows * stride..i * rows * stride + part.len()]
+        if t <= 0.0 {
+            let gv = std.simd.f32x8.splat(g)
+            let zero = std.simd.f32x8.splat(0.0)
+            let full = std.simd.f32x8.splat(FULL)
+            let x: u64 = 0
+            while x + 8 <= part.len() {
+                let o = std.simd.f32x8.load_slice(r, x)
+                let b = std.simd.f32x8.load_slice(part, x)
+                let v = std.simd.f32x8.min(std.simd.f32x8.max(o + gv * (o - b), zero), full)
+                std.simd.f32x8.store_slice(v, mut part, x)
+                x += 8
+            }
+            while x < part.len() {
+                part[x] = clamp(r[x] + g * (r[x] - part[x]))
+                x += 1
+            }
+        } else {
+            for x in 0..part.len() {
+                let o = r[x]
+                let d = o - part[x]
+                let big = 2.0 * d.abs() >= t
+                part[x] = clamp(if big { o + g * d } else { o })
+            }
         }
     }
     out

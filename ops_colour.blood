@@ -271,28 +271,32 @@ priv fn histogram(img: Image, channel: Option<u64>) -> Vec<u64> {
 
 /// `-contrast-stretch`: drops `black` pixels at the dark end and `white` at the light end.
 pub fn contrast_stretch(mut img: Image, black: f64, white: f64, c: Channels) needs { std.tasks.Tasks } {
+    if !c.named {
+        let h = histogram(img, .None)
+        let r = stretch_range(h, black, white)
+        let lo = r.0
+        let hi = r.1
+        if lo != hi {
+            let scale = reciprocal(hi.to_f64() - lo.to_f64())
+            apply_tone(mut img, Tone.Linear { slope: scale * 65535.0, base: -scale * lo.to_f64() }, c, true)
+        } else if img.alpha {
+            let only = Channels { r: false, g: false, b: false, a: true, named: true }
+            apply_tone(mut img, Tone.Clamp, only, false)
+        }
+        return
+    }
     let colours = img.colours()
-    let shared: Option<Vec<u64>> = if c.named { .None } else { .Some(histogram(img, .None)) }
     for i in 0..colours {
         if !c.has(i, colours) { continue }
-        let h = if shared is .Some(s) { s.clone() } else { histogram(img, .Some(i)) }
+        let h = histogram(img, .Some(i))
         let r = stretch_range(h, black, white)
         let lo = r.0
         let hi = r.1
         if lo == hi { continue }
         let only = Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }
-        apply_tone(mut img, Tone.Level { black: lo.to_f64(), scale: reciprocal(hi.to_f64() - lo.to_f64()), gamma: 1.0 }, only, false)
-        apply_tone(mut img, Tone.Clamp, only, false)
+        let scale = reciprocal(hi.to_f64() - lo.to_f64())
+        apply_tone(mut img, Tone.Linear { slope: scale * 65535.0, base: -scale * lo.to_f64() }, only, false)
     }
-    // Alpha is stretched with the rest unless channels were named.
-    if img.alpha && shared is .Some(h) { stretch_alpha(mut img, h, black, white) }
-}
-
-priv fn stretch_alpha(mut img: Image, h: Vec<u64>, black: f64, white: f64) needs { std.tasks.Tasks } {
-    let r = stretch_range(h, black, white)
-    let only = Channels { r: false, g: false, b: false, a: true, named: true }
-    if r.0 != r.1 { apply_tone(mut img, Tone.Level { black: r.0.to_f64(), scale: reciprocal(r.1.to_f64() - r.0.to_f64()), gamma: 1.0 }, only, false) }
-    apply_tone(mut img, Tone.Clamp, only, false)
 }
 
 /// The levels left after dropping `black` pixels from the bottom and `white` from the top.
