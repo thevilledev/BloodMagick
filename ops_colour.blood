@@ -4,23 +4,24 @@
 namespace bloodmagick
 
 /// Which channels `-channel` selects. `named` is false for the default, all channels in step.
-@derive(Copy, Eq, Show) pub struct Channels { pub r: bool = true, pub g: bool = true, pub b: bool = true, pub a: bool = true, pub named: bool = false }
+@derive(Copy, Eq, Show) pub struct Channels { pub r: bool = true, pub g: bool = true, pub b: bool = true, pub k: bool = true, pub a: bool = true, pub named: bool = false }
 
 pub fn parse_channels(text: str) -> Channels fails { Stop } {
     let t = std.text.ascii_lower_str(text)
     match t {
         "all" | "default" | "sync" | "rgb,sync" | "all,sync" => { return Channels {} },
-        "alpha" | "a" | "opacity" | "matte" => { return Channels { r: false, g: false, b: false, a: true, named: true } },
-        "red" | "cyan" | "gray" => { return Channels { g: false, b: false, a: false, named: true } },
-        "green" | "magenta" => { return Channels { r: false, b: false, a: false, named: true } },
-        "blue" | "yellow" => { return Channels { r: false, g: false, a: false, named: true } },
+        "alpha" | "a" | "opacity" | "matte" => { return Channels { r: false, g: false, b: false, k: false, a: true, named: true } },
+        "red" | "cyan" | "gray" => { return Channels { g: false, b: false, k: false, a: false, named: true } },
+        "green" | "magenta" => { return Channels { r: false, b: false, k: false, a: false, named: true } },
+        "blue" | "yellow" => { return Channels { r: false, g: false, k: false, a: false, named: true } },
+        "black" | "k" => { return Channels { r: false, g: false, b: false, k: true, a: false, named: true } },
         _ => {},
     }
-    let c = Channels { r: false, g: false, b: false, a: false, named: true }
+    let c = Channels { r: false, g: false, b: false, k: false, a: false, named: true }
     for k in t.chars() {
         match k {
             'r' | 'c' => { c.r = true }, 'g' | 'm' => { c.g = true }, 'b' | 'y' => { c.b = true },
-            'a' | 'o' => { c.a = true }, ',' => {}, _ => { fail Stop.Say("unrecognized channel type '$text'") },
+            'k' => { c.k = true }, 'a' | 'o' => { c.a = true }, ',' => {}, _ => { fail Stop.Say("unrecognized channel type '$text'") },
         }
     }
     c
@@ -30,7 +31,7 @@ pub fn parse_channels(text: str) -> Channels fails { Stop } {
 @inline pub fn Channels.has(c: Channels, i: u64, colours: u64) -> bool {
     if i >= colours { return c.a }
     if colours == 1 { return c.r || c.g || c.b }
-    match i { 0 => c.r, 1 => c.g, _ => c.b }
+    match i { 0 => c.r, 1 => c.g, 2 => c.b, _ => c.k }
 }
 
 @derive(Copy) pub enum Evaluate {
@@ -269,7 +270,22 @@ impl Pixel for Modulate {
     }
 }
 
+@derive(Copy) priv struct DropK { alpha: bool }
+impl Recast for DropK {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        d[0] = s[0]
+        d[1] = s[1]
+        d[2] = s[2]
+        if k.alpha { d[3] = s[4] }
+    }
+}
+
 pub fn modulate(mut img: Image, bright: f64, sat: f64, hue: f64, hsb: bool) needs { std.tasks.Tasks } {
+    if img.space == .Cmyk {
+        let out_ch: u64 = if img.alpha { 4 } else { 3 }
+        par_recast(mut img, out_ch, DropK { alpha: img.alpha })
+        img.space = .Srgb
+    }
     let gray = img.is_gray()
     if gray { img.to_colour() }
     let turn = (hue - 100.0) - 200.0 * std.f64.floor((hue - 100.0) / 200.0)
@@ -368,7 +384,7 @@ pub fn contrast_stretch(mut img: Image, black: f64, white: f64, c: Channels) nee
         let lo = r.0
         let hi = r.1
         if lo == hi { continue }
-        let only = Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }
+        let only = Channels { r: i == 0, g: i == 1, b: i == 2, k: i == 3, a: false, named: true }
         let scale = reciprocal(hi.to_f64() - lo.to_f64())
         apply_tone(mut img, Tone.LevelClamp { black: lo.to_f64(), scale: scale, gamma: 1.0 }, only, false)
     }
@@ -436,7 +452,7 @@ pub fn auto_level(mut img: Image, c: Channels) needs { std.tasks.Tasks } {
     }
     for i in 0..colours {
         if !c.has(i, colours) { continue }
-        let only = Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }
+        let only = Channels { r: i == 0, g: i == 1, b: i == 2, k: i == 3, a: false, named: true }
         let r = colour_range(img, only)
         if r.1 > r.0 { apply_tone(mut img, level_tone(r.0.to_f64(), r.1.to_f64(), 1.0), only, false) }
     }
@@ -465,7 +481,7 @@ pub fn auto_gamma(mut img: Image, c: Channels) needs { std.tasks.Tasks } {
     for i in 0..colours {
         if !c.has(i, colours) { continue }
         let g = std.f64.ln(channel_mean(img, i) / 65535.0) / half
-        apply_tone(mut img, level_tone(0.0, 65535.0, g), Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }, false)
+        apply_tone(mut img, level_tone(0.0, 65535.0, g), Channels { r: i == 0, g: i == 1, b: i == 2, k: i == 3, a: false, named: true }, false)
     }
 }
 
@@ -487,7 +503,7 @@ pub fn equalize(mut img: Image) needs { std.tasks.Tasks } {
     apply_tone(mut img, Tone.Through { curve: Curve { at: at } }, Channels {}, true)
 }
 
-@derive(Copy) priv struct Sepia { t: f64, gray: bool }
+@derive(Copy) priv struct Sepia { t: f64, gray: bool, cmyk: bool }
 impl Recast for Sepia {
     fn recast(k: Self, s: [f32], mut d: [f32]) {
         let i = if k.gray { s[0].to_f64() } else { luma(s[0], s[1], s[2]) }
@@ -497,13 +513,18 @@ impl Recast for Sepia {
         d[0] = r.to_f32()
         d[1] = std.num.max(g, k.t / 7.0).to_f32()
         d[2] = std.num.max(b, k.t / 7.0).to_f32()
-        if d.len() == 4 { d[3] = s[s.len() - 1] }
+        if k.cmyk {
+            d[3] = s[3]
+            if d.len() == 5 { d[4] = s[4] }
+        } else if d.len() == 4 { d[3] = s[s.len() - 1] }
     }
 }
 
 pub fn sepia(mut img: Image, threshold: f64) needs { std.tasks.Tasks } {
-    par_recast(mut img, if img.alpha { 4 } else { 3 }, Sepia { t: threshold, gray: img.is_gray() })
-    img.space = .Srgb
+    let cmyk = img.space == .Cmyk
+    let out_ch: u64 = if cmyk { img.channels } else if img.alpha { 4 } else { 3 }
+    par_recast(mut img, out_ch, Sepia { t: threshold, gray: img.is_gray(), cmyk: cmyk })
+    if !cmyk { img.space = .Srgb }
     normalize(mut img, Channels {})
     contrast(mut img, true)
 }
@@ -780,7 +801,22 @@ pub fn Image.colour_at(img: Image, x: u64, y: u64) -> Colour {
         p[1] = c.g
         p[2] = c.b
     }
+    if n >= 4 && (!alpha || n >= 5) { p[3] = 0.0 }
     if alpha { p[n - 1] = c.a }
+}
+
+/// Writes an sRGB colour converted into `space`.
+@inline pub fn put_colour_space(mut p: [f32], c: Colour, alpha: bool, space: Space) {
+    if space == .Cmyk {
+        let cm = srgb_colour_to_cmyk(c)
+        p[0] = cm[0]
+        p[1] = cm[1]
+        p[2] = cm[2]
+        p[3] = cm[3]
+        if alpha { p[p.len() - 1] = c.a }
+        return
+    }
+    put_colour(mut p, c, alpha)
 }
 
 /// An image filled with one colour.

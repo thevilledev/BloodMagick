@@ -533,7 +533,7 @@ pub fn marked_difference(a: Image, b: Image, high: Colour, lowlight: Colour, fuz
 priv fn list_command(what: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let text = match std.text.ascii_lower_str(what) {
         "format" => "   Format  Mode  Description\n      BMP  rw-   Microsoft Windows bitmap image\n      GIF  rw+   CompuServe graphics interchange format\n      ICO  rw+   Microsoft icon\n     JPEG  rw-   Joint Photographic Experts Group JFIF format\n      PAM  rw-   Common 2-dimensional bitmap format\n      PDF  -w+   Portable Document Format\n      PGM  rw-   Portable graymap format\n      PNG  rw-   Portable Network Graphics\n      PPM  rw-   Portable pixmap format\n      QOI  rw-   Quite OK image format\n      SVG  r--   Scalable Vector Graphics\n     TIFF  rw+   Tagged Image File Format\n     WEBP  rw-   WebP Image Format\n",
-        "filter" => "Box\nCatrom\nCubic\nGaussian\nHermite\nLanczos\nLanczos2\nMitchell\nPoint\nQuadratic\nRobidoux\nRobidouxSharp\nSinc\nTriangle\n",
+        "filter" => "Box\nCatrom\nCubic\nGaussian\nHermite\nLanczos\nLanczos2\nLanczosSharp\nMitchell\nPoint\nQuadratic\nRobidoux\nRobidouxSharp\nSinc\nTriangle\n",
         "font" => { let t = ""; for f in all_fonts() { t.push("  Font: $f\n") }; t },
         "version" => VERSION,
         _ => "font\nfilter\nformat\n",

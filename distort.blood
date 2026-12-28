@@ -144,8 +144,8 @@ priv fn ellipse_of(at: [f64; 6], w: u64, h: u64) -> Ellipse {
     Ellipse { ea: ea, eb: qb * k, ec: qc * k, half: 0.5 / ea, slope: slope, wide: wide, high: high, reach: reach, near: wide * high > 4.0 * (w * h).to_f64() }
 }
 
-/// The elliptical average round (`u`, `v`).
-priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Ellipse, u: f64, v: f64) -> [f64; 4] {
+/// The elliptical average round (`u`, `v`). Returns `[c0, c1, c2, c3, alpha]`.
+priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Ellipse, u: f64, v: f64) -> [f64; 5] {
     let n = src.colours()
     let ch = src.channels
     let sw = src.w.to_i64()
@@ -153,17 +153,20 @@ priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Elli
     let fill: Colour = match edge { .Fill { c } => c, _ => CLEAR }
     let u0 = u - 0.5
     let v0 = v - 0.5
-    let sum: [f64; 4] = [0.0; 4]
+    let sum: [f64; 5] = [0.0; 5]
     let wc: f64 = 0.0
     let wa: f64 = 0.0
     if !e.near {
         let v1 = std.f64.ceil(v0 - e.high).to_i64()
         let v2 = std.f64.floor(v0 + e.high).to_i64()
         let ui = u0.to_i64()
-        if e.wide * e.high <= 64.0 && v1 >= 0 && v2 < sh - 1 && ui - e.reach > 0 && ui + e.reach < sw - 1 && ch >= 3 { return inside_ewa(src, table32, e, u0, v0, v1, v2) }
+        if e.wide * e.high <= 64.0 && v1 >= 0 && v2 < sh - 1 && ui - e.reach > 0 && ui + e.reach < sw - 1 && ch >= 3 && n <= 3 {
+            let r = inside_ewa(src, table32, e, u0, v0, v1, v2)
+            return [r[0], r[1], r[2], 0.0, r[3]]
+        }
         if edge is .Fill(_) && (v2 < 0 || v1 >= sh || ui + e.reach < 0 || ui - e.reach >= sw) {
-            if fill.a <= 0.0 { return [0.0, 0.0, 0.0, 0.0] }
-            return [fill.r.to_f64(), fill.g.to_f64(), fill.b.to_f64(), fill.a.to_f64()]
+            if fill.a <= 0.0 { return [0.0, 0.0, 0.0, 0.0, 0.0] }
+            return [fill.r.to_f64(), fill.g.to_f64(), fill.b.to_f64(), 0.0, fill.a.to_f64()]
         }
         let count = (2.0 * e.wide).to_i64() + 1
         for row_v in v1..v2 + 1 {
@@ -180,7 +183,7 @@ priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Elli
                 if hit is .Some(p) {
                     let al = if src.alpha { src.data[p + n].to_f64() / 65535.0 } else { 1.0 }
                     for i in 0..n { sum[i] += weight * al * src.data[p + i].to_f64() }
-                    sum[3] += weight * al
+                    sum[4] += weight * al
                     wc += weight * al
                 } else {
                     let al = fill.a.to_f64() / 65535.0
@@ -189,7 +192,7 @@ priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Elli
                         sum[1] += weight * al * fill.g.to_f64()
                         sum[2] += weight * al * fill.b.to_f64()
                     }
-                    sum[3] += weight * al
+                    sum[4] += weight * al
                     wc += weight * al
                 }
                 wa += weight
@@ -201,14 +204,19 @@ priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Elli
         let col = outside_index(std.f64.floor(u0 + 0.5).to_i64(), sw, edge)
         if line is .Some(y) {
             if col is .Some(x) {
-                let p = src.colour_at(x, y)
-                return [p.r.to_f64(), p.g.to_f64(), p.b.to_f64(), p.a.to_f64()]
+                let at = (y * src.w + x) * ch
+                let c0 = src.data[at].to_f64()
+                let c1 = if n < 3 { c0 } else { src.data[at + 1].to_f64() }
+                let c2 = if n < 3 { c0 } else { src.data[at + 2].to_f64() }
+                let c3 = if n >= 4 { src.data[at + 3].to_f64() } else { 0.0 }
+                let al = if src.alpha { src.data[at + n].to_f64() } else { 65535.0 }
+                return [c0, c1, c2, c3, al]
             }
         }
-        return [fill.r.to_f64(), fill.g.to_f64(), fill.b.to_f64(), fill.a.to_f64()]
+        return [fill.r.to_f64(), fill.g.to_f64(), fill.b.to_f64(), 0.0, fill.a.to_f64()]
     }
     let g = reciprocal(wc)
-    [sum[0] * g, sum[1] * g, sum[2] * g, sum[3] * 65535.0 / wa]
+    [sum[0] * g, sum[1] * g, sum[2] * g, sum[3] * g, sum[4] * 65535.0 / wa]
 }
 
 priv fn all_finite(s: [f32]) -> bool {
@@ -432,7 +440,7 @@ pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge,
                         }
                         let px = sample_ewa(from, table, table32, edge, ell, u, v)
                         for c in 0..n { part[o + c] = px[c].to_f32() }
-                        if alpha { part[o + n] = px[3].to_f32() }
+                        if alpha { part[o + n] = px[4].to_f32() }
                         u += m[0]
                         v += m[3]
                         o += ch
@@ -453,10 +461,10 @@ pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge,
                 let y = oy + (i * rows + k).to_i64()
                 for x in left..right {
                     let p = source_of(map, (ox + x.to_i64()).to_f64() + 0.5, y.to_f64() + 0.5)
-                    let v: [f64; 4] = if p is .Some(at) { sample_ewa(from, table, table32, edge, ellipse_of(at, from.w, from.h), at[0], at[1]) } else { [beyond.r.to_f64(), beyond.g.to_f64(), beyond.b.to_f64(), beyond.a.to_f64()] }
+                    let v: [f64; 5] = if p is .Some(at) { sample_ewa(from, table, table32, edge, ellipse_of(at, from.w, from.h), at[0], at[1]) } else { [beyond.r.to_f64(), beyond.g.to_f64(), beyond.b.to_f64(), 0.0, beyond.a.to_f64()] }
                     let o = k * stride + x * ch
                     for c in 0..n { part[o + c] = v[c].to_f32() }
-                    if alpha { part[o + n] = v[3].to_f32() }
+                    if alpha { part[o + n] = v[4].to_f32() }
                 }
             }
             left = right
@@ -746,7 +754,7 @@ pub fn effect(src0: Image, e: Effect, back: Colour) -> Image needs { std.tasks.T
     let kx = if w < h { h / w } else { 1.0 }
     let ky = if w > h { w / h } else { 1.0 }
     let radius = std.num.max(cx, cy)
-    let fills: [f32; 4] = if ch >= 3 { [back.r, back.g, back.b, back.a] } else { [back.r, back.a, 0.0, 0.0] }
+    let fills: [f32; 5] = if src.colours() >= 4 { [back.r, back.g, back.b, 0.0, back.a] } else if ch >= 3 { [back.r, back.g, back.b, back.a, 0.0] } else { [back.r, back.a, 0.0, 0.0, 0.0] }
     let stride = out.w * ch
     let rows = rows_per(out.data.len() * 8, stride)
     std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>

@@ -46,6 +46,7 @@ pub struct Settings {
     pub path: str = ""
     pub quiet: bool = false
     pub intent: incantation.icc.Intent = .Perceptual
+    pub bpc: bool = false
     pub interpolate: Interpolate = .Bilinear
 }
 
@@ -442,6 +443,9 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
     for k in 0..all.len() {
         all[k].meta.file = n.path.clone()
         all[k].meta.scene = k
+        if all[k].meta.incomplete && !s.quiet {
+            std.sys.Stdio.eprintln("bloodmagick: premature end of JPEG image '${n.path}'")
+        }
     }
     if n.select.len() > 0 {
         if indices(n.select, all.len()) is .Some(ix) {
@@ -528,6 +532,7 @@ pub fn scene_name(path: str, n: u64, force: bool) -> str {
 /// Whether a format stores an image without a change of colour model, for which `ready` would copy it.
 priv fn keeps_cmyk(kind: str) -> bool {
     kind == "tif" || kind == "tiff" || kind == "ptif" || kind == "miff"
+        || kind == "jpg" || kind == "jpeg" || kind == "jpe" || kind == "pjpeg" || kind == "jfif"
 }
 
 priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
@@ -547,7 +552,7 @@ priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Ta
         if img.space == .Cmyk && img.meta.icc.len() > 0 {
             let srgb = incantation.icc.encode_srgb_icc()
             let src_icc = img.meta.icc.clone()
-            let converted = try { apply_icc_transform(mut img, src_icc, srgb, s.intent)?; true } catch { Stop.Say(_) => false }
+            let converted = try { apply_icc_transform(mut img, src_icc, srgb, s.intent, false)?; true } catch { Stop.Say(_) => false }
             if converted {
                 img.meta.icc = srgb
             } else {
@@ -576,6 +581,7 @@ priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Ta
         "png8" => { let x = quantize(img, 256, s.dither); img = x.expand(img) },
         _ => {},
     }
+    drop_incompatible_icc(mut img)
     img
 }
 

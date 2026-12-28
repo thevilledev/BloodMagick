@@ -111,6 +111,62 @@ def main():
                 print(f"WRITE  {name} from {src}: {note}")
         print(f"{len(made)} files read and {len(WRITE)} written, {bad} wrong")
 
+        # CMYK JPEG decode, encode, ICC conversion, and 4-channel operators.
+        run(ref, "A.png", "-colorspace", "CMYK", "-quality", "92", "cmyk_raw.jpg")
+        run(ref, "-size", "24x24", "xc:red", "rgb_ov.png")
+        run(ref, "-size", "24x24", "xc:rgba(255,0,0,0.5)", "rgba_ov.png")
+        def cmyk_raw_out(prog, args, ext=".tif"):
+            out = f"{d}/cmyk_out{ext}"
+            r = run(prog, *args, out)
+            if r.returncode:
+                return None, r.stderr.strip()
+            cs = run(ref, out, "-format", "%[colorspace]", "info:").stdout.strip()
+            fmt = "cmyk:-" if cs == "CMYK" else "rgb:-"
+            b = subprocess.check_output([ref, out, "-depth", "8", fmt], cwd=d)
+            os.remove(out)
+            return (cs, b), ""
+        for label, args, ext, tol in (
+            ("cmyk_decode", ["cmyk_raw.jpg"], ".tif", 0),
+            ("cmyk_draw", ["cmyk_raw.jpg", "-fill", "red", "-draw", "rectangle 8,8 28,28"], ".tif", 0),
+            ("cmyk_extent", ["cmyk_raw.jpg", "-gravity", "center", "-background", "red", "-extent", "140x120"], ".tif", 0),
+            ("cmyk_rotate", ["cmyk_raw.jpg", "-background", "white", "-rotate", "10"], ".tif", 0),
+            ("cmyk_comp_rgb", ["cmyk_raw.jpg", "rgb_ov.png", "-composite"], ".tif", 0),
+            ("cmyk_comp_rgba", ["cmyk_raw.jpg", "rgba_ov.png", "-composite"], ".tif", 0),
+            ("cmyk_modulate", ["cmyk_raw.jpg", "-modulate", "110,120"], ".tif", 0),
+            ("cmyk_sepia", ["cmyk_raw.jpg", "-sepia-tone", "80%"], ".tif", 1),
+            ("cmyk_channel_k", ["cmyk_raw.jpg", "-channel", "K", "-negate", "+channel"], ".tif", 0),
+            ("cmyk_encode_jpg", ["cmyk_raw.jpg", "-sampling-factor", "1x1", "-quality", "90"], ".jpg", 16),
+        ):
+            im_v, _ = cmyk_raw_out(ref, args, ext)
+            bm_v, bm_e = cmyk_raw_out(ours, args, ext)
+            if bm_v is None or im_v[0] != bm_v[0] or len(im_v[1]) != len(bm_v[1]):
+                bad += 1
+                print(f"CMYK   {label}: mismatch IM={im_v and im_v[0]} BM={bm_v and bm_v[0]} {bm_e}")
+                continue
+            worst = max(abs(x - y) for x, y in zip(im_v[1], bm_v[1]))
+            if worst > tol:
+                bad += 1
+                print(f"CMYK   {label}: max diff {worst} > {tol}")
+
+        # Cut-off / damaged JPEG recovery + warning + refusal before SOS.
+        run(ref, "A.png", "-quality", "85", "rec_src.jpg")
+        raw_jpg = open(f"{d}/rec_src.jpg", "rb").read()
+        open(f"{d}/rec_cut.jpg", "wb").write(raw_jpg[: int(len(raw_jpg) * 0.7)])
+        sos = raw_jpg.find(b"\xff\xda")
+        open(f"{d}/rec_hdr.jpg", "wb").write(raw_jpg[:sos])
+        rw = run(ours, "rec_cut.jpg", "rec_out.png")
+        rq = run(ours, "-quiet", "rec_cut.jpg", "rec_out_q.png")
+        rh = run(ours, "rec_hdr.jpg", "rec_hdr.png")
+        if rw.returncode != 0 or "premature end of JPEG" not in rw.stderr:
+            bad += 1
+            print(f"RECOVER rec_cut.jpg: rc={rw.returncode} stderr={rw.stderr.strip()!r}")
+        if rq.returncode != 0 or rq.stderr.strip() != "":
+            bad += 1
+            print(f"RECOVER -quiet rec_cut.jpg: rc={rq.returncode} stderr={rq.stderr.strip()!r}")
+        if rh.returncode == 0:
+            bad += 1
+            print("RECOVER rec_hdr.jpg: expected refusal for header-only JPEG")
+
         rnd = random.Random(a.seed)
         seen = collections.Counter()
         for n in range(a.fuzz):

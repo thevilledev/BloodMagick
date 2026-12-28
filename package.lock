@@ -38,8 +38,8 @@ Lock {
       name: "incantation.jpeg"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.1.0"
-      commit: "45cdab40d545bdee9be93cfcaa2c3d9eb265d857"
-      hash: "blake3:abee2630433d37853df690ed5706c6fe1768bcbe56e85a3ba5ae311ed7a30907"
+      commit: "622396fc21560397f68e53954e755a32f54d70dd"
+      hash: "blake3:2786e5a84c786176fae6b104de62941b7e7497acbe0b9a5f3c26af20ff776045"
       path: "pkg/jpeg"
       caps: [.Scheduler]
     }

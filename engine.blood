@@ -149,9 +149,10 @@ pub fn Engine.setting(mut e: Engine, opt: str, value: str) -> bool fails { Stop 
                 e.st.interpolate = .Bilinear
             }
         },
+        "black-point-compensation" => { e.st.bpc = on },
         // Accepted for compatibility: they change speed, logging or a display, never the pixels.
         "monitor" | "regard-warnings" | "synchronize" | "taint" | "limit" | "debug" | "log" | "respect-parentheses" | "respect-parenthesis" | "ping" | "endian" | "colormap" | "treedepth" | "attenuate" | "bench"
-        | "precision" | "support" | "orient-none" | "direction" | "encoding" | "display" | "remote" | "window" | "text-font" | "style" | "stretch" | "weight" | "noop" | "black-point-compensation" | "concurrent"
+        | "precision" | "support" | "orient-none" | "direction" | "encoding" | "display" | "remote" | "window" | "text-font" | "style" | "stretch" | "weight" | "noop" | "concurrent"
         | "quantize" | "illuminant" | "red-primary" | "green-primary" | "blue-primary" | "white-point" | "foreground" | "iconic" | "iconGeometry" | "immutable" | "name" | "pause" | "update" | "view" | "visual" | "silent"
         | "snaps" | "backdrop" | "shared-memory" | "use-pixmap" | "window-group" | "affinity" | "preview" | "duration" => {},
         "caption" | "title" => { e.st.defines.insert(name, value.clone()) },
@@ -770,7 +771,13 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
             // never Mitchell from PseudoClass.
             img.meta.pseudo_class = false
             img.meta.palette = 0
-            if to.w != img.w || to.h != img.h { img = resize_any(img, to.w, to.h, s.filter) }
+            if to.w != img.w || to.h != img.h {
+                let fx = img.w / to.w
+                let fy = img.h / to.h
+                if fx > 4 && fy > 4 { img = sample(img, to.w * 4, to.h * 4) }
+                if fx > 2 && fy > 2 { img = resize_any(img, to.w * 2, to.h * 2, .Some(.Box)) }
+                img = resize_any(img, to.w, to.h, .Some(s.filter ?? .LanczosSharp))
+            }
             strip(mut img, true)
             img.page = Page {}
         },
@@ -940,6 +947,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         "colors" => {
             let n = std.num.clamp(whole_number(opt, value)?, 1, 65536).to_u64()
             if n > 256 { return true }
+            if img.space == .Cmyk { img.to_space(.Srgb) }
             img = quantize(img, n, s.dither).expand(img)
         },
         "ordered-dither" => ordered_dither(mut img, value)?,
@@ -1101,7 +1109,9 @@ priv fn space_for_icc(cs: incantation.icc.ColorSpace) -> Space {
 }
 
 /// Converts `img` pixels from `src_bytes` ICC profile to `dst_bytes` ICC profile using `intent`.
-pub fn apply_icc_transform(mut img: Image, src_bytes: [u8], dst_bytes: [u8], intent: incantation.icc.Intent) needs { std.tasks.Tasks } fails { Stop } {
+pub fn apply_icc_transform(mut img: Image, src_bytes: [u8], dst_bytes: [u8], intent: incantation.icc.Intent, bpc: bool) needs { std.tasks.Tasks } fails { Stop } {
+    if bpc { fail Stop.Say("black-point compensation isn't supported for ICC profile transforms") }
+    if intent == .AbsoluteColorimetric { fail Stop.Say("absolute colorimetric rendering intent isn't supported for ICC profile transforms") }
     let src_prof = incantation.icc.parse(src_bytes) catch { e => { fail icc_error(e) } }
     let dst_prof = incantation.icc.parse(dst_bytes) catch { e => { fail icc_error(e) } }
     let t = incantation.icc.Transform.new(src_prof, dst_prof, intent) catch { e => { fail icc_error(e) } }
@@ -1155,7 +1165,7 @@ priv fn profile(mut img: Image, value: str, on: bool, s: Settings) needs { std.s
         _ => {
             if img.meta.icc.len() > 0 && img.meta.icc != d {
                 let src_icc = img.meta.icc.clone()
-                apply_icc_transform(mut img, src_icc, d, s.intent)?
+                apply_icc_transform(mut img, src_icc, d, s.intent, s.bpc)?
             }
             img.meta.icc = d
         },

@@ -308,7 +308,7 @@ priv fn dashed(o: Outline, dashes: Vec<f64>, offset: f64) -> Outline {
 pub fn paint_cover(mut img: Image, c: Cover, colour: Colour) {
     let ch = img.channels
     let n = img.colours()
-    let col: [f32; 3] = [colour.r, colour.g, colour.b]
+    let col: [f32; 4] = [colour.r, colour.g, colour.b, 0.0]
     let strength = colour.a / FULL
     for y in 0..c.h {
         for x in 0..c.w {

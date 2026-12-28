@@ -193,12 +193,12 @@ test "ICC profile transform sRGB to Display P3 and back" {
         img.data[3] = 12345.0
         let srgb = incantation.icc.encode_srgb_icc()
         let p3 = incantation.icc.encode_display_p3_icc()
-        apply_icc_transform(mut img, srgb, p3, .RelativeColorimetric)?
+        apply_icc_transform(mut img, srgb, p3, .RelativeColorimetric, false)?
         assert img.space == .Srgb
         assert img.data[3] == 12345.0
         // sRGB green (0, 1, 0) in Display P3 has R ~ 0.458 * 65535 ~ 30000
         assert img.data[0] > 28000.0 && img.data[0] < 32000.0
-        apply_icc_transform(mut img, p3, srgb, .RelativeColorimetric)?
+        apply_icc_transform(mut img, p3, srgb, .RelativeColorimetric, false)?
         assert img.data[0] < 500.0
         assert (img.data[1] - FULL).abs() < 500.0
         assert img.data[3] == 12345.0
@@ -389,4 +389,58 @@ test "WebP lossy with filtered green-channel alpha round-trips alpha exactly" {
             }
         }
     }
+}
+
+test "CMYK JPEG encode and decode round-trips 4 channels and preserves space" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(32, 24, 4, false, 8)
+        img.space = .Cmyk
+        for y in 0..24 {
+            for x in 0..32 {
+                let o = (y * 32 + x) * 4
+                img.data[o] = (x * 8).to_f32() * 257.0
+                img.data[o + 1] = (y * 10).to_f32() * 257.0
+                img.data[o + 2] = 64.0 * 257.0
+                img.data[o + 3] = ((x + y) * 3).to_f32() * 257.0
+            }
+        }
+        let encoded = encode_jpeg(img, JpegOptions { quality: 95, across: 1, down: 1 })?
+        let dec = decode_jpeg(encoded, 8)?
+        assert dec.space == .Cmyk && dec.channels == 4 && !dec.alpha
+        assert !dec.meta.incomplete
+        assert worst(dec, img) < 6.0
+    }
+}
+
+test "cut-off JPEG recovers with incomplete flag and refuses header-only truncation" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(64, 48, 3, false, 8)
+        for y in 0..48 {
+            for x in 0..64 {
+                let o = (y * 64 + x) * 3
+                img.data[o] = (x * 4).to_f32() * 257.0
+                img.data[o + 1] = (y * 5).to_f32() * 257.0
+                img.data[o + 2] = 120.0 * 257.0
+            }
+        }
+        let full = encode_jpeg(img, JpegOptions { quality: 85 })?
+        let cut = full[0..full.len() * 7 / 10].to_vec()
+        let dec = decode_jpeg(cut, 8)?
+        assert dec.w == 64 && dec.h == 48 && dec.meta.incomplete
+        // Cut before SOS (0xff 0xda) must fail cleanly.
+        let sos: u64 = 0
+        for i in 0..full.len() - 1 {
+            if full[i] == 0xff && full[i + 1] == 0xda { sos = i; break }
+        }
+        assert sos > 2
+        let hdr_only = full[0..sos].to_vec()
+        let refused = try { let _ = decode_jpeg(hdr_only, 8)?; false } catch { Stop.Say(_) => true }
+        assert refused
+    }
+}
+
+test "LanczosSharp filter lookup and support" {
+    assert filter_named("LanczosSharp") == .Some(.LanczosSharp)
+    assert filter_named("lanczossharp") == .Some(.LanczosSharp)
+    assert (Filter.LanczosSharp.support() - 3.0 * 0.9812505644269356).abs() < 1e-12
 }
