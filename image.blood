@@ -2,13 +2,20 @@
 /// is full intensity, interleaved, top row first. Alpha, when present, is the last channel.
 namespace bloodmagick
 
-/// What the colour samples mean. Gray spaces have one colour channel, the others three.
-@derive(Copy, Eq, Show) pub enum Space { Srgb, Gray, Linear, LinearGray, Hsl, Hsb, Lab, Xyz, YCbCr }
+/// What the colour samples mean. Gray spaces have one colour channel, CMYK has four, the others three.
+@derive(Copy, Eq, Show) pub enum Space { Srgb, Gray, Linear, LinearGray, Hsl, Hsb, Lab, Xyz, YCbCr, Cmyk }
 
 /// The virtual canvas an image sits on: `-page`, and what `-crop` leaves behind.
 @derive(Copy, Eq, Show) pub struct Page { pub w: u64 = 0, pub h: u64 = 0, pub x: i64 = 0, pub y: i64 = 0 }
 
 @derive(Copy, Eq, Show) pub enum Dispose { Undefined, None, Background, Previous }
+
+/// Per-image write-mask protection weights in [0.0, 1.0] (1.0 protects, 0.0 allows writes).
+pub struct WriteMask {
+    pub w: u64
+    pub h: u64
+    pub data: Vec<f32>
+}
 
 /// Everything about an image that isn't pixels.
 pub struct Meta {
@@ -28,6 +35,7 @@ pub struct Meta {
     /// -1 when the file has no loop count.
     pub loops: i64 = -1
     pub dispose: Dispose = .Undefined
+    pub replace: bool = false
     /// EXIF orientation, 0 when unknown.
     pub orientation: u64 = 0
     pub interlaced: bool = false
@@ -42,6 +50,8 @@ pub struct Meta {
     pub iptc: Vec<u8> = []
     /// `-set`, `-comment`, `-label` and text chunks. Later entries win.
     pub props: Vec<(str, str)> = []
+    /// Per-image write mask set by `-mask` / `-write-mask` / `-clip-mask`.
+    pub mask: Option<WriteMask> = .None
 }
 
 pub struct Image {

@@ -1,6 +1,6 @@
-/// JPEG files. Decoding uses Blood's `image` package (which matches libjpeg's integer IDCT and
-/// fancy upsampling). The encoder is here because that one has no gray, progressive or optimised
-/// output. It follows libjpeg's integer arithmetic, so files decode to the same pixels as ImageMagick's.
+/// JPEG files. Decoding uses `incantation.jpeg` (SIMD IDCT, SIMD YCbCr, parallel scan/row decode).
+/// The encoder is here because that one has no gray, progressive or optimised output. It follows
+/// libjpeg's integer arithmetic, so files decode to the same pixels as ImageMagick's.
 namespace bloodmagick
 
 @derive(Copy) pub struct JpegOptions {
@@ -699,10 +699,41 @@ pub fn jpeg_metadata(d: [u8], mut m: Meta) {
     }
 }
 
+pub const JPEG_LIMITS: incantation.jpeg.Limits = incantation.jpeg.Limits {
+    max_width: 65_535,
+    max_height: 65_535,
+    max_pixels: CODEC_CAPS.max_pixels,
+    max_scans: 256,
+}
+
+pub fn jpeg_error(e: incantation.jpeg.Error) -> Stop {
+    match e {
+        .Malformed => Stop.Say("corrupt JPEG image"),
+        .Unsupported => Stop.Say("this kind of JPEG file isn't supported"),
+        .LimitExceeded => Stop.Say("exceeds the size limit for JPEG files"),
+        .InvalidScale => Stop.Say("invalid JPEG scale"),
+    }
+}
+
+priv fn from_packed8(px: [u8], w: u64, h: u64, ch: u64) -> Image needs { std.tasks.Tasks } {
+    let img = Image.blank(w, h, ch, false, 8)
+    let stride = w * ch
+    let rows = rows_per(img.data.len(), stride)
+    std.tasks.par_for_chunks_mut<f32>(mut img.data, rows * stride) { i: u64, mut part: [f32] =>
+        let start = i * rows * stride
+        samples_of(px[start..start + part.len()], mut part)
+    }
+    img
+}
+
 pub fn decode_jpeg(d: [u8], eighths: u32) -> Image needs { std.tasks.Tasks } fails { Stop } {
-    let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("JPEG", e) } }
-    let px = image.jpeg_decode_with(d, CODEC_CAPS, image.JpegOptions { scale: eighths }) catch { e => { fail codec_error("JPEG", e) } }
-    let img = from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), head.channels == 1, false)
+    let head = incantation.jpeg.inspect(d, JPEG_LIMITS) catch { e => { fail jpeg_error(e) } }
+    let scale = if eighths == 0 { 8 } else { eighths }
+    let gray = head.components == 1
+    let fmt: incantation.jpeg.PixelFormat = if gray { .Gray8 } else { .Rgb8 }
+    let opts = incantation.jpeg.Options { scale: scale, format: fmt, fancy_upsampling: true, limits: JPEG_LIMITS }
+    let px = incantation.jpeg.decode_parallel_with(d, opts) catch { e => { fail jpeg_error(e) } }
+    let img = from_packed8(px.pixels, px.width.to_u64(), px.height.to_u64(), if gray { 1 } else { 3 })
     jpeg_metadata(d, mut img.meta)
     img
 }

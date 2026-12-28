@@ -45,6 +45,8 @@ pub struct Settings {
     pub seed: u64 = 1
     pub path: str = ""
     pub quiet: bool = false
+    pub intent: incantation.icc.Intent = .Perceptual
+    pub interpolate: Interpolate = .Bilinear
 }
 
 pub fn Settings.define(s: Settings, key: str) -> str {
@@ -59,7 +61,7 @@ priv fn known_prefix(p: str) -> bool {
     match p {
         "png" | "png8" | "png24" | "png32" | "png48" | "png64" | "png00" | "jpg" | "jpeg" | "pjpeg" | "gif" | "gif87" | "webp" | "bmp" | "bmp2" | "bmp3" | "tif" | "tiff" | "ico" | "icon"
         | "ppm" | "pgm" | "pnm" | "pam" | "pbm" | "pdf" | "svg" | "msvg" | "xc" | "canvas" | "gradient" | "radial-gradient" | "label" | "caption" | "pattern" | "null" | "info" | "txt"
-        | "json" | "histogram" | "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" | "fd" | "mpr" | "tile" | "samples" | "qoi" | "inline" | "text" | "rose" | "logo" | "mpc" | "ptif" | "plasma" | "fractal" | "hald" | "miff" | "wizard" | "granite" | "netscape" => true,
+        | "json" | "histogram" | "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" | "fd" | "mpr" | "tile" | "samples" | "qoi" | "inline" | "text" | "rose" | "logo" | "mpc" | "ptif" | "plasma" | "fractal" | "hald" | "miff" | "wizard" | "granite" | "netscape" | "psd" => true,
         _ => false,
     }
 }
@@ -115,6 +117,7 @@ priv fn sniff(d: [u8]) -> str {
     if std.bytes.starts_with(d, b"BM") { return "BMP" }
     if std.bytes.starts_with(d, b"II\x2a\x00") || std.bytes.starts_with(d, b"MM\x00\x2a") { return "TIFF" }
     if std.bytes.starts_with(d, b"qoif") { return "QOI" }
+    if std.bytes.starts_with(d, b"8BPS") { return "PSD" }
     if d[0] == 'P' && d[1] == '5' { return "PGM" }
     if d[0] == 'P' && d[1] == '6' { return "PPM" }
     if d[0] == 'P' && d[1] == '7' { return "PAM" }
@@ -216,18 +219,19 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
             let hint = s.define("jpeg:size")
             if hint.len() > 0 {
                 let z = size_of(hint)?
-                let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("JPEG", e) } }
+                let head = incantation.jpeg.inspect(d, JPEG_LIMITS) catch { e => { fail jpeg_error(e) } }
                 for k in [1u32, 2, 4] {
-                    if eighths == 8 && head.w.to_u64() * k.to_u64() >= z.0 * 8 && head.h.to_u64() * k.to_u64() >= z.1 * 8 && z.0 + z.1 > 0 { eighths = k }
+                    if eighths == 8 && head.width.to_u64() * k.to_u64() >= z.0 * 8 && head.height.to_u64() * k.to_u64() >= z.1 * 8 && z.0 + z.1 > 0 { eighths = k }
                 }
             }
             [decode_jpeg(d, eighths)?]
         },
         "GIF" => decode_gif(d)?,
-        "WEBP" => [decode_webp(d)?],
+        "WEBP" => decode_webp_all(d)?,
         "BMP" => [decode_bmp(d)?],
         "TIFF" => decode_tiff(d)?,
         "ICO" => decode_ico(d)?,
+        "PSD" => [decode_psd(d)?],
         "QOI" => {
             let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("QOI", e) } }
             [from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, true)]
@@ -492,7 +496,7 @@ pub fn page_from(text: str, img: Image) -> Page fails { Stop } {
 }
 
 /// Whether a format can hold several images in one file.
-priv fn holds_many(kind: str) -> bool { match kind { "gif" | "tif" | "tiff" | "ptif" | "pdf" | "ico" | "icon" | "info" | "txt" | "json" | "null" | "histogram" | "samples" => true, _ => false } }
+priv fn holds_many(kind: str) -> bool { match kind { "gif" | "webp" | "tif" | "tiff" | "ptif" | "pdf" | "ico" | "icon" | "info" | "txt" | "json" | "null" | "histogram" | "samples" => true, _ => false } }
 
 /// Puts a number into `name-%03d.png`, or before the extension.
 pub fn scene_name(path: str, n: u64, force: bool) -> str {
@@ -517,8 +521,13 @@ pub fn scene_name(path: str, n: u64, force: bool) -> str {
 
 /// The image as it can be stored: in sRGB, and as `-type`, `-colorspace` and `-depth` ask.
 /// Whether a format stores an image without a change of colour model, for which `ready` would copy it.
+priv fn keeps_cmyk(kind: str) -> bool {
+    kind == "tif" || kind == "tiff" || kind == "ptif"
+}
+
 priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
-    if !(img.space == .Srgb || img.space == .Gray) || s.kind.len() > 0 { return false }
+    let ok_space = img.space == .Srgb || img.space == .Gray || (img.space == .Cmyk && keeps_cmyk(kind))
+    if !ok_space || s.kind.len() > 0 { return false }
     if s.depth > 0 && img.depth != (if s.depth > 8 { 16 } else { 8 }) { return false }
     match kind {
         "jpg" | "jpeg" | "jpe" | "pjpeg" | "jfif" | "bmp2" | "bmp3" | "png24" | "png48" => !img.alpha, "bmp" | "dib" => !img.alpha || !img.opaque(),
@@ -528,7 +537,22 @@ priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
 
 priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Tasks } {
     let img = img0.clone()
-    if !(img.space == .Srgb || img.space == .Gray) { img.to_space(if img.is_gray() { .Gray } else { .Srgb }) }
+    let ok_space = img.space == .Srgb || img.space == .Gray || (img.space == .Cmyk && keeps_cmyk(kind))
+    if !ok_space {
+        if img.space == .Cmyk && img.meta.icc.len() > 0 {
+            let srgb = incantation.icc.encode_srgb_icc()
+            let src_icc = img.meta.icc.clone()
+            let converted = try { apply_icc_transform(mut img, src_icc, srgb, s.intent)?; true } catch { Stop.Say(_) => false }
+            if converted {
+                img.meta.icc = srgb
+            } else {
+                img.to_space(.Srgb)
+                img.meta.icc = []
+            }
+        } else {
+            img.to_space(if img.is_gray() { .Gray } else { .Srgb })
+        }
+    }
     if s.depth > 0 { img.depth = if s.depth > 8 { 16 } else { 8 } }
     match std.text.ascii_lower_str(s.kind) {
         "grayscale" => { img.to_space(.Gray); img.drop_alpha() },
@@ -632,7 +656,7 @@ priv fn encode_ready(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs
             encode_jpeg(first, o)?
         },
         "gif" | "gif87" => encode_gif(parts, s.dither)?,
-        "webp" => encode_webp(first, if s.quality > 0 { s.quality } else if first.meta.quality > 0 { first.meta.quality } else { 75 }, (s.quality >= 100 && s.define("webp:lossless").len() == 0) || s.define("webp:lossless") == "true" || s.define("webp:lossless") == "1")?,
+        "webp" => encode_webp_anim(parts, if s.quality > 0 { s.quality } else if first.meta.quality > 0 { first.meta.quality } else { 75 }, (s.quality >= 100 && s.define("webp:lossless").len() == 0) || s.define("webp:lossless") == "true" || s.define("webp:lossless") == "1")?,
         "bmp" | "bmp2" | "bmp3" | "dib" => encode_bmp(first),
         "tif" | "tiff" | "ptif" => encode_tiff(parts, match std.text.ascii_lower_str(s.compress) { "lzw" => .Lzw, "zip" | "deflate" => .Zip, _ => .None }),
         "ico" | "icon" => {

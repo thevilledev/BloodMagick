@@ -299,8 +299,8 @@ priv fn share(work: u64, h: u64) -> u64 ensures { r => r > 0 } {
 }
 
 pub fn resize_fast(src: Image, w: u64, h: u64, f: Filter) -> Image needs { std.tasks.Tasks } requires w > 0 && h > 0 {
-    // Gray + alpha is rare enough to leave to the plain version.
-    if src.channels == 2 { return resize_reference(src, w, h, f) }
+    // Gray + alpha and CMYK (4-5 channels) leave to the plain version.
+    if src.channels == 2 || src.space == .Cmyk { return resize_reference(src, w, h, f) }
     let across = Weights.plan(f, src.w, w)
     let down = Weights.plan(f, src.h, h)
     let out = Image.blank(w, h, src.channels, src.alpha, src.depth)

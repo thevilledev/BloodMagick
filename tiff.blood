@@ -154,20 +154,21 @@ priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>) -> Image fails {
     let float = one(tags, 339, 1) == 3
     let extra = one(tags, 338, 0)
     if spp == 0 || spp > 16 || !size_ok(w, h, spp) { fail Stop.Say("corrupt TIFF image") }
-    if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16 || (bits == 32 && float)) || photo > 3 {
+    if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16 || (bits == 32 && float)) || (photo > 3 && photo != 5) {
         fail Stop.Say("this kind of TIFF file isn't supported")
     }
-    let base: u64 = if photo == 2 { 3 } else { 1 }
+    let base: u64 = if photo == 5 { 4 } else if photo == 2 { 3 } else { 1 }
     if spp < base { fail Stop.Say("corrupt TIFF image") }
     let alpha = spp > base
     let palette = tags.get(320) ?? []
     if photo == 3 && (bits > 16 || palette.len() < (3u64 << bits)) { fail Stop.Say("corrupt TIFF image") }
-    let ch: u64 = (if photo >= 2 { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
+    let ch: u64 = (if photo == 5 { 4 } else if photo >= 2 { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
     let img = Image.blank(w, h, ch, alpha, if bits > 8 { 16 } else { 8 })
     if photo == 3 {
         img.meta.pseudo_class = true
         img.meta.palette = 1u64 << bits
     }
+    if photo == 5 { img.space = .Cmyk }
     let tiled = tags.contains(322)
     let tw = if tiled { one(tags, 322, w) } else { w }
     let th = if tiled { one(tags, 323, h) } else { std.num.min(one(tags, 278, h), h) }
@@ -317,7 +318,7 @@ pub fn encode_tiff(pages: Vec<Image>, compress: TiffCompress) -> Vec<u8> {
             (256, 4, 1, img.w), (257, 4, 1, img.h),
             (258, 3, ch, if ch <= 2 { if ch == 1 { if deep { 16 } else { 8 } } else if deep { 0x100010 } else { 0x80008 } } else { bits_at }),
             (259, 3, 1, match compress { .None => 1, .Lzw => 5, .Zip => 8 }),
-            (262, 3, 1, if img.is_gray() { 1 } else { 2 }), (273, 4, 1, data_at),
+            (262, 3, 1, if img.space == .Cmyk { 5 } else if img.is_gray() { 1 } else { 2 }), (273, 4, 1, data_at),
             (274, 3, 1, std.num.max(1, img.meta.orientation)), (277, 3, 1, ch), (278, 4, 1, img.h), (279, 4, 1, body.len()),
             (282, 5, 1, res_at), (283, 5, 1, res_at + 8), (284, 3, 1, 1),
             (296, 3, 1, match img.meta.units { 2 => 3, 1 => 2, _ => if dense { 1 } else { 2 } })]

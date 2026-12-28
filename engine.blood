@@ -127,10 +127,29 @@ pub fn Engine.setting(mut e: Engine, opt: str, value: str) -> bool fails { Stop 
         "metric" => { e.st.metric = low },
         "seed" => { e.st.seed = std.num.max(whole_number(opt, value)?, 1).to_u64() },
         "path" => { e.st.path = value.clone() },
+        "intent" => {
+            e.st.intent = if !on { .Perceptual } else {
+                match low {
+                    "perceptual" => .Perceptual,
+                    "relative" | "relative-colorimetric" => .RelativeColorimetric,
+                    "saturation" => .Saturation,
+                    "absolute" | "absolute-colorimetric" => .AbsoluteColorimetric,
+                    _ => { fail Stop.Say("unrecognized rendering intent '$value'") },
+                }
+            }
+        },
+        "interpolate" => {
+            if on {
+                let .Some(m) = interpolate_named(value) else { fail Stop.Say("unrecognized interpolation method '$value'") }
+                e.st.interpolate = m
+            } else {
+                e.st.interpolate = .Bilinear
+            }
+        },
         // Accepted for compatibility: they change speed, logging or a display, never the pixels.
         "monitor" | "regard-warnings" | "synchronize" | "taint" | "limit" | "debug" | "log" | "respect-parentheses" | "respect-parenthesis" | "ping" | "endian" | "colormap" | "treedepth" | "attenuate" | "bench"
-        | "precision" | "support" | "orient-none" | "direction" | "encoding" | "display" | "remote" | "window" | "text-font" | "style" | "stretch" | "weight" | "noop" | "black-point-compensation" | "intent" | "concurrent"
-        | "interpolate" | "quantize" | "illuminant" | "red-primary" | "green-primary" | "blue-primary" | "white-point" | "foreground" | "iconic" | "iconGeometry" | "immutable" | "name" | "pause" | "update" | "view" | "visual" | "silent"
+        | "precision" | "support" | "orient-none" | "direction" | "encoding" | "display" | "remote" | "window" | "text-font" | "style" | "stretch" | "weight" | "noop" | "black-point-compensation" | "concurrent"
+        | "quantize" | "illuminant" | "red-primary" | "green-primary" | "blue-primary" | "white-point" | "foreground" | "iconic" | "iconGeometry" | "immutable" | "name" | "pause" | "update" | "view" | "visual" | "silent"
         | "snaps" | "backdrop" | "shared-memory" | "use-pixmap" | "window-group" | "affinity" | "preview" | "duration" => {},
         "caption" | "title" => { e.st.defines.insert(name, value.clone()) },
         "label" => { e.st.label = if on { .Some(value.clone()) } else { .None } },
@@ -266,11 +285,12 @@ pub fn coalesce(list: Vec<Image>) -> Vec<Image> needs { std.tasks.Tasks } {
     base.to_colour()
     for f in list {
         let shown = base.clone()
-        composite(mut shown, f, f.page.x, f.page.y, .Over, [0.0; 4])
+        composite(mut shown, f, f.page.x, f.page.y, if f.meta.replace { .Copy } else { .Over }, [0.0; 4])
         shown.meta = f.meta.clone()
         shown.meta.pseudo_class = false
         shown.meta.palette = 0
         shown.meta.dispose = .None
+        shown.meta.replace = false
         shown.page = Page { w: w, h: h }
         match f.meta.dispose {
             .Previous => {},
@@ -511,12 +531,31 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
             out.set_prop("distortion", six(measure_difference(e.images[0], e.images[1], e.st.metric, e.st.fuzz)?.1))
             e.images = [out]
         },
+        "mask" | "write-mask" | "clip-mask" => {
+            if on && value.len() > 0 {
+                let imgs = read_images(value, e.st)?
+                if imgs.len() == 0 { fail Stop.Say("unable to open mask '$value'") }
+                let wm = make_write_mask(imgs[0])
+                for j in 0..e.images.len() { e.images[j].meta.mask = .Some(wm.clone()) }
+            } else {
+                for j in 0..e.images.len() { e.images[j].meta.mask = .None }
+            }
+        },
         _ => {
             // Operators on each image, mutated or replaced in place so failures preserve the list.
             let count = e.images.len()
             let i: u64 = 0
             for img in mut e.images {
+                let img_mask = img.meta.mask.clone()
+                let keep_before = img_mask.is_some() && !(name == "set" || name == "repage" || name == "strip" || name == "profile" || name == "orient")
+                let before: Option<Image> = if keep_before { .Some(img.clone()) } else { .None }
                 if !one_image(mut img, opt, value, second, e.st, i, count)? { return false }
+                if before is .Some(b) {
+                    if img_mask is .Some(m) {
+                        apply_write_mask(mut img, b, m)
+                        img.meta.mask = .Some(m)
+                    }
+                }
                 i += 1
                 match name {
                     "set" | "repage" | "strip" | "profile" | "orient" | "label" | "comment" | "render" | "colors" | "type" => {},
@@ -656,10 +695,18 @@ priv fn set_property(mut img: Image, key: str, value: str, on: bool, s: Settings
         "units" => { img.meta.units = match std.text.ascii_lower_str(value) { "pixelsperinch" => 1, "pixelspercentimeter" => 2, _ => 0 } },
         "page" => { img.page = page_from(value, img)? },
         "colorspace" => {
-            // Changes the label, not the pixels.
+            // Changes the label without rewriting samples, adapting channel count only across Gray/RGB/CMYK boundaries.
             let .Some(c) = space_named(value) else { fail Stop.Say("unrecognized colorspace '$value'") }
-            if (c == .Gray || c == .LinearGray) != img.is_gray() { if img.is_gray() { img.to_colour() } else { img.to_space(.Gray) } }
+            if c == .Cmyk && img.space != .Cmyk {
+                img.relabel_cmyk(true)
+            } else if img.space == .Cmyk && c != .Cmyk {
+                img.relabel_cmyk(false)
+                if c == .Gray || c == .LinearGray { img.to_space(.Gray) }
+            } else if (c == .Gray || c == .LinearGray) != img.is_gray() {
+                if img.is_gray() { img.to_colour() } else { img.to_space(.Gray) }
+            }
             img.space = c
+            drop_incompatible_icc(mut img)
         },
         "orientation" => { img.meta.orientation = orientation_of(value) },
         "filename" | "option" => {},
@@ -691,7 +738,11 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
     let c = s.channels
     if v.len() == 0 && needs_number(name) { fail deny(opt, value) }
     match name {
-        "resize" | "interpolative-resize" | "adaptive-resize" => {
+        "interpolative-resize" => {
+            let to = sized(img, value)?
+            img = interpolative_resize(img, to.w, to.h, s.interpolate)
+        },
+        "resize" | "adaptive-resize" => {
             let to = sized(img, value)?
             // `-define bloodmagick:plain=1` takes the plain version, for checking the fast one.
             if s.define("bloodmagick:plain") == "1" && !(s.filter.is_none() && to.w == img.w && to.h == img.h) { img = resize_reference(img, to.w, to.h, s.filter ?? default_filter(img, to)); return true }
@@ -879,7 +930,6 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         "ordered-dither" => ordered_dither(mut img, value)?,
         "colorspace" => {
             let .Some(k) = space_named(if on { value } else { "srgb" }) else {
-                if std.text.ascii_lower_str(value) == "cmyk" { fail Stop.Say("CMYK images aren't supported") }
                 fail Stop.Say("unrecognized colorspace '$value'")
             }
             if k != img.space {
@@ -902,7 +952,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         "alpha" | "matte" => alpha_option(mut img, if name == "matte" { if on { "set" } else { "off" } } else { value }, s)?,
         "noise" => { if on { let r = std.num.max(nth(v, 0, 1.0).to_u64(), 1); img = statistic(img, "median", r, r)?; return true }; add_noise(mut img, value, s.seed + index)? },
         "strip" => strip(mut img, false),
-        "profile" => profile(mut img, value, on)?,
+        "profile" => profile(mut img, value, on, s)?,
         "unique-colors" | "unique" => {
             let px = packed_pixels(img)
             let p = few_colours(px, 1_000_000) ?? []
@@ -946,6 +996,37 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         "lat" => { let g = parse_geo(value)?; let w = (g.w ?? 3.0).to_u64(); img = local_threshold(img, w, (g.h ?? w.to_f64()).to_u64(), (g.x ?? 0.0) * (if value.contains("%") { 655.35 } else { 1.0 })) },
         "deskew" => { img = deskew(img, if v.len() > 0 { level_of(v[0]) } else { 26214.0 }, s.background)? },
         "raise" => { raise(mut img, nth(v, 0, 0.0).to_u64(), nth(v, 1, nth(v, 0, 0.0)).to_u64(), on)? },
+        "local-contrast" => {
+            img = local_contrast(img, nth(v, 0, 10.0), nth(v, 1, 12.5))
+        },
+        "selective-blur" => {
+            let rad = nth(v, 0, 0.0)
+            let sig = nth(v, 1, 1.0)
+            let thr = if v.len() > 2 { level_of(v[2]) } else { 6553.5 }
+            img = selective_blur(img, rad, sig, thr)
+        },
+        "clahe" => {
+            let tw = if v.len() > 0 { if v[0].percent { (img.w.to_f64() * v[0].v / 100.0).to_u64() } else { v[0].v.to_u64() } } else { 0 }
+            let th = if v.len() > 1 { if v[1].percent { (img.h.to_f64() * v[1].v / 100.0).to_u64() } else { v[1].v.to_u64() } } else { tw }
+            let bins = nth(v, 2, 128.0).to_u64()
+            let clip = nth(v, 3, 2.0)
+            img = clahe(img, tw, th, bins, clip)
+        },
+        "canny" => {
+            let rad = nth(v, 0, 0.0)
+            let sig = nth(v, 1, 1.0)
+            let lo = if v.len() > 2 { if v[2].percent { v[2].v / 100.0 } else { v[2].v } } else { 0.1 }
+            let hi = if v.len() > 3 { if v[3].percent { v[3].v / 100.0 } else { v[3].v } } else { 0.3 }
+            img = canny(img, rad, sig, lo, hi)
+        },
+        "connected-components" => {
+            let conn = nth(v, 0, 4.0).to_u64()
+            let area_t_str = s.define("connected-components:area-threshold")
+            let area_v = numbers(area_t_str)
+            let area_t = if area_v.len() > 0 { area_v[0].v.to_u64() } else { 0 }
+            let mc = s.define("connected-components:mean-color") == "true"
+            img = connected_components(img, conn, s.fuzz, area_t, mc)
+        },
         "render" => {},
         _ => { return false },
     }
@@ -982,7 +1063,61 @@ pub fn strip(mut img: Image, thumbnail: bool) {
     }
 }
 
-priv fn profile(mut img: Image, value: str, on: bool) needs { std.sys.Fs } fails { Stop } {
+priv fn icc_error(e: incantation.icc.Error) -> Stop {
+    match e {
+        .Malformed => Stop.Say("corrupt ICC profile"),
+        .Unsupported => Stop.Say("unsupported ICC profile format"),
+        .IncompatibleProfiles => Stop.Say("incompatible ICC profiles for conversion"),
+    }
+}
+
+priv fn space_for_icc(cs: incantation.icc.ColorSpace) -> Space {
+    match cs {
+        .Gray => .Gray,
+        .Cmyk => .Cmyk,
+        .Xyz => .Xyz,
+        .Lab => .Lab,
+        .Rgb => .Srgb,
+    }
+}
+
+/// Converts `img` pixels from `src_bytes` ICC profile to `dst_bytes` ICC profile using `intent`.
+pub fn apply_icc_transform(mut img: Image, src_bytes: [u8], dst_bytes: [u8], intent: incantation.icc.Intent) needs { std.tasks.Tasks } fails { Stop } {
+    let src_prof = incantation.icc.parse(src_bytes) catch { e => { fail icc_error(e) } }
+    let dst_prof = incantation.icc.parse(dst_bytes) catch { e => { fail icc_error(e) } }
+    let t = incantation.icc.Transform.new(src_prof, dst_prof, intent) catch { e => { fail icc_error(e) } }
+
+    let want_src = space_for_icc(src_prof.color_space)
+    if img.space != want_src { img.to_space(want_src) }
+
+    let src_ch = img.channels
+    let dst_base = dst_prof.color_space.channels()
+    let dst_ch = dst_base + (if img.alpha { 1 } else { 0 })
+    if src_ch == dst_ch {
+        let stride = img.w * src_ch
+        let rows = rows_per(img.data.len(), stride)
+        std.tasks.par_for_chunks_mut<f32>(mut img.data, rows * stride) { _: u64, mut part: [f32] =>
+            t.apply_interleaved_f32(mut part, src_ch, FULL)
+        }
+    } else {
+        let out = Vec.filled<f32>(img.w * img.h * dst_ch, 0.0)
+        let src_view = img.data.view_of()
+        let dst_stride = img.w * dst_ch
+        let rows = rows_per(out.len(), dst_stride)
+        let alpha = img.alpha
+        std.tasks.par_for_chunks_mut<f32>(mut out, rows * dst_stride) { i: u64, mut part: [f32] =>
+            let r_count = part.len() / dst_stride
+            let src_start = i * rows * img.w * src_ch
+            let src_end = src_start + r_count * img.w * src_ch
+            t.convert_interleaved_f32(src_view[src_start..src_end], src_ch, mut part, dst_ch, alpha, FULL)
+        }
+        img.data = out
+        img.channels = dst_ch
+    }
+    img.space = space_for_icc(dst_prof.color_space)
+}
+
+priv fn profile(mut img: Image, value: str, on: bool, s: Settings) needs { std.sys.Fs, std.tasks.Tasks } fails { Stop } {
     let low = std.text.ascii_lower_str(value)
     if !on {
         for name in low.split(",") {
@@ -999,8 +1134,10 @@ priv fn profile(mut img: Image, value: str, on: bool) needs { std.sys.Fs } fails
     match e {
         "exif" => { img.meta.exif = d }, "xmp" => { img.meta.xmp = d }, "iptc" => { img.meta.iptc = d },
         _ => {
-            // Attaching a profile is exact. Converting between two needs a colour engine.
-            if img.meta.icc.len() > 0 && img.meta.icc != d { fail Stop.Say("converting between color profiles isn't supported: use +profile icm first to replace it") }
+            if img.meta.icc.len() > 0 && img.meta.icc != d {
+                let src_icc = img.meta.icc.clone()
+                apply_icc_transform(mut img, src_icc, d, s.intent)?
+            }
             img.meta.icc = d
         },
     }

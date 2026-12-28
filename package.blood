@@ -6,6 +6,8 @@ Package {
         Dep { name: "image", source: .Blood },
         Dep { name: "svg", source: .Blood },
         Dep { name: "incantation.deflate", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", tag: "v0.1.1", path: "pkg/deflate" } },
+        Dep { name: "incantation.jpeg", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", tag: "v0.1.1", path: "pkg/jpeg" }, caps: [.Scheduler] },
+        Dep { name: "incantation.icc", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", branch: "main", path: "pkg/icc" } },
     ]
     ffi: Ffi { symbols: ["bm_*", "malloc", "free", "memcpy"] }
 }
