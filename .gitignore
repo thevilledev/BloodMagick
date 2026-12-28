@@ -9,4 +9,6 @@
 /bloodmagick
 
 /build/
+/examples/rust/target/
+/examples/rust/Cargo.lock
 __pycache__/
