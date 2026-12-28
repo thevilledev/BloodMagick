@@ -535,7 +535,8 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
         if (down && p.w != parts[0].w) || (!down && p.h != parts[0].h) { uneven = true }
     }
     if uneven && back.a < FULL { alpha = true }
-    let cmyk = parts[0].space == .Cmyk
+    let cmyk = true
+    for p in parts { if p.space != .Cmyk { cmyk = false } }
     let ch: u64 = (if cmyk { 4 } else if colour { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
     let out = Image.blank(w, h, ch, alpha, parts[0].depth)
     if cmyk { out.space = .Cmyk }
