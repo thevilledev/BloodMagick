@@ -84,7 +84,7 @@ test "geometry" {
     assert size("16:9", 64, 48) == "unsupported"
 }
 
-priv fn decode_error(text: str) -> str {
+priv fn decode_error(text: str) -> str needs { std.tasks.Tasks } {
     let _ = decode_pnm(std.bytes.of_str(text)) catch {
         PnmError.NotPnm => { return "not pnm" }
         PnmError.Header => { return "header" }
@@ -96,22 +96,24 @@ priv fn decode_error(text: str) -> str {
 }
 
 test "bad files are refused before memory is reserved" {
-    assert decode_error("P5\n2 1\n255\nab") == "ok"
-    assert decode_error("P5 # note\n2 1\n255\nab") == "ok"
-    assert decode_error("P5\n2 2\n255\nab") == "truncated"
-    assert decode_error("P5\n2 1\n255") == "truncated"
-    assert decode_error("P6\n999999 999999\n255\nab") == "too large"
-    assert decode_error("P6\n18446744073709551615 9\n255\nab") == "too large"
-    assert decode_error("P6\n99999999999999999999999 9\n255\nab") == "header"
-    assert decode_error("P6\n30000 20000\n255\nab") == "truncated"
-    assert decode_error("P5\n0 1\n255\nab") == "header"
-    assert decode_error("P5\n-1 1\n255\nab") == "header"
-    assert decode_error("P4\n8 1\na") == "unsupported"
-    assert decode_error("P5\n2 1\n1023\nabcd") == "unsupported"
-    assert decode_error("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nENDHDR\nabc") == "header"
-    assert decode_error("P7\nWIDTH 1\n") == "header"
-    assert decode_error("GIF89a") == "not pnm"
-    assert decode_error("") == "not pnm"
+    provide { std.tasks.PoolTasks } {
+        assert decode_error("P5\n2 1\n255\nab") == "ok"
+        assert decode_error("P5 # note\n2 1\n255\nab") == "ok"
+        assert decode_error("P5\n2 2\n255\nab") == "truncated"
+        assert decode_error("P5\n2 1\n255") == "truncated"
+        assert decode_error("P6\n999999 999999\n255\nab") == "too large"
+        assert decode_error("P6\n18446744073709551615 9\n255\nab") == "too large"
+        assert decode_error("P6\n99999999999999999999999 9\n255\nab") == "header"
+        assert decode_error("P6\n30000 20000\n255\nab") == "truncated"
+        assert decode_error("P5\n0 1\n255\nab") == "header"
+        assert decode_error("P5\n-1 1\n255\nab") == "header"
+        assert decode_error("P4\n8 1\na") == "unsupported"
+        assert decode_error("P5\n2 1\n1023\nabcd") == "unsupported"
+        assert decode_error("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nENDHDR\nabc") == "header"
+        assert decode_error("P7\nWIDTH 1\n") == "header"
+        assert decode_error("GIF89a") == "not pnm"
+        assert decode_error("") == "not pnm"
+    }
 }
 
 test "8-bit and 16-bit samples survive a round trip" {
