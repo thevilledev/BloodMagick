@@ -146,5 +146,16 @@ test "vision operators: clahe, local-contrast, selective-blur, canny, connected-
         paged.page = Page { w: 100, h: 100, x: 40, y: 40 }
         let sp = slice_patch(paged, 5, 5, 6, 6)
         assert (sp.data[0] - 50000.0).abs() < 1.0
+
+        // 1px images do not trap in clahe/canny, and interpolative_resize clears pseudo_class
+        let tiny = solid(1, 8, WHITE)
+        tiny.meta.pseudo_class = true
+        tiny.meta.palette = 2
+        let tc = clahe(tiny, 0, 0, 64, 2.0)
+        assert tc.w == 1 && tc.h == 8
+        let te = canny(tiny, 0.0, 1.0, 0.1, 0.3)
+        assert te.w == 1 && te.h == 8
+        let tr = interpolative_resize(tiny, 2, 4, .Bilinear)
+        assert !tr.meta.pseudo_class && tr.meta.palette == 0
     }
 }

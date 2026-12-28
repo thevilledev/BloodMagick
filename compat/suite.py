@@ -576,7 +576,7 @@ def main():
             args = [w + ".png" if w in "ABGTLM" and len(w) == 1 else w for w in shlex.split(line)]
             got = []
             source = None
-            if "color" in line or "-post" in line or "dither" in line:
+            if re.search(r"-colors|-monochrome|Bilevel|-posterize|-remap|-ordered-dither", line):
                 subprocess.run([ref, args[0], "-depth", "16", f"{d}/src.pam"], cwd=d)
                 source = read_pam(f"{d}/src.pam")
             for who, prog in (("ref", ref), ("our", ours)):

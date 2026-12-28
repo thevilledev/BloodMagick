@@ -344,6 +344,26 @@ test "built-in rose:, logo:, and plasma: images" {
     assert l.w == 640 && l.h == 480 && l.channels == 3
     let p = builtin_plasma("red-blue", 32, 24, 42)?
     assert p.w == 32 && p.h == 24 && p.channels == 3
+    let bad_plasma = try { let _ = builtin_plasma("red-blue", 0, 10, 1)?; false } catch { Stop.Say(_) => true }
+    assert bad_plasma
+}
+
+test "MIFF header integer overflow, floating-point PseudoClass, and PseudoClass metadata" {
+    // Huge numeric header value must fail cleanly rather than trapping on u64 overflow.
+    let overflow_hdr = b"id=ImageMagick version=1.0\ncolumns=999999999999999999999999 rows=1 depth=8\n:\x1a\x00\x00\x00"
+    let failed_ov = try { let _ = decode_miff(overflow_hdr)?; false } catch { Stop.Say(_) => true }
+    assert failed_ov
+
+    // Floating-point PseudoClass must fail explicitly.
+    let float_pseudo = b"id=ImageMagick version=1.0\nclass=PseudoClass colors=2 columns=1 rows=1 depth=32 quantum:format=floating-point\n:\x1a"
+    let failed_fp = try { let _ = decode_miff(float_pseudo)?; false } catch { Stop.Say(_) => true }
+    assert failed_fp
+
+    // Valid PseudoClass MIFF sets meta.pseudo_class and meta.palette.
+    let pseudo_miff: Vec<u8> = b"id=ImageMagick version=1.0\nclass=PseudoClass colors=2 columns=2 rows=1 depth=8\n:\x1a".to_vec()
+    pseudo_miff.push_bytes([255u8, 0, 0, 0, 255, 0, 0, 1])
+    let dec = decode_miff(pseudo_miff)?
+    assert dec.len() == 1 && dec[0].meta.pseudo_class && dec[0].meta.palette == 2
 }
 
 test "WebP lossy with filtered green-channel alpha round-trips alpha exactly" {

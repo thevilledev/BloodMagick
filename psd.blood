@@ -188,6 +188,8 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
 
     let n = w * h
     if mode == 2 {
+        img.meta.pseudo_class = true
+        img.meta.palette = 256
         let p0 = planes[0].view_of()
         for i in 0..n {
             let idx = p0[i].to_u64()

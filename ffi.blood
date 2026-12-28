@@ -904,7 +904,13 @@ pub fn c_bm_grayscale(wand: u64) -> i32 {
             return BM_ERR_NO_IMAGE
         }
         provide { std.tasks.PoolTasks } {
-            for img in mut w.engine.images { img.to_space(.Gray) }
+            for img in mut w.engine.images {
+                if img.space != .Gray {
+                    img.to_space(.Gray)
+                    img.meta.pseudo_class = false
+                    img.meta.palette = 0
+                }
+            }
         }
         BM_OK
     }
@@ -931,7 +937,13 @@ pub fn c_bm_colorspace(wand: u64, space_str: Option<std.ffi.CStr>) -> i32 {
             return BM_ERR_NO_IMAGE
         }
         provide { std.tasks.PoolTasks } {
-            for img in mut w.engine.images { img.to_space(sp) }
+            for img in mut w.engine.images {
+                if img.space != sp {
+                    img.to_space(sp)
+                    img.meta.pseudo_class = false
+                    img.meta.palette = 0
+                }
+            }
         }
         BM_OK
     }

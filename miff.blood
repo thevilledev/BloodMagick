@@ -14,7 +14,9 @@ priv fn miff_parse_u64(s: str) -> u64 {
     for i in 0..s.len() {
         let b = s.byte(i)
         if b < '0' || b > '9' { break }
-        n = n * 10 + (b - '0').to_u64()
+        let d = (b - '0').to_u64()
+        if n > (18446744073709551615u64 - d) / 10 { return 18446744073709551615u64 }
+        n = n * 10 + d
     }
     n
 }
@@ -23,8 +25,14 @@ priv fn miff_parse_i64(s: str) -> i64 {
     if s.len() == 0 { return 0 }
     let neg = s.byte(0) == '-'
     let start: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
-    let n = miff_parse_u64(s[start..s.len()].clone()).to_i64()
-    if neg { -n } else { n }
+    let raw = miff_parse_u64(s[start..s.len()].clone())
+    let cap: u64 = 9223372036854775807
+    if neg {
+        if raw > cap { return -9223372036854775807 }
+        -(raw.to_i64())
+    } else {
+        std.num.min(raw, cap).to_i64()
+    }
 }
 
 priv fn miff_space_from(s: str) -> Space {
@@ -68,6 +76,7 @@ priv fn miff_dispose_name(d: Dispose) -> str {
 /// Decodes one or more concatenated MIFF images.
 pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
     let out: Vec<Image> = []
+    let total_samples: u64 = 0
     let at: u64 = 0
     while at < d.len() {
         // Skip leading whitespace between frames.
@@ -172,8 +181,12 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
         let color_ch: u64 = match sp { .Gray | .LinearGray => 1, .Cmyk => 4, _ => 3 }
         let ch = color_ch + (if matte { 1 } else { 0 })
         if pseudo && sp == .Cmyk { fail Stop.Say("MIFF: PseudoClass CMYK is not supported") }
+        if pseudo && is_float { fail Stop.Say("MIFF: floating-point PseudoClass is not supported") }
         let out_ch = if pseudo { 3 + (if matte { 1 } else { 0 }) } else { ch }
         if !size_ok(cols, rows, out_ch) { fail Stop.Say("MIFF: image exceeds the size limit") }
+        let frame_samples = cols * rows * out_ch
+        if frame_samples > MAX_SAMPLES - total_samples { fail Stop.Say("MIFF: image sequence exceeds the size limit") }
+        total_samples += frame_samples
 
         // Read embedded profiles in header order.
         let icc: Vec<u8> = []
@@ -257,6 +270,10 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
         img.meta.exif = exif
         img.meta.xmp = xmp
         img.meta.props = props
+        if pseudo {
+            img.meta.pseudo_class = true
+            img.meta.palette = ncolors
+        }
         if pseudo {
             let stride = idx_bytes + (if matte { bpp } else { 0 })
             for i in 0..cols * rows {
@@ -441,6 +458,7 @@ priv fn plasma_rand(mut state: u64) -> f64 {
 
 /// Built-in `plasma:` / `fractal:` diamond-square plasma generator.
 pub fn builtin_plasma(spec: str, w: u64, h: u64, seed: u64) -> Image fails { Stop } {
+    if !size_ok(w, h, 3) { fail Stop.Say("plasma: image size ${w}x${h} exceeds the size limit") }
     let img = Image.blank(w, h, 3, false, 8)
     img.meta.format = "PLASMA"
     let rng = if seed == 0 { 1 } else { seed }

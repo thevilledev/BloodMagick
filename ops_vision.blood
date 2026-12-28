@@ -113,6 +113,8 @@ priv fn cubic_w(t: f64) -> [f64; 4] {
 pub fn interpolative_resize(src: Image, nw: u64, nh: u64, mode: Interpolate) -> Image needs { std.tasks.Tasks } {
     if nw == 0 || nh == 0 { return src.clone() }
     let out = src.like(nw, nh)
+    out.meta.pseudo_class = false
+    out.meta.palette = 0
     let ch = src.channels
     let sw = src.w
     let sh = src.h
@@ -267,8 +269,9 @@ pub fn selective_blur(src: Image, radius_arg: f64, sigma_arg: f64, threshold: f6
 pub fn clahe(src: Image, tile_w_arg: u64, tile_h_arg: u64, bins_arg: u64, clip_limit: f64) -> Image {
     let w = src.w
     let h = src.h
-    let tw = std.num.clamp(if tile_w_arg > 0 { tile_w_arg } else { std.num.max(w / 8, 8) }, 2, w)
-    let th = std.num.clamp(if tile_h_arg > 0 { tile_h_arg } else { std.num.max(h / 8, 8) }, 2, h)
+    if w == 0 || h == 0 { return src.clone() }
+    let tw = std.num.clamp(if tile_w_arg > 0 { tile_w_arg } else { std.num.max(w / 8, 8) }, std.num.min(2, w), w)
+    let th = std.num.clamp(if tile_h_arg > 0 { tile_h_arg } else { std.num.max(h / 8, 8) }, std.num.min(2, h), h)
     let bins = std.num.clamp(if bins_arg > 0 { bins_arg } else { 128 }, 2, 256)
     let nx = std.num.max((w + tw - 1) / tw, 1)
     let ny = std.num.max((h + th - 1) / th, 1)
@@ -410,25 +413,27 @@ pub fn canny(src: Image, radius: f64, sigma: f64, lower_frac: f64, upper_frac: f
     let hi_t = upper_frac * max_mag
     let state = Vec.filled<u8>(n, 0) // 0=none, 1=weak, 2=strong
     let stack: Vec<u64> = []
-    for y in 1..std.num.max(h, 1) - 1 {
-        for x in 1..std.num.max(w, 1) - 1 {
-            let idx = y * w + x
-            let m = mag[idx]
-            if m < lo_t || m <= 0.0 { continue }
-            let n1: f64 = 0.0
-            let n2: f64 = 0.0
-            match dir[idx] {
-                0 => { n1 = mag[idx - 1]; n2 = mag[idx + 1] },
-                1 => { n1 = mag[(y - 1) * w + x - 1]; n2 = mag[(y + 1) * w + x + 1] },
-                2 => { n1 = mag[(y - 1) * w + x]; n2 = mag[(y + 1) * w + x] },
-                _ => { n1 = mag[(y - 1) * w + x + 1]; n2 = mag[(y + 1) * w + x - 1] },
-            }
-            if m >= n1 && m >= n2 {
-                if m >= hi_t {
-                    state[idx] = 2
-                    stack.push(idx)
-                } else {
-                    state[idx] = 1
+    if w >= 3 && h >= 3 {
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let idx = y * w + x
+                let m = mag[idx]
+                if m < lo_t || m <= 0.0 { continue }
+                let n1: f64 = 0.0
+                let n2: f64 = 0.0
+                match dir[idx] {
+                    0 => { n1 = mag[idx - 1]; n2 = mag[idx + 1] },
+                    1 => { n1 = mag[(y - 1) * w + x - 1]; n2 = mag[(y + 1) * w + x + 1] },
+                    2 => { n1 = mag[(y - 1) * w + x]; n2 = mag[(y + 1) * w + x] },
+                    _ => { n1 = mag[(y - 1) * w + x + 1]; n2 = mag[(y + 1) * w + x - 1] },
+                }
+                if m >= n1 && m >= n2 {
+                    if m >= hi_t {
+                        state[idx] = 2
+                        stack.push(idx)
+                    } else {
+                        state[idx] = 1
+                    }
                 }
             }
         }
