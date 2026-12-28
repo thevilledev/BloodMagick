@@ -112,8 +112,10 @@ pub fn decode_tiff(d: [u8]) -> Vec<Image> fails { Stop } {
     let big = d[0] == 'M'
     if t16(d, big, 2)? != 42 { fail Stop.Say("this kind of TIFF file isn't supported") }
     let out: Vec<Image> = []
+    let seen: Set<u64> = Set.new()
     let at = t32(d, big, 4)?
     while at != 0 && out.len() < 10_000 {
+        if !seen.insert(at) { break }
         let n = t16(d, big, at)?
         let tags: Map<u64, Vec<u64>> = Map.new()
         for i in 0..n {
@@ -159,7 +161,7 @@ priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>) -> Image fails {
     if spp < base { fail Stop.Say("corrupt TIFF image") }
     let alpha = spp > base
     let palette = tags.get(320) ?? []
-    if photo == 3 && palette.len() < (3u64 << bits) { fail Stop.Say("corrupt TIFF image") }
+    if photo == 3 && (bits > 16 || palette.len() < (3u64 << bits)) { fail Stop.Say("corrupt TIFF image") }
     let ch: u64 = (if photo >= 2 { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
     let img = Image.blank(w, h, ch, alpha, if bits > 8 { 16 } else { 8 })
     let tiled = tags.contains(322)
