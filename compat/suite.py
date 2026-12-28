@@ -546,6 +546,8 @@ G -edge 1 -resize 90x70!
 T -brightness-contrast 10x20 -resize 90x70!
 T -level 10%,90% -resize 90x70!
 T -sharpen 0x1 -resize 90x70!
+A ( +clone -edge 1 ) -compose Copy -composite -resize 90x70!
+A -brightness-contrast 10x20 ( -size 120x100 xc:rgba(128,128,128,0.5) ) -compose Difference -composite
 """
 
 
