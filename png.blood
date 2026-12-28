@@ -246,7 +246,7 @@ priv fn survey(img: Image) -> Survey {
                 s = (s + 1) % 1024
             }
         }
-        if !out.few && !out.opaque && !out.binary_alpha && (gray || !out.gray) { break }
+        if !out.few && (!img.alpha || (!out.opaque && !out.binary_alpha)) && (gray || !out.gray) { break }
         i += ch
     }
     out
@@ -255,36 +255,59 @@ priv fn survey(img: Image) -> Survey {
 /// Filters one row with the filter that gives the smallest sum of absolute differences.
 priv fn filter_best(row: [u8], above: [u8], bpp: u64, mut out: [u8], mut scratch: [u8]) {
     let n = row.len()
-    let best: u64 = std.u64.MAX
-    for kind in 0..5 {
+    let best: u64 = 0
+    for x in 0..n {
+        let v = row[x].to_u32()
+        best += (if v < 128 { v } else { 256 - v }).to_u64()
+    }
+    out[0] = 0
+    let _ = std.slice.copy_from(mut out[1..n + 1], row)
+    for kind in 1..5 {
         let k = kind.to_u8()
-        filter_with(k, row, above, bpp, mut scratch)
-        let sum: u64 = 0
-        for x in 0..n {
-            let v = scratch[x].to_u32()
-            sum += (if v < 128 { v } else { 256 - v }).to_u64()
-        }
+        let sum = filter_sum(k, row, above, bpp, best, mut scratch)
         if sum < best {
             best = sum
             out[0] = k
-            for x in 0..n { out[x + 1] = scratch[x] }
+            let _ = std.slice.copy_from(mut out[1..n + 1], scratch)
         }
     }
 }
 
-@overflow(wrap) @inline(never) priv fn filter_with(kind: u8, row: [u8], above: [u8], bpp: u64, mut out: [u8])
+@overflow(wrap) @inline(never) priv fn filter_sum(kind: u8, row: [u8], above: [u8], bpp: u64, limit: u64, mut out: [u8]) -> u64
     requires row.len() == above.len() && row.len() == out.len() && bpp <= row.len()
 {
     let n = row.len()
+    let sum: u64 = 0
     for x in 0..bpp {
         let up = above[x]
-        out[x] = row[x] - (match kind { 0 | 1 => 0u8, 2 => up, 3 => up / 2, _ => up })
+        let d = row[x] - (match kind { 0 | 1 => 0u8, 2 => up, 3 => up / 2, _ => up })
+        out[x] = d
+        let v = d.to_u32()
+        sum += (if v < 128 { v } else { 256 - v }).to_u64()
     }
+    if sum >= limit { return sum }
     match kind {
-        0 => for x in bpp..n { out[x] = row[x] },
-        1 => for x in bpp..n { out[x] = row[x] - row[x - bpp] },
-        2 => for x in bpp..n { out[x] = row[x] - above[x] },
-        3 => for x in bpp..n { out[x] = row[x] - ((row[x - bpp].to_u16() + above[x].to_u16()) / 2).to_u8() },
+        1 => for x in bpp..n {
+            let d = row[x] - row[x - bpp]
+            out[x] = d
+            let v = d.to_u32()
+            sum += (if v < 128 { v } else { 256 - v }).to_u64()
+            if sum >= limit { return sum }
+        },
+        2 => for x in bpp..n {
+            let d = row[x] - above[x]
+            out[x] = d
+            let v = d.to_u32()
+            sum += (if v < 128 { v } else { 256 - v }).to_u64()
+            if sum >= limit { return sum }
+        },
+        3 => for x in bpp..n {
+            let d = row[x] - ((row[x - bpp].to_u16() + above[x].to_u16()) / 2).to_u8()
+            out[x] = d
+            let v = d.to_u32()
+            sum += (if v < 128 { v } else { 256 - v }).to_u64()
+            if sum >= limit { return sum }
+        },
         _ => for x in bpp..n {
             let a = row[x - bpp].to_i16()
             let b = above[x].to_i16()
@@ -293,9 +316,14 @@ priv fn filter_best(row: [u8], above: [u8], bpp: u64, mut out: [u8], mut scratch
             let pb = (a - c).abs()
             let pc = (a + b - c - c).abs()
             let p = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
-            out[x] = row[x] - p.to_u8()
+            let d = row[x] - p.to_u8()
+            out[x] = d
+            let v = d.to_u32()
+            sum += (if v < 128 { v } else { 256 - v }).to_u64()
+            if sum >= limit { return sum }
         },
     }
+    sum
 }
 
 pub fn encode_png(img: Image, o: PngOptions) -> Vec<u8> needs { std.tasks.Tasks } {
@@ -326,8 +354,14 @@ pub fn encode_png(img: Image, o: PngOptions) -> Vec<u8> needs { std.tasks.Tasks 
     for v in s.palette { if v & 255 != 0 { order.push(v) } }
     let index: Map<u32, u32> = Map.new()
     for k in 0..order.len() { index.insert(order[k], k.to_u32()) }
+    let direct8 = !palette && !deep && ch == from && src_gray == gray && src_alpha == alpha
     let rows = rows_per(img.data.len(), w * from)
     std.tasks.par_for_chunks_mut<u8>(mut packed, rows * row) { i: u64, mut part: [u8] =>
+        if direct8 {
+            let start = i * rows * row
+            bytes_of(src[start..start + part.len()], mut part)
+            return
+        }
         let last: u32 = 0
         let last_at: u32 = 0
         let any = false
