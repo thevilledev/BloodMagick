@@ -676,6 +676,7 @@ pub fn separate(img: Image, c0: Channels) -> Vec<Image> {
         g.meta = img.meta.clone()
         g.meta.pseudo_class = false
         g.meta.palette = 0
+        g.meta.alpha_on = false
         out.push(g)
     }
     out

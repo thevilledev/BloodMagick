@@ -201,3 +201,58 @@ test "failed composite preserves both base and overlay images" {
         assert e.images[1].w == over.w && e.images[1].h == over.h && e.images[1].data == over.data
     }
 }
+
+test "logical alpha_on controls default resize filter without adding alpha channel" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let small = Size { w: 10, h: 10 }
+        let base = solid(20, 20, parse_colour("red")?)
+
+        // -draw with primitive turns alpha_on on; -draw '' does not
+        let e1 = Engine {}
+        e1.images.push(base.clone())
+        assert e1.operator("-draw", "", "")?
+        assert default_filter(e1.images[0], small) == .Lanczos
+        assert e1.operator("-draw", "point 3,3", "")?
+        assert !e1.images[0].alpha
+        assert default_filter(e1.images[0], small) == .Mitchell
+
+        // -blur preserves alpha_on; -alpha off and -type TrueColor clear it
+        assert e1.operator("-blur", "0x1", "")?
+        assert default_filter(e1.images[0], small) == .Mitchell
+        let e1b = Engine {}
+        e1b.images.push(e1.images[0].clone())
+        assert e1.operator("-alpha", "off", "")?
+        assert default_filter(e1.images[0], small) == .Lanczos
+        assert e1b.operator("-type", "TrueColor", "")?
+        assert default_filter(e1b.images[0], small) == .Lanczos
+
+        // -flatten turns alpha_on on without adding physical alpha
+        let e2 = Engine {}
+        e2.images.push(base.clone())
+        assert e2.operator("-flatten", "", "")?
+        assert !e2.images[0].alpha
+        assert default_filter(e2.images[0], small) == .Mitchell
+
+        // -separate clears alpha_on
+        assert e2.operator("-separate", "", "")?
+        for img in e2.images { assert default_filter(img, small) == .Lanczos }
+
+        // -opaque: default fill (no -fill) or fill with alpha turns alpha_on on; plain -fill red does not
+        let e3 = Engine {}
+        e3.images.push(base.clone())
+        assert e3.operator("-opaque", "red", "")?
+        assert default_filter(e3.images[0], small) == .Mitchell
+
+        let e4 = Engine {}
+        e4.images.push(base.clone())
+        assert e4.setting("-fill", "red")?
+        assert e4.operator("-opaque", "red", "")?
+        assert default_filter(e4.images[0], small) == .Lanczos
+
+        let e5 = Engine {}
+        e5.images.push(base.clone())
+        assert e5.setting("-fill", "#ff0000ff")?
+        assert e5.operator("-opaque", "red", "")?
+        assert default_filter(e5.images[0], small) == .Mitchell
+    }
+}

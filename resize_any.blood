@@ -12,7 +12,7 @@ pub fn filter_named(name: str) -> Option<Filter> {
 
 /// The filter ImageMagick picks when none is named.
 pub fn default_filter(img: Image, to: Size) -> Filter {
-    if img.meta.pseudo_class || img.alpha || factor(img.w, to.w) * factor(img.h, to.h) > 1.0 { .Mitchell } else { .Lanczos }
+    if img.meta.pseudo_class || img.alpha || img.meta.alpha_on || factor(img.w, to.w) * factor(img.h, to.h) > 1.0 { .Mitchell } else { .Lanczos }
 }
 
 pub fn resize_any(img: Image, w: u64, h: u64, filter: Option<Filter>) -> Image needs { std.tasks.Tasks } requires w > 0 && h > 0 {

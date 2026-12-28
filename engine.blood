@@ -47,7 +47,10 @@ pub fn Engine.setting(mut e: Engine, opt: str, value: str) -> bool fails { Stop 
         "background" => { e.st.background = if on { parse_colour(value)? } else { WHITE } },
         "bordercolor" => { e.st.border = parse_colour(if on { value } else { "#DFDFDF" })? },
         "mattecolor" | "alpha-color" => { e.st.matte = parse_colour(if on { value } else { "#BDBDBD" })? },
-        "fill" => { e.st.style.fill = if on { parse_colour(value)? } else { BLACK } },
+        "fill" => {
+            e.st.style.fill = if on { parse_colour(value)? } else { BLACK }
+            e.st.style.fill_alpha = if on { colour_has_alpha(value) } else { true }
+        },
         "stroke" => { e.st.style.stroke = if on { parse_colour(value)? } else { CLEAR } },
         "undercolor" | "box" => { e.st.style.under = if on { parse_colour(value)? } else { CLEAR } },
         "transparent-color" => { e.st.transparent = if on { .Some(parse_colour(value)?) } else { .None } },
@@ -268,6 +271,7 @@ pub fn flatten(list: Vec<Image>, fit: u64, s: Settings) -> Image needs { std.tas
     out.meta = first.meta.clone()
     out.meta.pseudo_class = false
     out.meta.palette = 0
+    out.meta.alpha_on = true
     if out.w == first.w && out.h == first.h && first.page.x == x0 && first.page.y == y0 && s.compose.is_none() {
         // The usual case: one full-size picture, so blending in place saves a copy.
         out.data = first.data.clone()
@@ -930,10 +934,14 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         },
         "sepia-tone" => sepia(mut img, if v.len() > 0 { level_of(v[0]) } else { 52428.0 }),
         "tint" => tint(mut img, s.style.fill, three(v, 100.0)), "colorize" => colorize(mut img, s.style.fill, three(v, 100.0)),
-        "opaque" => paint_opaque(mut img, parse_colour(value)?, s.style.fill, s.fuzz, !on), "transparent" => paint_transparent(mut img, parse_colour(value)?, 0.0, s.fuzz, !on),
+        "opaque" => {
+            paint_opaque(mut img, parse_colour(value)?, s.style.fill, s.fuzz, !on)
+            if s.style.fill_alpha { img.meta.alpha_on = true }
+        },
+        "transparent" => paint_transparent(mut img, parse_colour(value)?, 0.0, s.fuzz, !on),
         "color-matrix" | "recolor" => colour_matrix(mut img, v)?,
         "grayscale" => grayscale(mut img, value)?,
-        "monochrome" => { bilevel(mut img); img.meta.pseudo_class = true },
+        "monochrome" => { bilevel(mut img); img.meta.pseudo_class = true; img.meta.alpha_on = false },
         "colors" => {
             let n = std.num.clamp(whole_number(opt, value)?, 1, 65536).to_u64()
             if n > 256 { return true }
@@ -952,12 +960,12 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         },
         "type" => {
             match std.text.ascii_lower_str(value) {
-                "grayscale" => { img.to_space(.Gray); img.meta.pseudo_class = false; img.meta.palette = 0 },
+                "grayscale" => { img.to_space(.Gray); img.meta.pseudo_class = false; img.meta.palette = 0; img.meta.alpha_on = false },
                 "grayscalealpha" => { img.to_space(.Gray); img.add_alpha(); img.meta.pseudo_class = false; img.meta.palette = 0 },
-                "bilevel" => { bilevel(mut img); img.meta.pseudo_class = true; img.meta.palette = 2 },
-                "truecolor" => { img.to_colour(); img.drop_alpha(); img.meta.pseudo_class = false; img.meta.palette = 0 },
+                "bilevel" => { bilevel(mut img); img.meta.pseudo_class = true; img.meta.palette = 2; img.meta.alpha_on = false },
+                "truecolor" => { img.to_colour(); img.drop_alpha(); img.meta.pseudo_class = false; img.meta.palette = 0; img.meta.alpha_on = false },
                 "truecoloralpha" => { img.to_colour(); img.add_alpha(); img.meta.pseudo_class = false; img.meta.palette = 0 },
-                "palette" => { img = quantize(img, 256, s.dither).expand(img) },
+                "palette" => { img = quantize(img, 256, s.dither).expand(img); img.meta.alpha_on = false },
                 _ => {},
             }
         },
@@ -977,7 +985,9 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         "annotate" => {
             let g = parse_geo(value) catch { _ => { fail deny(opt, value) } }
             let f = find_font(s.style.font)?
-            annotate(mut img, f, format_text(second, img, index, count), s.style, g.x ?? 0.0, g.y ?? 0.0, g.w ?? 0.0, g.h ?? g.w ?? 0.0)
+            let label = format_text(second, img, index, count)
+            annotate(mut img, f, label, s.style, g.x ?? 0.0, g.y ?? 0.0, g.w ?? 0.0, g.h ?? g.w ?? 0.0)
+            if label.len() > 0 { img.meta.alpha_on = true }
         },
         "draw" => {
             let text = if value.starts_with("@") { std.sys.Fs.read_text(value[1..value.len()].clone()) catch { _ => { fail Stop.Say("unable to read '$value'") } } } else { format_escapes_only(value, img, index, count) }
@@ -991,6 +1001,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
                 let m = more.compose ?? .Over
                 composite(mut img, pic, p.x.to_i64(), p.y.to_i64(), m, [1.0, 1.0, 0.0, 0.0])
             }
+            if text.trim().len() > 0 { img.meta.alpha_on = true }
         },
         "floodfill" => {
             let g = parse_geo(value)?
@@ -1000,6 +1011,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
                 let target = parse_colour(second)?
                 img.fit_colour(s.style.fill)
                 flood(mut img, x.to_u64(), y.to_u64(), if on { "floodfill" } else { "filltoborder" }, s.style.fill, false, s.fuzz, .Some(target))
+                if s.style.fill_alpha { img.meta.alpha_on = true }
             }
         },
         "sparse-color" => { img = sparse(img, value, second)? },
@@ -1157,11 +1169,11 @@ priv fn profile(mut img: Image, value: str, on: bool, s: Settings) needs { std.s
 
 priv fn alpha_option(mut img: Image, value: str, s: Settings) needs { std.tasks.Tasks } fails { Stop } {
     match std.text.ascii_lower_str(value) {
-        "off" | "deactivate" | "disassociate" => img.drop_alpha(),
+        "off" | "deactivate" | "disassociate" => { img.drop_alpha(); img.meta.alpha_on = false },
         "on" | "activate" | "set" | "associate" => img.add_alpha(),
         "opaque" => { img.add_alpha(); let i = img.channels - 1; while i < img.data.len() { img.data[i] = FULL; i += img.channels } },
         "transparent" => { img.add_alpha(); let i = img.channels - 1; while i < img.data.len() { img.data[i] = 0.0; i += img.channels } },
-        "remove" | "flatten" => { blend_over(mut img, s.background); if s.background.a >= FULL { img.drop_alpha() } },
+        "remove" | "flatten" => { blend_over(mut img, s.background); if s.background.a >= FULL { img.drop_alpha(); img.meta.alpha_on = false } },
         "extract" => {
             let g = Image.blank(img.w, img.h, 1, false, img.depth)
             for i in 0..g.data.len() { g.data[i] = if img.alpha { img.data[i * img.channels + img.channels - 1] } else { FULL } }
@@ -1169,6 +1181,7 @@ priv fn alpha_option(mut img: Image, value: str, s: Settings) needs { std.tasks.
             img.channels = 1
             img.alpha = false
             img.space = .Gray
+            img.meta.alpha_on = false
         },
         "copy" | "shape" => {
             let shape = std.text.ascii_lower_str(value) == "shape"
@@ -1395,6 +1408,7 @@ priv fn vignette(src: Image, radius: f64, sigma: f64, x: Option<f64>, y: Option<
     }
     blend_over(mut out, back)
     if back.a >= FULL { out.drop_alpha() }
+    out.meta.alpha_on = true
     out
 }
 
