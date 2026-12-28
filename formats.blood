@@ -535,7 +535,20 @@ priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
 priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Tasks } {
     let img = img0.clone()
     let ok_space = img.space == .Srgb || img.space == .Gray || (img.space == .Cmyk && keeps_cmyk(kind))
-    if !ok_space { img.to_space(if img.is_gray() { .Gray } else { .Srgb }) }
+    if !ok_space {
+        if img.space == .Cmyk && img.meta.icc.len() > 0 {
+            let srgb = incantation.icc.encode_srgb_icc()
+            let converted = try { apply_icc_transform(mut img, img.meta.icc, srgb, s.intent)?; true } catch { _ => false }
+            if converted {
+                img.meta.icc = srgb
+            } else {
+                img.to_space(.Srgb)
+                img.meta.icc = []
+            }
+        } else {
+            img.to_space(if img.is_gray() { .Gray } else { .Srgb })
+        }
+    }
     if s.depth > 0 { img.depth = if s.depth > 8 { 16 } else { 8 } }
     match std.text.ascii_lower_str(s.kind) {
         "grayscale" => { img.to_space(.Gray); img.drop_alpha() },
