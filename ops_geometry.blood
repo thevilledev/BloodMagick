@@ -541,6 +541,7 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
     let out = Image.blank(w, h, ch, alpha, parts[0].depth)
     if cmyk { out.space = .Cmyk }
     out.meta = parts[0].meta.clone()
+    if !cmyk && parts[0].space == .Cmyk { out.meta.icc = [] }
     out.meta.pseudo_class = false
     out.meta.palette = 0
     for p in parts { if p.meta.alpha_on { out.meta.alpha_on = true } }
@@ -548,7 +549,7 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
     let at: u64 = 0
     for p in parts {
         let q = p.clone()
-        if cmyk { q.to_space(.Cmyk) } else if q.space == .Cmyk { q.to_space(.Srgb) } else if colour { q.to_colour() }
+        if cmyk { q.to_space(.Cmyk) } else if colour { q.to_space(.Srgb) }
         if alpha { q.add_alpha() }
         let o = if down { place(match gravity { .North | .Center | .South => .North, .NorthEast | .East | .SouthEast => .NorthEast, _ => .NorthWest }, w, q.h, q.w, q.h, 0, 0) }
             else { place(match gravity { .West | .Center | .East => .West, .SouthWest | .South | .SouthEast => .SouthWest, _ => .NorthWest }, q.w, h, q.w, q.h, 0, 0) }
