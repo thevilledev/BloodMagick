@@ -204,10 +204,12 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
     let canvas_w: u64 = 0
     let canvas_h: u64 = 0
     let loops: i64 = 0
+    let total_samples: u64 = 0
     let exif: Vec<u8> = []
     let icc: Vec<u8> = []
     let xmp: Vec<u8> = []
     let frames: Vec<Image> = []
+    let replace_flags: Vec<bool> = []
     let at: u64 = 12
     while at + 8 <= d.len() {
         let len = le32(d, at + 4)
@@ -217,6 +219,9 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
         if std.bytes.eq(kind, b"VP8X") && b.len() >= 10 {
             canvas_w = le24(b, 4) + 1
             canvas_h = le24(b, 7) + 1
+            if canvas_w > 16_383 || canvas_h > 16_383 || canvas_w * canvas_h * 4 > MAX_SAMPLES {
+                fail Stop.Say("WebP canvas exceeds the size limit")
+            }
         } else if std.bytes.eq(kind, b"ANIM") && b.len() >= 6 {
             loops = (b[4].to_u64() | (b[5].to_u64() << 8)).to_i64()
         } else if std.bytes.eq(kind, b"ANMF") && b.len() >= 16 {
@@ -224,14 +229,20 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
             let fy = le24(b, 3) * 2
             let fw = le24(b, 6) + 1
             let fh = le24(b, 9) + 1
+            if fw > 16_383 || fh > 16_383 { fail Stop.Say("WebP frame exceeds the size limit") }
+            total_samples += fw * fh * 4
+            if total_samples > MAX_SAMPLES { fail Stop.Say("animation exceeds the size limit") }
             let dur_ms = le24(b, 12)
             let flags = b[15]
             let frame = decode_webp_frame_payload(b[16..b.len()], fw, fh)?
-            frame.page = Page { w: if canvas_w > 0 { canvas_w } else { fw }, h: if canvas_h > 0 { canvas_h } else { fh }, x: fx.to_i64(), y: fy.to_i64() }
+            let pw = if canvas_w > 0 { canvas_w } else { fw }
+            let ph = if canvas_h > 0 { canvas_h } else { fh }
+            frame.page = Page { w: pw, h: ph, x: fx.to_i64(), y: fy.to_i64() }
             frame.meta.delay = (dur_ms + 5) / 10
             frame.meta.loops = loops
             frame.meta.dispose = if (flags & 1) != 0 { .Background } else { .None }
             frames.push(frame)
+            replace_flags.push((flags & 2) != 0)
         } else if std.bytes.eq(kind, b"EXIF") {
             exif = (if std.bytes.starts_with(b, b"Exif\x00\x00") { b[6..b.len()] } else { b }).to_vec()
         } else if std.bytes.eq(kind, b"ICCP") {
@@ -242,6 +253,41 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
         at += 8 + len + len % 2
     }
     if frames.len() > 0 {
+        let any_replace = false
+        for r in replace_flags { if r { any_replace = true } }
+        if any_replace {
+            let cw = if canvas_w > 0 { canvas_w } else { frames[0].w }
+            let ch = if canvas_h > 0 { canvas_h } else { frames[0].h }
+            if frames.len() * cw * ch * 4 > MAX_SAMPLES { fail Stop.Say("animation exceeds the size limit") }
+            let base = solid(cw, ch, CLEAR)
+            base.to_colour()
+            let composed: Vec<Image> = []
+            for idx in 0..frames.len() {
+                let f = frames[idx]
+                let shown = base.clone()
+                composite(mut shown, f, f.page.x, f.page.y, if replace_flags[idx] { .Copy } else { .Over }, [0.0; 4])
+                shown.meta = f.meta.clone()
+                shown.meta.dispose = .None
+                shown.page = Page { w: cw, h: ch }
+                if f.meta.dispose == .Background {
+                    base = shown.clone()
+                    for y in 0..f.h {
+                        for x in 0..f.w {
+                            let px = f.page.x + x.to_i64()
+                            let py = f.page.y + y.to_i64()
+                            if px >= 0 && py >= 0 && px < cw.to_i64() && py < ch.to_i64() {
+                                let o = (py * cw.to_i64() + px).to_u64() * base.channels
+                                put_colour(mut base.data.slice_mut(o, o + base.channels), CLEAR, true)
+                            }
+                        }
+                    }
+                } else {
+                    base = shown.clone()
+                }
+                composed.push(shown)
+            }
+            frames = composed
+        }
         for f in mut frames {
             if exif.len() > 0 { f.meta.exif = exif.clone() }
             if icc.len() > 0 { f.meta.icc = icc.clone() }
