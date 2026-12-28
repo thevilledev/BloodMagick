@@ -160,8 +160,9 @@ priv fn sample_ewa(src: Image, table: [f64], table32: [f32], edge: Edge, e: Elli
         let v1 = std.f64.ceil(v0 - e.high).to_i64()
         let v2 = std.f64.floor(v0 + e.high).to_i64()
         let ui = u0.to_i64()
-        if v1 >= 0 && v2 < sh - 1 && ui - e.reach > 0 && ui + e.reach < sw - 1 && ch >= 3 { return inside_ewa(src, table32, e, u0, v0, v1, v2) }
+        if e.wide * e.high <= 64.0 && v1 >= 0 && v2 < sh - 1 && ui - e.reach > 0 && ui + e.reach < sw - 1 && ch >= 3 { return inside_ewa(src, table32, e, u0, v0, v1, v2) }
         if edge is .Fill(_) && (v2 < 0 || v1 >= sh || ui + e.reach < 0 || ui - e.reach >= sw) {
+            if fill.a <= 0.0 { return [0.0, 0.0, 0.0, 0.0] }
             return [fill.r.to_f64(), fill.g.to_f64(), fill.b.to_f64(), fill.a.to_f64()]
         }
         let count = (2.0 * e.wide).to_i64() + 1
@@ -328,7 +329,7 @@ pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge,
         let all = from.data.view_of()
         let sw = from.w.to_i64()
         let sh = from.h.to_i64()
-        let fast_rgb = !ell.near && ch == 3
+        let fast_rgb = !ell.near && ell.wide * ell.high <= 64.0 && ch == 3
         std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
             let count = part.len() / stride
             let left: u64 = 0
