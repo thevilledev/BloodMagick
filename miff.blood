@@ -193,18 +193,25 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
             pixels = d[at..at + raw_len].to_vec()
             at += raw_len
         } else if comp == "zip" {
-            // MIFF Zip stores a 4-byte big-endian compressed length per scanline (or zlib stream).
-            let row_bytes = cols * ch * bpp
+            // MIFF Zip stores a 4-byte big-endian compressed length per scanline, all sharing one zlib stream
+            // flushed with Z_SYNC_FLUSH (00 00 ff ff) at the end of each scanline.
+            let zstream: Vec<u8> = []
             for _ in 0..rows {
                 if at + 4 > d.len() { fail Stop.Say("MIFF: truncated Zip scanline") }
                 let clen = miff_be32(d, at).to_u64()
                 at += 4
                 if clen > d.len() - at { fail Stop.Say("MIFF: truncated Zip block") }
-                let dec = incantation.deflate.decompress_zlib(d[at..at + clen], .{ max_out: row_bytes + 65_536 }) catch { _ => { fail Stop.Say("MIFF: corrupt Zip scanline") } }
+                zstream.push_bytes(d[at..at + clen])
                 at += clen
-                if dec.len() < row_bytes { fail Stop.Say("MIFF: short Zip scanline") }
-                pixels.push_bytes(dec[0..row_bytes])
             }
+            let dec = incantation.deflate.decompress_zlib(zstream, .{ max_out: raw_len + 65_536, max_blocks: 100_000_000 }) catch { _ => {
+                if zstream.len() < 2 { fail Stop.Say("MIFF: corrupt Zip stream") }
+                let raw_deflate: Vec<u8> = zstream[2..zstream.len()].to_vec()
+                raw_deflate.push_bytes([0x01u8, 0x00, 0x00, 0xff, 0xff])
+                incantation.deflate.decompress(raw_deflate, .{ max_out: raw_len + 65_536, max_blocks: 100_000_000 }) catch { _ => { fail Stop.Say("MIFF: corrupt Zip stream") } }
+            } }
+            if dec.len() < raw_len { fail Stop.Say("MIFF: short Zip pixel data") }
+            pixels = dec[0..raw_len].to_vec()
         } else {
             fail Stop.Say("MIFF: unsupported compression '$comp'")
         }
