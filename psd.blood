@@ -127,6 +127,10 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
     if channels < base_ch { fail Stop.Say("corrupt PSD channel count") }
     let has_alpha = mode != 2 && channels > base_ch
     let use_planes = base_ch + (if has_alpha { 1 } else { 0 })
+    let out_ch: u64 = if mode == 2 { 3 } else { use_planes }
+    if w * h * out_ch > MAX_SAMPLES || w * h * use_planes * bytes_per_sample > MAX_SAMPLES {
+        fail Stop.Say("PSD image exceeds the size limit")
+    }
 
     let planes: Vec<Vec<u8>> = []
     if comp == 0 {
@@ -140,11 +144,18 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
         if at + total_rows * 2 > d.len() { fail Stop.Say("truncated PSD RLE row table") }
         let lengths_at = at
         at += total_rows * 2
+        let check_at = at
+        for c in 0..use_planes {
+            for y in 0..h {
+                let row_len = psd_u16(d, lengths_at + (c * h + y) * 2)
+                if check_at + row_len > d.len() { fail Stop.Say("truncated PSD RLE scanline") }
+                check_at += row_len
+            }
+        }
         for c in 0..use_planes {
             let plane = Vec.filled<u8>(plane_bytes, 0)
             for y in 0..h {
                 let row_len = psd_u16(d, lengths_at + (c * h + y) * 2)
-                if at + row_len > d.len() { fail Stop.Say("truncated PSD RLE scanline") }
                 psd_unpack_bits(d[at..at + row_len], mut plane.slice_mut(y * row_bytes, (y + 1) * row_bytes))?
                 at += row_len
             }
@@ -152,7 +163,6 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
         }
     }
 
-    let out_ch: u64 = if mode == 2 { 3 } else { use_planes }
     let out_depth: u64 = if depth > 8 { 16 } else { 8 }
     let img = Image.blank(w, h, out_ch, has_alpha, out_depth)
     img.meta = meta
