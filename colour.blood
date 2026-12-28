@@ -469,6 +469,47 @@ pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
     img.space = to
 }
 
+/// Widens RGB(A) to CMYK(A) (setting K = 0) or narrows CMYK(A) to RGB(A) (dropping K) without rewriting colour samples.
+pub fn Image.relabel_cmyk(mut img: Image, to_cmyk: bool) {
+    if to_cmyk {
+        if img.space == .Cmyk { return }
+        img.to_colour()
+        let src_ch = img.channels
+        let dst_ch: u64 = if img.alpha { 5 } else { 4 }
+        let n = img.w * img.h
+        let out = Vec.filled<f32>(n * dst_ch, 0.0)
+        for i in 0..n {
+            let s = i * src_ch
+            let d = i * dst_ch
+            out[d] = img.data[s]
+            out[d + 1] = img.data[s + 1]
+            out[d + 2] = img.data[s + 2]
+            out[d + 3] = 0.0
+            if img.alpha { out[d + 4] = img.data[s + 3] }
+        }
+        img.data = out
+        img.channels = dst_ch
+        img.space = .Cmyk
+    } else {
+        if img.space != .Cmyk { return }
+        let src_ch = img.channels
+        let dst_ch: u64 = if img.alpha { 4 } else { 3 }
+        let n = img.w * img.h
+        let out = Vec.filled<f32>(n * dst_ch, 0.0)
+        for i in 0..n {
+            let s = i * src_ch
+            let d = i * dst_ch
+            out[d] = img.data[s]
+            out[d + 1] = img.data[s + 1]
+            out[d + 2] = img.data[s + 2]
+            if img.alpha { out[d + 3] = img.data[s + 4] }
+        }
+        img.data = out
+        img.channels = dst_ch
+        img.space = .Srgb
+    }
+}
+
 pub fn space_named(name: str) -> Option<Space> {
     match std.text.ascii_lower_str(name) {
         "srgb" => .Some(.Srgb),
