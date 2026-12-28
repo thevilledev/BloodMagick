@@ -61,17 +61,28 @@ SAFE_VERSION="${VERSION//\//-}"
 PKG_VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' "$REPO_ROOT/package.blood" | head -n 1)"
 PKG_VERSION="${PKG_VERSION:-0.0.0}"
 
-# Derive clean pkg-config version (strip leading 'v') and Debian-compliant version (must start with a digit).
+# Derive clean pkg-config version (strip leading 'v'), Debian control version
+# (must start with a digit; '~' reserved strictly for the SemVer prerelease
+# delimiter so hyphenated prereleases like 0.2.0-rc -> 0.2.0-rc-hotfix upgrade
+# monotonically), and a GitHub-Release-safe filename version (no '~' or '+'
+# that GitHub rewrites to '.' on upload, keeping SHA256SUMS.txt accurate).
 PC_VERSION="${SAFE_VERSION#v}"
 if [[ "$PC_VERSION" =~ ^[0-9] ]]; then
-    # Debian treats '-' as upstream-revision separator; use '~' for prerelease tags so 0.2.0~rc.1 < 0.2.0.
-    DEB_VERSION="${PC_VERSION//-/\~}"
+    if [[ "$PC_VERSION" == *-* ]]; then
+        base="${PC_VERSION%%-*}"
+        pre="${PC_VERSION#*-}"
+        pre_deb="$(printf '%s' "$pre" | tr -cs '0-9A-Za-z.+' '.' | sed 's/^\.//; s/\.$//')"
+        DEB_VERSION="${base}~${pre_deb:-0}"
+    else
+        DEB_VERSION="$PC_VERSION"
+    fi
 else
     sanitized="$(printf '%s' "$PC_VERSION" | tr -cs '0-9A-Za-z.+' '.' | sed 's/^\.//; s/\.$//')"
     DEB_VERSION="${PKG_VERSION}~${sanitized:-dev}"
     PC_VERSION="${PKG_VERSION}-${sanitized:-dev}"
 fi
 DEB_VERSION="$(printf '%s' "$DEB_VERSION" | tr -cs '0-9A-Za-z.+:~' '.')"
+DEB_FILE_VERSION="$(printf '%s' "$PC_VERSION" | tr -cs '0-9A-Za-z._-' '.' | sed 's/^\.//; s/\.$//')"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -203,7 +214,7 @@ Description: Fast ImageMagick-compatible command-line image processor
  BloodMagick is a fast stand-in for everyday ImageMagick commands supporting
  PNG, JPEG, WebP, GIF, TIFF, BMP, ICO, QOI, PNM, SVG (read), and PDF (write).
 EOF
-build_deb "$pkg_cli" "${OUT_DIR}/bloodmagick_${DEB_VERSION}_${DEB_ARCH}.deb"
+build_deb "$pkg_cli" "${OUT_DIR}/bloodmagick_${DEB_FILE_VERSION}_${DEB_ARCH}.deb"
 
 # 3b. libbloodmagick1 (shared runtime library)
 pkg_lib="${STAGE}/deb-libbloodmagick1"
@@ -234,7 +245,7 @@ Description: Fast ImageMagick-compatible image processing C library (runtime)
  Shared runtime library (SONAME libbloodmagick.so.1) for embedding
  BloodMagick in-process from C, C++, Python, Go, Rust, and other languages.
 EOF
-build_deb "$pkg_lib" "${OUT_DIR}/libbloodmagick1_${DEB_VERSION}_${DEB_ARCH}.deb"
+build_deb "$pkg_lib" "${OUT_DIR}/libbloodmagick1_${DEB_FILE_VERSION}_${DEB_ARCH}.deb"
 
 # 3c. libbloodmagick-dev (headers, static library, linker symlink, pkg-config)
 pkg_dev="${STAGE}/deb-libbloodmagick-dev"
@@ -281,7 +292,7 @@ Description: Fast ImageMagick-compatible image processing C library (development
  C11 header (bloodmagick.h), static library, pkg-config metadata, and
  linker symlink for developing against libbloodmagick.
 EOF
-build_deb "$pkg_dev" "${OUT_DIR}/libbloodmagick-dev_${DEB_VERSION}_${DEB_ARCH}.deb"
+build_deb "$pkg_dev" "${OUT_DIR}/libbloodmagick-dev_${DEB_FILE_VERSION}_${DEB_ARCH}.deb"
 
 echo "Packaged release artifacts in ${OUT_DIR}:"
 ls -lh "${OUT_DIR}"/*.tar.gz "${OUT_DIR}"/*.deb
