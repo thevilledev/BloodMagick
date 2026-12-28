@@ -132,3 +132,23 @@ test "lossy WebP stays close, for one macroblock and for many" {
         }
     }
 }
+
+test "writing to /dev/null succeeds" {
+    provide { std.sys.Host } {
+        put_file("/dev/null", [1u8, 2, 3, 4])?
+    }
+}
+
+test "cyclic TIFF IFD stops after one page" {
+    let raw = encode_tiff([scene(4, 3, 3)], .None)
+    // Patch the first IFD's next-offset to point back to itself.
+    let ifd = raw[4].to_u64() | (raw[5].to_u64() << 8) | (raw[6].to_u64() << 16) | (raw[7].to_u64() << 24)
+    let count = raw[ifd].to_u64() | (raw[ifd + 1].to_u64() << 8)
+    let next_at = ifd + 2 + count * 12
+    raw[next_at] = raw[4]
+    raw[next_at + 1] = raw[5]
+    raw[next_at + 2] = raw[6]
+    raw[next_at + 3] = raw[7]
+    let pages = decode_tiff(raw)?
+    assert pages.len() == 1
+}
