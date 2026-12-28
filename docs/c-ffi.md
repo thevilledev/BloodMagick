@@ -37,6 +37,11 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c \
 - **Static strings:** `bm_version()` returns a static string; do not free it.
 - **Error reporting:** functions return `BM_OK` (`0`) on success or a negative `bm_status_t` code on
   failure. Read details with `bm_last_error()` (caller buffer) or `bm_last_error_dup()`.
+- **State after failure:** if an operator fails in `bm_wand_exec()`, `bm_apply_operator()`, or any
+  transform call, the wand retains its image list with the same count and any open `( ... )` groups
+  are unwound to their prior depth so the wand remains usable. In multi-step `bm_wand_exec()`
+  pipelines (such as `{"-resize", "50%", "-sketch", "0x1"}`), operators that finished before the
+  failing step remain applied; clone the wand first with `bm_clone()` if you need full rollback.
 
 ## C example
 

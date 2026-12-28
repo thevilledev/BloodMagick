@@ -91,7 +91,7 @@ priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, s
 }
 
 /// Runs arguments `from..to` as options and inputs.
-priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
     let i = from
     while i < to {
         let a = args[i]
@@ -104,6 +104,16 @@ priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.
         i += 1 + o.2
     }
     if !e.balanced() { fail Stop.Say("unbalanced parenthesis '('") }
+}
+
+priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let depth = e.stack.len()
+    run_args_inner(mut e, args, from, to) catch {
+        Stop.Say(msg) => {
+            e.unwind(depth)
+            fail Stop.Say(msg)
+        }
+    }
 }
 
 priv fn convert(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {

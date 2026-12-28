@@ -215,10 +215,93 @@ static void test_file_io_and_bm_run(void) {
     bm_free(w);
 }
 
+static void test_failed_operators_preserve_images(void) {
+    /* 1. Unknown operator via bm_wand_exec and bm_apply_operator. */
+    bm_wand_t w = bm_new();
+    assert(w != 0);
+    assert(bm_set_option(w, "-size", "20x16") == BM_OK);
+    assert(bm_load_file(w, "gradient:red-blue") == BM_OK);
+    assert(bm_image_count(w) == 1);
+
+    const char *unk[] = { "-sketch", "0x1" };
+    assert(bm_wand_exec(w, 2, unk) == BM_ERR_OP);
+    assert(bm_image_count(w) == 1);
+    assert(bm_width(w) == 20 && bm_height(w) == 16);
+    assert(bm_apply_operator(w, "-sketch", "0x1", NULL) == BM_ERR_OP);
+    assert(bm_image_count(w) == 1);
+    assert(bm_flip(w) == BM_OK);
+    assert(bm_width(w) == 20 && bm_height(w) == 16);
+
+    /* 2. Bad argument. */
+    const char *bad_arg[] = { "-resize", "abc" };
+    assert(bm_wand_exec(w, 2, bad_arg) == BM_ERR_OP);
+    assert(bm_image_count(w) == 1);
+    assert(bm_apply_operator(w, "-resize", "abc", NULL) == BM_ERR_OP);
+    assert(bm_image_count(w) == 1);
+    assert(bm_resize(w, 16, 12) == BM_OK);
+    assert(bm_width(w) == 16 && bm_height(w) == 12);
+
+    /* Partial pipeline keeps completed steps before the failing operator. */
+    const char *partial[] = { "-resize", "50%", "-sketch", "0x1" };
+    assert(bm_wand_exec(w, 4, partial) == BM_ERR_OP);
+    assert(bm_image_count(w) == 1);
+    assert(bm_width(w) == 8 && bm_height(w) == 6);
+    assert(bm_flop(w) == BM_OK);
+    bm_free(w);
+
+    /* 3. Failure on the second of several images. */
+    bm_wand_t multi = bm_new();
+    assert(multi != 0);
+    const char *load_two[] = {
+        "-size", "20x20", "gradient:red-blue",
+        "-size", "10x10", "gradient:green-yellow"
+    };
+    assert(bm_wand_exec(multi, 6, load_two) == BM_OK);
+    assert(bm_image_count(multi) == 2);
+
+    const char *shave_fail[] = { "-shave", "8x8" };
+    assert(bm_wand_exec(multi, 2, shave_fail) == BM_ERR_OP);
+    assert(bm_image_count(multi) == 2);
+    assert(bm_flip(multi) == BM_OK);
+    assert(bm_image_count(multi) == 2);
+
+    /* 4. Failing composite (invalid -geometry). */
+    const char *bad_comp[] = { "-geometry", "abc", "-composite" };
+    assert(bm_wand_exec(multi, 3, bad_comp) == BM_ERR_OP);
+    assert(bm_image_count(multi) == 2);
+    const char *fix_geo[] = { "-geometry", "+0+0", "-flip" };
+    assert(bm_wand_exec(multi, 3, fix_geo) == BM_OK);
+    assert(bm_image_count(multi) == 2);
+    bm_free(multi);
+
+    /* 5. Failure inside parentheses restores outer list and stack depth. */
+    bm_wand_t par = bm_new();
+    assert(par != 0);
+    assert(bm_set_option(par, "-size", "12x10") == BM_OK);
+    assert(bm_load_file(par, "gradient:red-blue") == BM_OK);
+    assert(bm_image_count(par) == 1);
+
+    const char *bad_paren[] = { "(", "+clone", "-sketch", "0x1", ")" };
+    assert(bm_wand_exec(par, 5, bad_paren) == BM_ERR_OP);
+    assert(bm_image_count(par) == 1);
+    assert(bm_width(par) == 12 && bm_height(par) == 10);
+
+    const char *unbalanced[] = { "(", "+clone" };
+    assert(bm_wand_exec(par, 2, unbalanced) == BM_ERR_OP);
+    assert(bm_image_count(par) == 1);
+
+    const char *ok_paren[] = { "(", "+clone", "-negate", ")", "-append" };
+    assert(bm_wand_exec(par, 5, ok_paren) == BM_OK);
+    assert(bm_image_count(par) == 1);
+    assert(bm_width(par) == 12 && bm_height(par) == 20);
+    bm_free(par);
+}
+
 int main(void) {
     test_version_and_null_safety();
     test_rgba_encode_decode_and_transforms();
     test_file_io_and_bm_run();
+    test_failed_operators_preserve_images();
     printf("bloodmagick C FFI tests passed\n");
     return 0;
 }

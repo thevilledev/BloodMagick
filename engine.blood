@@ -169,43 +169,48 @@ pub fn compose_args(m: Compose, s: Settings) -> [f64; 4] {
     out
 }
 
-/// One image over another, as `-composite` places them.
-pub fn lay(move dst: Image, src0: Image, mask: Option<Image>, s: Settings) -> Image needs { std.tasks.Tasks } fails { Stop } {
-    let before: Option<Image> = if mask.is_some() { .Some(dst.clone()) } else { .None }
-    let out = dst
-    let src = src0.clone()
+/// One image over another, mutating `dst` in place. Geometry is validated before `dst` is touched.
+priv fn lay_in_place(mut dst: Image, src0: Image, mask: Option<Image>, s: Settings) needs { std.tasks.Tasks } fails { Stop } {
     let g = if s.geometry.len() > 0 { parse_geo(s.geometry)? } else { Geo {} }
+    let src = src0.clone()
     if g.w.is_some() || g.h.is_some() {
         // The size part of `-geometry` resizes the overlay first.
         let d = std.num.min(s.geometry.find("+") ?? s.geometry.len(), s.geometry.find("-") ?? s.geometry.len())
         let to = resolve_geometry(s.geometry[0..d].clone(), Size { w: src.w, h: src.h }) catch { _ => { fail Stop.Say("invalid geometry '${s.geometry}'") } }
         src = resize_any(src, to.w, to.h, s.filter)
     }
+    let before: Option<Image> = if mask.is_some() { .Some(dst.clone()) } else { .None }
     // Gravity goes by the size asked for, even when keeping the shape made the overlay smaller.
     let box_w = if g.w is .Some(v) { if g.percent { src.w } else { v.to_u64() } } else { src.w }
     let box_h = if g.h is .Some(v) { if g.percent { src.h } else { v.to_u64() } } else { src.h }
-    let p = place(s.style.gravity, out.w, out.h, box_w, box_h, (g.x ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.x } else { 0 }), (g.y ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.y } else { 0 }))
+    let p = place(s.style.gravity, dst.w, dst.h, box_w, box_h, (g.x ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.x } else { 0 }), (g.y ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.y } else { 0 }))
     let m = s.compose ?? .Over
-    composite(mut out, src, p.0, p.1, m, compose_args(m, s))
+    composite(mut dst, src, p.0, p.1, m, compose_args(m, s))
     if mask is .Some(k) {
         // Where the mask is dark, the destination stays.
         let shade = k.clone()
         shade.drop_alpha()
         shade.to_space(.Gray)
         let base = (before ?? solid(1, 1, CLEAR))
-        if !out.is_gray() || !base.is_gray() { out.to_colour() }
-        if out.channels != base.channels {
-            if !out.is_gray() { base.to_colour() }
-            if out.alpha { base.add_alpha() }
+        if !dst.is_gray() || !base.is_gray() { dst.to_colour() }
+        if dst.channels != base.channels {
+            if !dst.is_gray() { base.to_colour() }
+            if dst.alpha { base.add_alpha() }
         }
-        for y in 0..out.h {
-            for x in 0..out.w {
+        for y in 0..dst.h {
+            for x in 0..dst.w {
                 let a = if x < shade.w && y < shade.h { clamp(shade.data[y * shade.w + x]) / FULL } else { 0.0 }
-                let o = (y * out.w + x) * out.channels
-                for c in 0..out.channels { out.data[o + c] = base.data[o + c] + (out.data[o + c] - base.data[o + c]) * a }
+                let o = (y * dst.w + x) * dst.channels
+                for c in 0..dst.channels { dst.data[o + c] = base.data[o + c] + (dst.data[o + c] - base.data[o + c]) * a }
             }
         }
     }
+}
+
+/// One image over another, as `-composite` places them.
+pub fn lay(move dst: Image, src0: Image, mask: Option<Image>, s: Settings) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let out = dst
+    lay_in_place(mut out, src0, mask, s)?
     out
 }
 
@@ -367,12 +372,17 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
         "composite" => {
             e.need(opt, 2)?
             let mask: Option<Image> = if e.images.len() > 2 { .Some(e.images[2].clone()) } else { .None }
-            // The base is moved, not copied: it is often the largest image by far.
-            let list = std.mem.take(mut e.images)
-            let base = std.mem.replace<Image>(mut list[0], solid(1, 1, CLEAR))
-            let out: Vec<Image> = [lay(move base, list[1], mask, e.st)?]
-            for i in std.num.min(3, list.len())..list.len() { out.push(list[i].clone()) }
-            e.images = out
+            let src = e.images[1].clone()
+            // Mutate the base in place so it isn't copied and stays intact if geometry validation fails.
+            lay_in_place(mut e.images[0], src, mask, e.st)?
+            if e.images.len() <= 3 {
+                e.images.truncate(1)
+            } else {
+                let list = std.mem.take(mut e.images)
+                let out: Vec<Image> = [std.mem.replace<Image>(mut list[0], solid(1, 1, CLEAR))]
+                for i in 3..list.len() { out.push(std.mem.replace<Image>(mut list[i], solid(1, 1, CLEAR))) }
+                e.images = out
+            }
         },
         "combine" => { e.images = [combine(e.images)?] },
         "separate" => { let out: Vec<Image> = []; for i in e.images { for p in move separate(i, e.st.channels) { out.push(p) } }; e.images = out },
@@ -498,18 +508,14 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
             e.images = [out]
         },
         _ => {
-            // Operators on each image.
-            let out: Vec<Image> = []
+            // Operators on each image, mutated or replaced in place so failures preserve the list.
             let count = e.images.len()
             let i: u64 = 0
-            // Each image is handed over, so that operators can work in place.
-            for one in move std.mem.take(mut e.images) {
-                let .Some(img) = one_image(move one, opt, value, second, e.st, i, count)? else { return false }
+            for img in mut e.images {
+                if !one_image(mut img, opt, value, second, e.st, i, count)? { return false }
                 i += 1
                 match name { "set" | "repage" | "strip" | "profile" | "orient" => {}, _ => { img.meta.palette = 0 } }
-                out.push(img)
             }
-            e.images = out
         },
     }
     // Operators that change the list number its images afresh.
@@ -555,6 +561,13 @@ pub fn Engine.close(mut e: Engine) fails { Stop } {
 }
 
 pub fn Engine.balanced(e: Engine) -> bool { e.stack.len() == 0 }
+
+pub fn Engine.unwind(mut e: Engine, depth: u64) {
+    while e.stack.len() > depth {
+        let outer = e.stack.pop() catch { NotFound => { break } }
+        e.images = outer
+    }
+}
 
 /// Repeats an image over a canvas.
 pub fn tiled(t: Image, w: u64, h: u64) -> Image {
@@ -655,30 +668,28 @@ priv fn sized(img: Image, text: str) -> Size fails { Stop } {
 }
 
 /// Runs an operator that takes one image and gives one. Nothing if `opt` isn't one.
-priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settings, index: u64, count: u64) -> Option<Image> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
+priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings, index: u64, count: u64) -> bool needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
     let on = opt.starts_with("-")
     let name = opt[1..opt.len()].clone()
     let v = numbers(value)
     let c = s.channels
-    let img = img0
     if v.len() == 0 && needs_number(name) { fail deny(opt, value) }
     match name {
         "resize" | "interpolative-resize" | "adaptive-resize" => {
             let to = sized(img, value)?
             // `-define bloodmagick:plain=1` takes the plain version, for checking the fast one.
-            if s.define("bloodmagick:plain") == "1" && !(s.filter.is_none() && to.w == img.w && to.h == img.h) { return .Some(resize_reference(img, to.w, to.h, s.filter ?? default_filter(img, to))) }
-            return .Some(resize_any(img, to.w, to.h, s.filter))
+            if s.define("bloodmagick:plain") == "1" && !(s.filter.is_none() && to.w == img.w && to.h == img.h) { img = resize_reference(img, to.w, to.h, s.filter ?? default_filter(img, to)); return true }
+            img = resize_any(img, to.w, to.h, s.filter)
         },
         "thumbnail" => {
             let to = sized(img, value)?
-            let out = if to.w == img.w && to.h == img.h { img } else { resize_any(img, to.w, to.h, s.filter) }
-            strip(mut out, true)
-            out.page = Page {}
-            return .Some(out)
+            if to.w != img.w || to.h != img.h { img = resize_any(img, to.w, to.h, s.filter) }
+            strip(mut img, true)
+            img.page = Page {}
         },
-        "sample" => { let to = sized(img, value)?; return .Some(sample(img, to.w, to.h)) },
-        "scale" => { let to = sized(img, value)?; return .Some(scale(img, to.w, to.h)) },
-        "magnify" => { return .Some(magnify(img)) },
+        "sample" => { let to = sized(img, value)?; img = sample(img, to.w, to.h) },
+        "scale" => { let to = sized(img, value)?; img = scale(img, to.w, to.h) },
+        "magnify" => { img = magnify(img) },
         "resample" => {
             let x = nth(v, 0, 72.0)
             let y = nth(v, 1, x)
@@ -687,30 +698,30 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
             let out = resize_any(img, std.num.max((img.w.to_f64() * x / dx + 0.5).to_u64(), 1), std.num.max((img.h.to_f64() * y / dy + 0.5).to_u64(), 1), s.filter)
             out.meta.density_x = x
             out.meta.density_y = y
-            return .Some(out)
+            img = out
         },
         "liquid-rescale" => { fail Stop.Say("'-liquid-rescale' isn't supported") },
-        "extent" => { return .Some(extent(img, value, s.style.gravity, s.background)?) },
+        "extent" => { img = extent(img, value, s.style.gravity, s.background)? },
         "repage" => { img.page = if on { page_from(value, img)? } else { Page {} } },
         "rotate" => {
             let g = parse_geo(value)?
-            if (g.shrink && img.w <= img.h) || (g.grow && img.w >= img.h) { return .Some(img) }
-            return .Some(rotate(img, g.w ?? g.x ?? 0.0, s.background)?)
+            if (g.shrink && img.w <= img.h) || (g.grow && img.w >= img.h) { return true }
+            img = rotate(img, g.w ?? g.x ?? 0.0, s.background)?
         },
-        "flip" => { return .Some(turn(img, .Flip)) }, "flop" => { return .Some(turn(img, .Flop)) }, "transpose" => { return .Some(turn(img, .Transpose)) }, "transverse" => { return .Some(turn(img, .Transverse)) },
-        "auto-orient" => { let o = auto_orient(img); o.meta.orientation = 1; return .Some(o) },
+        "flip" => { img = turn(img, .Flip) }, "flop" => { img = turn(img, .Flop) }, "transpose" => { img = turn(img, .Transpose) }, "transverse" => { img = turn(img, .Transverse) },
+        "auto-orient" => { let o = auto_orient(move std.mem.replace<Image>(mut img, solid(1, 1, CLEAR))); o.meta.orientation = 1; img = o },
         "orient" => { img.meta.orientation = if on { orientation_of(value) } else { 0 } },
-        "trim" => { return .Some(trim(img, s.fuzz)) },
-        "shave" => { return .Some(shave(img, nth(v, 0, 0.0).to_u64(), nth(v, 1, nth(v, 0, 0.0)).to_u64())?) },
+        "trim" => { img = trim(img, s.fuzz) },
+        "shave" => { img = shave(img, nth(v, 0, 0.0).to_u64(), nth(v, 1, nth(v, 0, 0.0)).to_u64())? },
         "border" => {
             let g = parse_geo(value)?
             let bw = if g.percent { (g.w ?? 0.0) * img.w.to_f64() / 100.0 + 0.5 } else { g.w ?? 0.0 }
             let bh = if g.percent { (g.h ?? g.w ?? 0.0) * img.h.to_f64() / 100.0 + 0.5 } else { g.h ?? g.w ?? 0.0 }
-            return .Some(border(img, bw.to_u64(), bh.to_u64(), s.border, (s.compose ?? .Over) == .Over))
+            img = border(img, bw.to_u64(), bh.to_u64(), s.border, (s.compose ?? .Over) == .Over)
         },
-        "frame" => { let g = parse_geo(value)?; return .Some(frame(img, (g.w ?? 0.0).to_u64(), (g.h ?? g.w ?? 0.0).to_u64(), (g.x ?? 0.0).to_u64(), (g.y ?? 0.0).to_u64(), s.matte)?) },
-        "splice" => { return .Some(splice(img, value, s.style.gravity, s.background)?) }, "chop" => { return .Some(chop(img, value, s.style.gravity)?) },
-        "roll" => { let g = parse_geo(value)?; let k = if g.percent { 0.01 } else { 0.0 }; return .Some(roll(img, (if g.percent { (g.x ?? 0.0) * k * img.w.to_f64() } else { g.x ?? 0.0 }).to_i64(), (if g.percent { (g.y ?? 0.0) * k * img.h.to_f64() } else { g.y ?? 0.0 }).to_i64())) },
+        "frame" => { let g = parse_geo(value)?; img = frame(img, (g.w ?? 0.0).to_u64(), (g.h ?? g.w ?? 0.0).to_u64(), (g.x ?? 0.0).to_u64(), (g.y ?? 0.0).to_u64(), s.matte)? },
+        "splice" => { img = splice(img, value, s.style.gravity, s.background)? }, "chop" => { img = chop(img, value, s.style.gravity)? },
+        "roll" => { let g = parse_geo(value)?; let k = if g.percent { 0.01 } else { 0.0 }; img = roll(img, (if g.percent { (g.x ?? 0.0) * k * img.w.to_f64() } else { g.x ?? 0.0 }).to_i64(), (if g.percent { (g.y ?? 0.0) * k * img.h.to_f64() } else { g.y ?? 0.0 }).to_i64()) },
         "shear" => {
             let ax = std.f64.tan(nth(v, 0, 0.0) * PI / 180.0)
             let ay = std.f64.tan(nth(v, 1, nth(v, 0, 0.0)) * PI / 180.0)
@@ -725,27 +736,27 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
             let y0 = std.f64.ceil((ih - h) / 2.0 - 0.5).to_i64() - big.page.y
             let out = cut(big, x0, y0, (w + 0.5).to_u64(), (h + 0.5).to_u64(), .None)
             out.page = Page {}
-            return .Some(out)
+            img = out
         },
         "distort" => {
             let a: Vec<f64> = []
             for n in numbers(second) { a.push(n.v) }
-            return .Some(distort(img, value, a, !on, edge_of(s.edge, s), s.matte)?)
+            img = distort(img, value, a, !on, edge_of(s.edge, s), s.matte)?
         },
-        "swirl" => { return .Some(effect(img, .Swirl { degrees: nth(v, 0, 0.0) }, s.background)) }, "implode" => { return .Some(effect(img, .Implode { amount: nth(v, 0, 0.0) }, s.background)) },
-        "wave" => { return .Some(effect(img, .Wave { height: nth(v, 0, 0.0), length: nth(v, 1, 1.0) }, s.background)) },
+        "swirl" => { img = effect(img, .Swirl { degrees: nth(v, 0, 0.0) }, s.background) }, "implode" => { img = effect(img, .Implode { amount: nth(v, 0, 0.0) }, s.background) },
+        "wave" => { img = effect(img, .Wave { height: nth(v, 0, 0.0), length: nth(v, 1, 1.0) }, s.background) },
         // Neighbourhoods.
-        "blur" => { let p = radius_sigma(value, 1.0); let o = blur(img, p.0, p.1); keep_channels(mut o, img, c); return .Some(o) },
-        "gaussian-blur" | "gaussian" => { let p = radius_sigma(value, 1.0); let o = gaussian_blur(img, p.0, p.1); keep_channels(mut o, img, c); return .Some(o) },
-        "sharpen" | "adaptive-sharpen" => { let p = radius_sigma(value, 1.0); let o = sharpen(img, p.0, p.1); keep_channels(mut o, img, c); return .Some(o) },
-        "unsharp" => { let o = unsharp(img, nth(v, 0, 0.0), nth(v, 1, 1.0), nth(v, 2, 1.0), nth(v, 3, 0.05)); keep_channels(mut o, img, c); return .Some(o) },
-        "motion-blur" => { let g = parse_geo(value)?; return .Some(motion_blur(img, g.w ?? 0.0, g.h ?? 1.0, g.x ?? 0.0)) },
-        "edge" => { return .Some(edge_detect(img, nth(v, 0, 0.0))) }, "charcoal" => { let p = radius_sigma(value, 1.0); return .Some(charcoal(img, p.0, p.1)) },
-        "emboss" => { let p = radius_sigma(value, 1.0); return .Some(emboss(img, p.0, p.1)) },
-        "median" => { let r = nth(v, 0, 1.0); let w = std.num.max(r.to_u64(), 1); return .Some(statistic(img, "median", w, w)?) },
-        "despeckle" => { return .Some(statistic(img, "median", 3, 3)?) },
-        "statistic" => { let n = numbers(second); return .Some(statistic(img, value, nth(n, 0, 3.0).to_u64(), nth(n, 1, nth(n, 0, 3.0)).to_u64())?) },
-        "convolve" => { return .Some(convolve(img, parse_kernel(value)?, true)) },
+        "blur" => { let p = radius_sigma(value, 1.0); let o = blur(img, p.0, p.1); keep_channels(mut o, img, c); img = o },
+        "gaussian-blur" | "gaussian" => { let p = radius_sigma(value, 1.0); let o = gaussian_blur(img, p.0, p.1); keep_channels(mut o, img, c); img = o },
+        "sharpen" | "adaptive-sharpen" => { let p = radius_sigma(value, 1.0); let o = sharpen(img, p.0, p.1); keep_channels(mut o, img, c); img = o },
+        "unsharp" => { let o = unsharp(img, nth(v, 0, 0.0), nth(v, 1, 1.0), nth(v, 2, 1.0), nth(v, 3, 0.05)); keep_channels(mut o, img, c); img = o },
+        "motion-blur" => { let g = parse_geo(value)?; img = motion_blur(img, g.w ?? 0.0, g.h ?? 1.0, g.x ?? 0.0) },
+        "edge" => { img = edge_detect(img, nth(v, 0, 0.0)) }, "charcoal" => { let p = radius_sigma(value, 1.0); img = charcoal(img, p.0, p.1) },
+        "emboss" => { let p = radius_sigma(value, 1.0); img = emboss(img, p.0, p.1) },
+        "median" => { let r = nth(v, 0, 1.0); let w = std.num.max(r.to_u64(), 1); img = statistic(img, "median", w, w)? },
+        "despeckle" => { img = statistic(img, "median", 3, 3)? },
+        "statistic" => { let n = numbers(second); img = statistic(img, value, nth(n, 0, 3.0).to_u64(), nth(n, 1, nth(n, 0, 3.0)).to_u64())? },
+        "convolve" => { img = convolve(img, parse_kernel(value)?, true) },
         "morphology" => {
             let i = value.find(":") ?? value.len()
             let times = if i < value.len() { nth(numbers(value[i + 1..value.len()].clone()), 0, 1.0).to_u64() } else { 1 }
@@ -754,10 +765,10 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
             if s.define("convolve:scale").len() > 0 { k = scale_kernel(k, s.define("convolve:scale")) }
             let o = morphology(img, method, k, times)?
             keep_channels(mut o, img, c)
-            return .Some(o)
+            img = o
         },
-        "shadow" => { let g = parse_geo(value)?; return .Some(shadow(img, g.w ?? 80.0, g.h ?? 3.0, (g.x ?? 4.0).to_i64(), (g.y ?? 4.0).to_i64(), s.background)) },
-        "vignette" => { return .Some(vignette(img, nth(v, 0, 0.0), nth(v, 1, 10.0), if v.len() > 2 { .Some(v[2].v) } else { .None }, if v.len() > 3 { .Some(v[3].v) } else { .None }, s.background)) },
+        "shadow" => { let g = parse_geo(value)?; img = shadow(img, g.w ?? 80.0, g.h ?? 3.0, (g.x ?? 4.0).to_i64(), (g.y ?? 4.0).to_i64(), s.background) },
+        "vignette" => { img = vignette(img, nth(v, 0, 0.0), nth(v, 1, 10.0), if v.len() > 2 { .Some(v[2].v) } else { .None }, if v.len() > 3 { .Some(v[3].v) } else { .None }, s.background) },
         // Colours.
         "negate" => {
             if on { apply_tone(mut img, .Negate, c, true) } else {
@@ -841,19 +852,19 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
         "monochrome" => { bilevel(mut img) },
         "colors" => {
             let n = std.num.clamp(whole_number(opt, value)?, 1, 65536).to_u64()
-            if n > 256 { return .Some(img) }
-            return .Some(quantize(img, n, s.dither).expand(img))
+            if n > 256 { return true }
+            img = quantize(img, n, s.dither).expand(img)
         },
         "ordered-dither" => ordered_dither(mut img, value)?,
         "colorspace" => { let .Some(k) = space_named(if on { value } else { "srgb" }) else { if std.text.ascii_lower_str(value) == "cmyk" { fail Stop.Say("CMYK images aren't supported") }; fail Stop.Say("unrecognized colorspace '$value'") }; img.to_space(k) },
         "type" => {
             match std.text.ascii_lower_str(value) {
                 "grayscale" => img.to_space(.Gray), "grayscalealpha" => { img.to_space(.Gray); img.add_alpha() }, "bilevel" => bilevel(mut img),
-                "truecolor" => { img.to_colour(); img.drop_alpha() }, "truecoloralpha" => { img.to_colour(); img.add_alpha() }, "palette" => { return .Some(quantize(img, 256, s.dither).expand(img)) }, _ => {},
+                "truecolor" => { img.to_colour(); img.drop_alpha() }, "truecoloralpha" => { img.to_colour(); img.add_alpha() }, "palette" => { img = quantize(img, 256, s.dither).expand(img) }, _ => {},
             }
         },
         "alpha" | "matte" => alpha_option(mut img, if name == "matte" { if on { "set" } else { "off" } } else { value }, s)?,
-        "noise" => { if on { let r = std.num.max(nth(v, 0, 1.0).to_u64(), 1); return .Some(statistic(img, "median", r, r)?) }; add_noise(mut img, value, s.seed + index)? },
+        "noise" => { if on { let r = std.num.max(nth(v, 0, 1.0).to_u64(), 1); img = statistic(img, "median", r, r)?; return true }; add_noise(mut img, value, s.seed + index)? },
         "strip" => strip(mut img, false),
         "profile" => profile(mut img, value, on)?,
         "unique-colors" | "unique" => {
@@ -863,7 +874,7 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
             let o = Image.blank(p.len(), 1, 4, true, 8)
             for i in 0..p.len() { put_colour(mut o.data.slice_mut(i * 4, i * 4 + 4), Colour.from_rgba(p[i]), true) }
             if !img.alpha { o.drop_alpha() }
-            return .Some(o)
+            img = o
         },
         "annotate" => {
             let g = parse_geo(value) catch { _ => { fail deny(opt, value) } }
@@ -888,20 +899,21 @@ priv fn one_image(move img0: Image, opt: str, value: str, second: str, s: Settin
             let x = (g.x ?? g.w ?? 0.0).to_i64()
             let y = (g.y ?? g.h ?? 0.0).to_i64()
             if x >= 0 && y >= 0 && x < img.w.to_i64() && y < img.h.to_i64() {
+                let target = parse_colour(second)?
                 img.fit_colour(s.style.fill)
-                flood(mut img, x.to_u64(), y.to_u64(), if on { "floodfill" } else { "filltoborder" }, s.style.fill, false, s.fuzz, .Some(parse_colour(second)?))
+                flood(mut img, x.to_u64(), y.to_u64(), if on { "floodfill" } else { "filltoborder" }, s.style.fill, false, s.fuzz, .Some(target))
             }
         },
-        "sparse-color" => { return .Some(sparse(img, value, second)?) },
+        "sparse-color" => { img = sparse(img, value, second)? },
         "label" => { if on { img.set_prop("label", format_text(value, img, index, count)) } else { img.drop_prop("label") } },
         "comment" => { if on { img.set_prop("comment", format_text(value, img, index, count)) } else { img.drop_prop("comment") } },
-        "lat" => { let g = parse_geo(value)?; let w = (g.w ?? 3.0).to_u64(); return .Some(local_threshold(img, w, (g.h ?? w.to_f64()).to_u64(), (g.x ?? 0.0) * (if value.contains("%") { 655.35 } else { 1.0 }))) },
-        "deskew" => { return .Some(deskew(img, if v.len() > 0 { level_of(v[0]) } else { 26214.0 }, s.background)?) },
+        "lat" => { let g = parse_geo(value)?; let w = (g.w ?? 3.0).to_u64(); img = local_threshold(img, w, (g.h ?? w.to_f64()).to_u64(), (g.x ?? 0.0) * (if value.contains("%") { 655.35 } else { 1.0 })) },
+        "deskew" => { img = deskew(img, if v.len() > 0 { level_of(v[0]) } else { 26214.0 }, s.background)? },
         "raise" => { raise(mut img, nth(v, 0, 0.0).to_u64(), nth(v, 1, nth(v, 0, 0.0)).to_u64(), on)? },
         "render" => {},
-        _ => { return .None },
+        _ => { return false },
     }
-    .Some(img)
+    true
 }
 
 /// Operators whose argument must hold a number.
