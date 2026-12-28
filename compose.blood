@@ -94,8 +94,8 @@ priv const EPS_COMPOSE: f64 = 0.000000000001
         .Screen => sc + dc - sc * dc,
         .Difference => (sc - dc).abs(),
         .Exclusion => sc + dc - 2.0 * sc * dc,
-        .LinearBurn => sc + dc - 1.0,
-        .LinearLight => 2.0 * sc + dc - 1.0,
+        .LinearBurn => std.num.max(sc + dc - 1.0, 0.0),
+        .LinearLight => std.num.max(2.0 * sc + dc - 1.0, 0.0),
         .HardLight => if 2.0 * sc < 1.0 { 2.0 * sc * dc } else { 1.0 - 2.0 * (1.0 - sc) * (1.0 - dc) },
         .SoftLight => {
             if 2.0 * sc <= 1.0 { dc - (1.0 - 2.0 * sc) * dc * (1.0 - dc) } else {
@@ -281,6 +281,7 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
     if bottom <= top { return }
     let rows = rows_per((bottom - top) * stride * 2, stride)
     let quick = m == .Over && n == sn && !alpha
+    let full_copy = m == .Copy && x >= 0 && y >= 0 && x + sw <= w.to_i64() && y + sh <= dst.h.to_i64()
     let clamp_translucent = clamp_in && (salpha || alpha) && m != .LinearDodge
     std.tasks.par_for_chunks_mut<f32>(mut dst.data.slice_mut(top * stride, bottom * stride), rows * stride) { i: u64, mut part: [f32] =>
         each_row(mut part, stride, top + i * rows) { r: u64, mut row: [f32] =>
@@ -288,14 +289,14 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
             let in_y = sy >= 0 && sy < sh
             let a = if outside { 0 } else { std.num.clamp(x, 0, w.to_i64()).to_u64() }
             let b = if outside { w } else { std.num.clamp(x + sw, 0, w.to_i64()).to_u64() }
-            if m == .Copy {
+            if full_copy {
                 for c in a..b {
                     let sx = c.to_i64() - x
                     if !(in_y && sx >= 0 && sx < sw) { continue }
                     let at = (sy * sw + sx).to_u64() * sch
                     let o = c * ch
-                    if n == sn { for j in 0..n { row[o + j] = s[at + j] } }
-                    else { for j in 0..n { row[o + j] = s[at] } }
+                    if sn < 3 { for j in 0..n { row[o + j] = s[at] } }
+                    else { for j in 0..std.num.min(n, sn) { row[o + j] = s[at + j] } }
                     if alpha { row[o + n] = if salpha { s[at + sn] } else { FULL } }
                 }
                 return
