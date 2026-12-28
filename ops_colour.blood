@@ -214,12 +214,12 @@ impl Pixel for LevelColoursOp {
 /// `-level-colors` / `+level-colors` across all colour channels in one pass.
 pub fn level_colours(mut img: Image, a: Colour, b: Colour, on: bool) needs { std.tasks.Tasks } {
     if !a.is_gray() || !b.is_gray() { img.to_colour() }
-    if a.is_gray() && b.is_gray() && img.space != .Cmyk {
+    if a.is_gray() && b.is_gray() {
         apply_tone(mut img, if on { level_clamp_tone(a.r.to_f64(), b.r.to_f64(), 1.0) } else { Tone.Unlevel { black: a.r.to_f64(), white: b.r.to_f64(), gamma: 1.0 } }, Channels {}, false)
         return
     }
-    let lo: [f32; 4] = if img.space == .Cmyk { srgb_colour_to_cmyk(a) } else { [a.r, a.g, a.b, 0.0] }
-    let hi: [f32; 4] = if img.space == .Cmyk { srgb_colour_to_cmyk(b) } else { [b.r, b.g, b.b, 0.0] }
+    let lo: [f32; 4] = [a.r, a.g, a.b, 0.0]
+    let hi: [f32; 4] = [b.r, b.g, b.b, 0.0]
     let scale: [f64; 4] = if on {
         [reciprocal(hi[0].to_f64() - lo[0].to_f64()), reciprocal(hi[1].to_f64() - lo[1].to_f64()), reciprocal(hi[2].to_f64() - lo[2].to_f64()), reciprocal(hi[3].to_f64() - lo[3].to_f64())]
     } else {
