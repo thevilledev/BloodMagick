@@ -6,24 +6,28 @@ and other hosts.
 
 ## Building
 
-Shared library:
+Shared library (recommended — sets the `libbloodmagick.so.1` SONAME, exports only `bm_*`, and links
+with `-Wl,-z,nodelete` on Linux so Blood's worker pool stays mapped after `dlclose()`):
 
 ```sh
-blood build bloodmagick --emit cdylib -o build/libbloodmagick.so
+./scripts/build-shared.sh build
 ```
 
-Static library:
+Static library only:
 
 ```sh
 blood build bloodmagick --emit staticlib -o build/libbloodmagick.a
 ```
 
-Compile and run the C smoke test:
+Compile and run the C tests (including the `dlclose()` stress test):
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c \
    -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test
 ./build/ffi_test
+
+cc -std=c11 -Wall -Wextra -Werror tests/ffi_dlclose_test.c -ldl -o build/ffi_dlclose_test
+./build/ffi_dlclose_test build/libbloodmagick.so
 ```
 
 ## Ownership and safety
