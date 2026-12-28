@@ -30,3 +30,11 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build bloodmagick.main -o build/bloodmagick
+      - name: Build and test C FFI library
+        run: |
+          blood build bloodmagick --emit cdylib -o build/libbloodmagick.so
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test_shared
+          ./build/ffi_test_shared
+          blood build bloodmagick --emit staticlib -o build/libbloodmagick.a
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c build/libbloodmagick.a -lpthread -ldl -lm -o build/ffi_test_static
+          ./build/ffi_test_static

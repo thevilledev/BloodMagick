@@ -1,0 +1,1049 @@
+/// C ABI / FFI layer for embedding BloodMagick in C, C++, Python, Go, Rust, Node and other hosts.
+/// All exported functions are prefixed with `bm_`, validate pointers and handles defensively, and
+/// return status codes instead of trapping across the FFI boundary.
+namespace bloodmagick
+
+pub const BM_ABI_VERSION: u32 = 1
+
+pub const BM_OK: i32 = 0
+pub const BM_ERR_INVALID_ARG: i32 = -1
+pub const BM_ERR_DECODE: i32 = -2
+pub const BM_ERR_ENCODE: i32 = -3
+pub const BM_ERR_OP: i32 = -4
+pub const BM_ERR_NO_IMAGE: i32 = -5
+pub const BM_ERR_BUFFER_TOO_SMALL: i32 = -6
+pub const BM_ERR_ALLOC: i32 = -7
+pub const BM_ERR_IO: i32 = -8
+
+/// Upper bound on a single buffer accepted over FFI so bogus lengths fail cleanly.
+priv const MAX_FFI_BYTES: u64 = 512 * 1024 * 1024
+
+priv shareable extern service CAlloc {
+    fn malloc(size: std.ffi.CSize) -> u64 = "malloc";
+    fn free(ptr: u64) = "free";
+    fn memcpy_to_slice(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, n: std.ffi.CSize) -> u64 = "memcpy";
+    fn memcpy_from_slice(dst: std.ffi.MutPtr<u8>, @ptr src: [u8], n: std.ffi.CSize) -> u64 = "memcpy";
+}
+
+/// Opaque per-wand state stored in a type-checked `std.hot` handle slot.
+priv struct Wand {
+    engine: Engine = .{}
+    last_error: str = ""
+}
+
+priv fn Wand.set_error(mut w: Wand, msg: str) {
+    w.last_error = msg.clone()
+}
+
+priv fn Wand.clear_error(mut w: Wand) {
+    w.last_error = ""
+}
+
+priv fn read_opt_cstr(p: Option<std.ffi.CStr>) -> Result<Option<str>, str> {
+    let .Some(cs) = p else { return .Ok(.None) }
+    let s = cs.to_str() catch { std.Malformed => { return .Err("invalid UTF-8 string") } }
+    .Ok(.Some(s))
+}
+
+priv fn read_req_cstr(p: Option<std.ffi.CStr>, name: str) -> Result<str, str> {
+    let .Some(cs) = p else { return .Err("null pointer for '$name'") }
+    let s = cs.to_str() catch { std.Malformed => { return .Err("invalid UTF-8 for '$name'") } }
+    .Ok(s)
+}
+
+priv fn copy_in_bytes(data: Option<std.ffi.Ptr<u8>>, len: u64) -> Result<Vec<u8>, str> needs { CAlloc } {
+    if len == 0 { return .Err("empty input buffer") }
+    if len > MAX_FFI_BYTES { return .Err("input buffer exceeds size limit") }
+    let .Some(ptr) = data else { return .Err("null input buffer") }
+    let out = Vec.filled<u8>(len, 0)
+    let _ = CAlloc.memcpy_to_slice(mut out, ptr, std.ffi.CSize.from_u64(len))
+    .Ok(out)
+}
+
+/// Allocates a C heap copy of `bytes` (`len >= 1`, or 1-byte buffer for empty slice) so callers
+/// always receive a non-null pointer on success and release it with `bm_bytes_free`.
+priv fn alloc_c_bytes(bytes: [u8]) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc, std.Unsafe } {
+    let alloc_len = if bytes.len() == 0 { 1u64 } else { bytes.len() }
+    let addr = CAlloc.malloc(std.ffi.CSize.from_u64(alloc_len))
+    if addr == 0 { return .None }
+    let p = std.ffi.MutPtr.from_raw<u8>(addr)
+    if bytes.len() > 0 {
+        let _ = CAlloc.memcpy_from_slice(p, bytes, std.ffi.CSize.from_u64(bytes.len()))
+    } else {
+        p.write(0u8)
+    }
+    .Some(p)
+}
+
+/// Allocates a NUL-terminated C string copy of `s`; caller frees with `bm_string_free`.
+priv fn alloc_c_string(s: str) -> Option<std.ffi.MutPtr<u8>> needs { CAlloc, std.Unsafe } {
+    let b: [u8] = s
+    let n = b.len()
+    let addr = CAlloc.malloc(std.ffi.CSize.from_u64(n + 1))
+    if addr == 0 { return .None }
+    let p = std.ffi.MutPtr.from_raw<u8>(addr)
+    if n > 0 {
+        let _ = CAlloc.memcpy_from_slice(p, b, std.ffi.CSize.from_u64(n))
+    }
+    p.write_at(n, 0u8)
+    .Some(p)
+}
+
+/// Copies a NUL-terminated UTF-8 message into a caller-supplied buffer.
+priv fn write_c_string_buf(
+    msg: str,
+    out_buf: Option<std.ffi.MutPtr<u8>>,
+    out_len: u64,
+    out_needed: Option<std.ffi.MutPtr<u64>>,
+) -> i32 needs { CAlloc, std.Unsafe } {
+    let b: [u8] = msg
+    let n = b.len()
+    if out_needed is .Some(np) { np.write(n) }
+    if out_buf is .Some(bp) && out_len > 0 {
+        let copy_n = std.num.min(n, out_len - 1)
+        if copy_n > 0 {
+            let _ = CAlloc.memcpy_from_slice(bp, b[0..copy_n], std.ffi.CSize.from_u64(copy_n))
+        }
+        bp.write_at(copy_n, 0u8)
+    }
+    if n == 0 { return BM_OK }
+    if out_buf.is_none() || out_len <= n { return BM_ERR_BUFFER_TOO_SMALL }
+    BM_OK
+}
+
+priv fn write_out_bytes(
+    bytes: [u8],
+    out_data: Option<std.ffi.MutPtr<std.ffi.MutPtr<u8>>>,
+    out_len: Option<std.ffi.MutPtr<u64>>,
+) -> i32 needs { CAlloc, std.Unsafe } {
+    let .Some(dp) = out_data else { return BM_ERR_INVALID_ARG }
+    let .Some(lp) = out_len else { return BM_ERR_INVALID_ARG }
+    let .Some(buf) = alloc_c_bytes(bytes) else {
+        dp.write(std.ffi.MutPtr.null<u8>())
+        lp.write(0u64)
+        return BM_ERR_ALLOC
+    }
+    dp.write(buf)
+    lp.write(bytes.len())
+    BM_OK
+}
+
+priv fn clear_out_bytes(
+    out_data: Option<std.ffi.MutPtr<std.ffi.MutPtr<u8>>>,
+    out_len: Option<std.ffi.MutPtr<u64>>,
+) needs { std.Unsafe } {
+    if out_data is .Some(dp) { dp.write(std.ffi.MutPtr.null<u8>()) }
+    if out_len is .Some(lp) { lp.write(0u64) }
+}
+
+priv fn read_raw_cstr(p: std.ffi.Ptr<u8>) -> Result<str, str> needs { std.Unsafe } {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < 1024 * 1024 {
+        let b = p.read_at(i)
+        if b == 0 { break }
+        bytes.push(b)
+        i += 1
+    }
+    let s = std.text.from_utf8(bytes) catch { std.Malformed => { return .Err("invalid UTF-8 argument") } }
+    .Ok(s)
+}
+
+priv fn read_argv(argc: i32, argv: Option<std.ffi.Ptr<std.ffi.Ptr<u8>>>) -> Result<Vec<str>, str> needs { std.Unsafe } {
+    if argc < 0 { return .Err("negative argc") }
+    if argc == 0 { return .Ok([]) }
+    let .Some(ap) = argv else { return .Err("null argv with non-zero argc") }
+    let out: Vec<str> = []
+    let n = argc.to_u64()
+    for i in 0..n {
+        let item = ap.read_at(i)
+        if item.is_null() { return .Err("null argv entry at index $i") }
+        match read_raw_cstr(item) {
+            .Ok(s) => out.push(s),
+            .Err(e) => { return .Err(e) },
+        }
+    }
+    .Ok(out)
+}
+
+// --- Version & memory ---
+
+@export("bm_abi_version")
+pub fn c_bm_abi_version() -> u32 {
+    BM_ABI_VERSION
+}
+
+@export("bm_version")
+pub fn c_bm_version() -> std.ffi.CStr {
+    std.ffi.cstr_static("0.2.0")
+}
+
+@export("bm_bytes_free")
+pub fn c_bm_bytes_free(ptr: Option<std.ffi.MutPtr<u8>>) {
+    if ptr is .Some(p) {
+        let addr = p.raw()
+        if addr != 0 {
+            provide { CAlloc } { CAlloc.free(addr) }
+        }
+    }
+}
+
+@export("bm_string_free")
+pub fn c_bm_string_free(ptr: Option<std.ffi.MutPtr<u8>>) {
+    if ptr is .Some(p) {
+        let addr = p.raw()
+        if addr != 0 {
+            provide { CAlloc } { CAlloc.free(addr) }
+        }
+    }
+}
+
+// --- Lifecycle ---
+
+@export("bm_new")
+pub fn c_bm_new() -> u64 {
+    match std.hot.try_box_new_shared<Wand>(Wand {}) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("bm_free")
+pub fn c_bm_free(wand: u64) {
+    if wand == 0 { return }
+    let _ = std.hot.try_box_drop<Wand>(wand)
+}
+
+@export("bm_clone")
+pub fn c_bm_clone(wand: u64) -> u64 {
+    if wand == 0 { return 0 }
+    let copied = std.hot.try_with_box<Wand, Wand>(wand) { w => w.clone() }
+    let .Some(w2) = copied else { return 0 }
+    match std.hot.try_box_new_shared<Wand>(move w2) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("bm_clear")
+pub fn c_bm_clear(wand: u64) -> i32 {
+    let ok = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.engine = Engine {}
+        w.last_error = ""
+        BM_OK
+    }
+    ok ?? BM_ERR_INVALID_ARG
+}
+
+// --- Error reporting ---
+
+@export("bm_last_error")
+pub fn c_bm_last_error(
+    wand: u64,
+    out_buf: Option<std.ffi.MutPtr<u8>>,
+    out_len: u64,
+    out_needed: Option<std.ffi.MutPtr<u64>>,
+) -> i32 {
+    let msg = std.hot.try_with_box<Wand, str>(wand) { w => w.last_error.clone() }
+    let .Some(text) = msg else { return BM_ERR_INVALID_ARG }
+    provide { CAlloc, std.Unsafe } {
+        write_c_string_buf(text, out_buf, out_len, out_needed)
+    }
+}
+
+@export("bm_last_error_dup")
+pub fn c_bm_last_error_dup(wand: u64) -> Option<std.ffi.MutPtr<u8>> {
+    let msg = std.hot.try_with_box<Wand, str>(wand) { w => w.last_error.clone() }
+    let .Some(text) = msg else { return .None }
+    if text.len() == 0 { return .None }
+    provide { CAlloc, std.Unsafe } {
+        alloc_c_string(text)
+    }
+}
+
+@export("bm_clear_error")
+pub fn c_bm_clear_error(wand: u64) {
+    let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.clear_error() }
+}
+
+// --- Loading, saving, encoding, raw RGBA ---
+
+@export("bm_load_bytes")
+pub fn c_bm_load_bytes(
+    wand: u64,
+    data: Option<std.ffi.Ptr<u8>>,
+    len: u64,
+    format_hint: Option<std.ffi.CStr>,
+) -> i32 {
+    let bytes = provide { CAlloc } {
+        match copy_in_bytes(data, len) {
+            .Ok(b) => b,
+            .Err(e) => {
+                let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+                return BM_ERR_INVALID_ARG
+            },
+        }
+    }
+    let hint = match read_opt_cstr(format_hint) {
+        .Ok(h) => std.text.ascii_lower_str(h ?? ""),
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        provide { std.tasks.PoolTasks } {
+            let decoded = decode_bytes(bytes, hint, w.engine.st) catch {
+                Stop.Say(text) => {
+                    w.set_error(text)
+                    return BM_ERR_DECODE
+                }
+            }
+            w.engine.images = decoded
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_load_file")
+pub fn c_bm_load_file(wand: u64, path: Option<std.ffi.CStr>) -> i32 {
+    let path_str = match read_req_cstr(path, "path") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            let loaded = read_images(path_str, w.engine.st) catch {
+                Stop.Say(text) => {
+                    w.set_error(text)
+                    return BM_ERR_IO
+                }
+            }
+            w.engine.images = loaded
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_save_file")
+pub fn c_bm_save_file(wand: u64, path: Option<std.ffi.CStr>) -> i32 {
+    let path_str = match read_req_cstr(path, "path") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            write_images(w.engine.images, path_str, w.engine.st) catch {
+                Stop.Say(text) => {
+                    w.set_error(text)
+                    return BM_ERR_IO
+                }
+            }
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_encode_bytes")
+pub fn c_bm_encode_bytes(
+    wand: u64,
+    format: Option<std.ffi.CStr>,
+    out_data: Option<std.ffi.MutPtr<std.ffi.MutPtr<u8>>>,
+    out_len: Option<std.ffi.MutPtr<u64>>,
+) -> i32 {
+    provide { std.Unsafe } { clear_out_bytes(out_data, out_len) }
+    if out_data.is_none() || out_len.is_none() {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("null output pointer") }
+        return BM_ERR_INVALID_ARG
+    }
+    let fmt = match read_opt_cstr(format) {
+        .Ok(f) => f ?? "",
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        let encoded = provide { std.tasks.PoolTasks } {
+            encode_bytes(fmt, w.engine.images, w.engine.st) catch {
+                Stop.Say(text) => {
+                    w.set_error(text)
+                    return BM_ERR_ENCODE
+                }
+            }
+        }
+        let status = provide { CAlloc, std.Unsafe } { write_out_bytes(encoded, out_data, out_len) }
+        if status != BM_OK { w.set_error("failed to allocate output buffer") }
+        status
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_import_rgba8")
+pub fn c_bm_import_rgba8(
+    wand: u64,
+    rgba: Option<std.ffi.Ptr<u8>>,
+    len: u64,
+    width: u64,
+    height: u64,
+) -> i32 {
+    if !size_ok(width, height, 4) {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("invalid image dimensions ${width}x${height}") }
+        return BM_ERR_INVALID_ARG
+    }
+    let expected = width * height * 4
+    if len != expected {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("expected $expected RGBA bytes, got $len") }
+        return BM_ERR_INVALID_ARG
+    }
+    let bytes = provide { CAlloc } {
+        match copy_in_bytes(rgba, len) {
+            .Ok(b) => b,
+            .Err(e) => {
+                let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+                return BM_ERR_INVALID_ARG
+            },
+        }
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        let img = provide { std.tasks.PoolTasks } { from_rgba8(bytes, width, height, false, true) }
+        img.meta.format = "RGBA"
+        w.engine.images = [img]
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_export_rgba8")
+pub fn c_bm_export_rgba8(
+    wand: u64,
+    out_rgba: Option<std.ffi.MutPtr<std.ffi.MutPtr<u8>>>,
+    out_len: Option<std.ffi.MutPtr<u64>>,
+) -> i32 {
+    provide { std.Unsafe } { clear_out_bytes(out_rgba, out_len) }
+    if out_rgba.is_none() || out_len.is_none() {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("null output pointer") }
+        return BM_ERR_INVALID_ARG
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        let img = w.engine.images[0].clone()
+        if !(img.space == .Srgb || img.space == .Gray) {
+            provide { std.tasks.PoolTasks } { img.to_space(if img.is_gray() { .Gray } else { .Srgb }) }
+        }
+        let raw = to_rgba8(img)
+        let status = provide { CAlloc, std.Unsafe } { write_out_bytes(raw.pixels, out_rgba, out_len) }
+        if status != BM_OK { w.set_error("failed to allocate RGBA buffer") }
+        status
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+// --- Inspection ---
+
+@export("bm_image_count")
+pub fn c_bm_image_count(wand: u64) -> u64 {
+    std.hot.try_with_box<Wand, u64>(wand) { w => w.engine.images.len() } ?? 0
+}
+
+@export("bm_width")
+pub fn c_bm_width(wand: u64) -> u64 {
+    std.hot.try_with_box<Wand, u64>(wand) { w => if w.engine.images.len() > 0 { w.engine.images[0].w } else { 0 } } ?? 0
+}
+
+@export("bm_height")
+pub fn c_bm_height(wand: u64) -> u64 {
+    std.hot.try_with_box<Wand, u64>(wand) { w => if w.engine.images.len() > 0 { w.engine.images[0].h } else { 0 } } ?? 0
+}
+
+@export("bm_channels")
+pub fn c_bm_channels(wand: u64) -> u64 {
+    std.hot.try_with_box<Wand, u64>(wand) { w => if w.engine.images.len() > 0 { w.engine.images[0].channels } else { 0 } } ?? 0
+}
+
+@export("bm_depth")
+pub fn c_bm_depth(wand: u64) -> u64 {
+    std.hot.try_with_box<Wand, u64>(wand) { w => if w.engine.images.len() > 0 { w.engine.images[0].depth } else { 0 } } ?? 0
+}
+
+@export("bm_has_alpha")
+pub fn c_bm_has_alpha(wand: u64) -> i32 {
+    std.hot.try_with_box<Wand, i32>(wand) { w =>
+        if w.engine.images.len() == 0 { return -1 }
+        if w.engine.images[0].alpha { 1 } else { 0 }
+    } ?? -1
+}
+
+@export("bm_format_dup")
+pub fn c_bm_format_dup(wand: u64) -> Option<std.ffi.MutPtr<u8>> {
+    let fmt = std.hot.try_with_box<Wand, str>(wand) { w =>
+        if w.engine.images.len() > 0 { w.engine.images[0].meta.format.clone() } else { "" }
+    }
+    let .Some(s) = fmt else { return .None }
+    if s.len() == 0 { return .None }
+    provide { CAlloc, std.Unsafe } { alloc_c_string(s) }
+}
+
+// --- Settings ---
+
+@export("bm_set_quality")
+pub fn c_bm_set_quality(wand: u64, quality: u64) -> i32 {
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        w.engine.st.quality = std.num.min(quality, 100)
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_set_depth")
+pub fn c_bm_set_depth(wand: u64, depth: u64) -> i32 {
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if depth != 0 && depth != 8 && depth != 16 {
+            w.set_error("depth must be 0, 8, or 16")
+            return BM_ERR_INVALID_ARG
+        }
+        w.engine.st.depth = depth
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_set_filter")
+pub fn c_bm_set_filter(wand: u64, filter_name: Option<std.ffi.CStr>) -> i32 {
+    let name = match read_opt_cstr(filter_name) {
+        .Ok(s) => s ?? "",
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if name.len() == 0 {
+            w.engine.st.filter = .None
+            return BM_OK
+        }
+        let .Some(f) = filter_named(name) else {
+            w.set_error("unrecognized or unsupported image filter '$name'")
+            return BM_ERR_INVALID_ARG
+        }
+        w.engine.st.filter = .Some(f)
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_set_background")
+pub fn c_bm_set_background(wand: u64, colour: Option<std.ffi.CStr>) -> i32 {
+    let c_str = match read_req_cstr(colour, "colour") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        let parsed = parse_colour(c_str) catch {
+            Stop.Say(text) => {
+                w.set_error(text)
+                return BM_ERR_INVALID_ARG
+            }
+        }
+        w.engine.st.background = parsed
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_set_define")
+pub fn c_bm_set_define(
+    wand: u64,
+    key: Option<std.ffi.CStr>,
+    value: Option<std.ffi.CStr>,
+) -> i32 {
+    let k = match read_req_cstr(key, "key") {
+        .Ok(s) => std.text.ascii_lower_str(s),
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let v = match read_opt_cstr(value) {
+        .Ok(s) => s ?? "",
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        w.engine.st.defines.insert(k, v)
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_set_option")
+pub fn c_bm_set_option(
+    wand: u64,
+    opt: Option<std.ffi.CStr>,
+    value: Option<std.ffi.CStr>,
+) -> i32 {
+    let opt_str = match read_req_cstr(opt, "opt") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let val_str = match read_opt_cstr(value) {
+        .Ok(s) => s ?? "",
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        let ok = w.engine.setting(opt_str, val_str) catch {
+            Stop.Say(text) => {
+                w.set_error(text)
+                return BM_ERR_INVALID_ARG
+            }
+        }
+        if !ok {
+            w.set_error("unrecognized setting '$opt_str'")
+            return BM_ERR_INVALID_ARG
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+// --- Core image operations ---
+
+@export("bm_resize")
+pub fn c_bm_resize(wand: u64, width: u64, height: u64) -> i32 {
+    if !size_ok(width, height, 4) {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("invalid resize dimensions ${width}x${height}") }
+        return BM_ERR_INVALID_ARG
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for i in 0..w.engine.images.len() {
+                w.engine.images[i] = resize_any(w.engine.images[i], width, height, w.engine.st.filter)
+            }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_resize_geometry")
+pub fn c_bm_resize_geometry(wand: u64, geometry: Option<std.ffi.CStr>) -> i32 {
+    let geo = match read_req_cstr(geometry, "geometry") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            apply_step(mut w.engine, "-resize", geo, "") catch {
+                Stop.Say(text) => {
+                    w.set_error(text)
+                    return BM_ERR_OP
+                }
+            }
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_crop")
+pub fn c_bm_crop(wand: u64, width: u64, height: u64, x: i64, y: i64) -> i32 {
+    if !size_ok(width, height, 4) {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("invalid crop dimensions ${width}x${height}") }
+        return BM_ERR_INVALID_ARG
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for i in 0..w.engine.images.len() {
+                w.engine.images[i] = cut(w.engine.images[i], x, y, width, height, .None)
+            }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_crop_geometry")
+pub fn c_bm_crop_geometry(wand: u64, geometry: Option<std.ffi.CStr>) -> i32 {
+    let geo = match read_req_cstr(geometry, "geometry") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            let out: Vec<Image> = []
+            for img in w.engine.images {
+                let parts = crop(img, geo, w.engine.st.style.gravity) catch {
+                    Stop.Say(text) => {
+                        w.set_error(text)
+                        return BM_ERR_OP
+                    }
+                }
+                for p in move parts { out.push(p) }
+            }
+            w.engine.images = out
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_rotate")
+pub fn c_bm_rotate(wand: u64, degrees: f64) -> i32 {
+    if degrees.is_nan() || degrees.is_infinite() {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("invalid rotation angle") }
+        return BM_ERR_INVALID_ARG
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for i in 0..w.engine.images.len() {
+                w.engine.images[i] = rotate(w.engine.images[i], degrees, w.engine.st.background) catch {
+                    Stop.Say(text) => {
+                        w.set_error(text)
+                        return BM_ERR_OP
+                    }
+                }
+            }
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_flip")
+pub fn c_bm_flip(wand: u64) -> i32 {
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for i in 0..w.engine.images.len() {
+                w.engine.images[i] = turn(w.engine.images[i], .Flip)
+            }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_flop")
+pub fn c_bm_flop(wand: u64) -> i32 {
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for i in 0..w.engine.images.len() {
+                w.engine.images[i] = turn(w.engine.images[i], .Flop)
+            }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_auto_orient")
+pub fn c_bm_auto_orient(wand: u64) -> i32 {
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            let out: Vec<Image> = []
+            for img in move std.mem.take(mut w.engine.images) { out.push(auto_orient(move img)) }
+            w.engine.images = out
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_blur")
+pub fn c_bm_blur(wand: u64, radius: f64, sigma: f64) -> i32 {
+    if radius.is_nan() || radius.is_infinite() || sigma.is_nan() || sigma.is_infinite() || radius < 0.0 || sigma < 0.0 {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("invalid blur parameters") }
+        return BM_ERR_INVALID_ARG
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for i in 0..w.engine.images.len() {
+                w.engine.images[i] = blur(w.engine.images[i], radius, sigma)
+            }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_unsharp")
+pub fn c_bm_unsharp(wand: u64, radius: f64, sigma: f64, amount: f64, threshold_val: f64) -> i32 {
+    if radius.is_nan() || sigma.is_nan() || amount.is_nan() || threshold_val.is_nan() || radius < 0.0 || sigma < 0.0 {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("invalid unsharp parameters") }
+        return BM_ERR_INVALID_ARG
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for i in 0..w.engine.images.len() {
+                w.engine.images[i] = unsharp(w.engine.images[i], radius, sigma, amount, threshold_val)
+            }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_strip")
+pub fn c_bm_strip(wand: u64) -> i32 {
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        for img in mut w.engine.images { strip(mut img, false) }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_grayscale")
+pub fn c_bm_grayscale(wand: u64) -> i32 {
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for img in mut w.engine.images { img.to_space(.Gray) }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_colorspace")
+pub fn c_bm_colorspace(wand: u64, space_str: Option<std.ffi.CStr>) -> i32 {
+    let name = match read_req_cstr(space_str, "space") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let .Some(sp) = space_named(name) else {
+        let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error("unrecognized colorspace '$name'") }
+        return BM_ERR_INVALID_ARG
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        if w.engine.images.len() == 0 {
+            w.set_error("no images loaded")
+            return BM_ERR_NO_IMAGE
+        }
+        provide { std.tasks.PoolTasks } {
+            for img in mut w.engine.images { img.to_space(sp) }
+        }
+        BM_OK
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_apply_operator")
+pub fn c_bm_apply_operator(
+    wand: u64,
+    opt: Option<std.ffi.CStr>,
+    arg1: Option<std.ffi.CStr>,
+    arg2: Option<std.ffi.CStr>,
+) -> i32 {
+    let opt_str = match read_req_cstr(opt, "opt") {
+        .Ok(s) => s,
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let a1 = match read_opt_cstr(arg1) {
+        .Ok(s) => s ?? "",
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let a2 = match read_opt_cstr(arg2) {
+        .Ok(s) => s ?? "",
+        .Err(e) => {
+            let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+            return BM_ERR_INVALID_ARG
+        },
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            apply_step(mut w.engine, opt_str, a1, a2) catch {
+                Stop.Say(text) => {
+                    w.set_error(text)
+                    return BM_ERR_OP
+                }
+            }
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+// --- Full pipeline execution ---
+
+@export("bm_wand_exec")
+pub fn c_bm_wand_exec(
+    wand: u64,
+    argc: i32,
+    argv: Option<std.ffi.Ptr<std.ffi.Ptr<u8>>>,
+) -> i32 {
+    let args = provide { std.Unsafe } {
+        match read_argv(argc, argv) {
+            .Ok(a) => a,
+            .Err(e) => {
+                let _ = std.hot.try_with_box_mut<Wand, ()>(wand) { mut w => w.set_error(e) }
+                return BM_ERR_INVALID_ARG
+            },
+        }
+    }
+    let res = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
+        w.clear_error()
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            exec_args(mut w.engine, args) catch {
+                Stop.Say(text) => {
+                    w.set_error(text)
+                    return BM_ERR_OP
+                }
+            }
+            BM_OK
+        }
+    }
+    res ?? BM_ERR_INVALID_ARG
+}
+
+@export("bm_run")
+pub fn c_bm_run(
+    argc: i32,
+    argv: Option<std.ffi.Ptr<std.ffi.Ptr<u8>>>,
+    err_buf: Option<std.ffi.MutPtr<u8>>,
+    err_len: u64,
+    err_needed: Option<std.ffi.MutPtr<u64>>,
+) -> i32 {
+    let args = provide { std.Unsafe } {
+        match read_argv(argc, argv) {
+            .Ok(a) => a,
+            .Err(e) => {
+                provide { CAlloc } {
+                    let _ = write_c_string_buf(e, err_buf, err_len, err_needed)
+                }
+                return BM_ERR_INVALID_ARG
+            },
+        }
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let code = run_cli("magick", args) catch {
+            Stop.Say(text) => {
+                provide { CAlloc, std.Unsafe } {
+                    let _ = write_c_string_buf(text, err_buf, err_len, err_needed)
+                }
+                return BM_ERR_OP
+            }
+        }
+        provide { CAlloc, std.Unsafe } {
+            let _ = write_c_string_buf("", err_buf, err_len, err_needed)
+        }
+        if code == 0 { BM_OK } else { code.to_i32() }
+    }
+}

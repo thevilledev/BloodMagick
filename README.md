@@ -23,6 +23,17 @@ for name in magick convert identify mogrify composite montage compare; do
 done
 ```
 
+### C library
+
+BloodMagick also builds as a C shared or static library (`libbloodmagick`) with a C11 header at
+[include/bloodmagick.h](include/bloodmagick.h):
+
+```sh
+blood build bloodmagick --emit cdylib -o build/libbloodmagick.so
+```
+
+See [docs/c-ffi.md](docs/c-ffi.md) for the API overview, ownership rules, and examples.
+
 ## What it does
 
 - **Files:** PNG, JPEG, WebP, GIF, TIFF, BMP, ICO, QOI and PNM. It also reads SVG and writes PDF.

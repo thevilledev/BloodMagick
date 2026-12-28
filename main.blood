@@ -24,6 +24,10 @@ pub fn main() -> u8 {
 
 priv fn is_tool(t: str) -> bool { match t { "convert" | "identify" | "mogrify" | "composite" | "montage" | "compare" | "magick" => true, _ => false } }
 
+pub fn run_cli(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    run(called, args0)?
+}
+
 priv fn run(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
     let args = args0.clone()
     let tool = called.clone()
@@ -52,6 +56,14 @@ priv fn option_args(args: Vec<str>, i: u64, end: u64) -> (str, str, u64) fails {
 }
 
 priv fn is_option(a: str) -> bool { a.len() > 1 && (a.byte(0) == '-' || a.byte(0) == '+') && !(a.byte(1) >= '0' && a.byte(1) <= '9') }
+
+pub fn apply_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    step(mut e, opt, a, b)?
+}
+
+pub fn exec_args(mut e: Engine, args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    run_args(mut e, args, 0, args.len())?
+}
 
 /// Carries out one option, whichever sort it is.
 priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
