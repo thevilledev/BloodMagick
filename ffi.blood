@@ -851,7 +851,10 @@ pub fn c_bm_blur(wand: u64, radius: f64, sigma: f64) -> i32 {
         }
         provide { std.tasks.PoolTasks } {
             for i in 0..w.engine.images.len() {
-                w.engine.images[i] = blur(w.engine.images[i], radius, sigma)
+                let out = blur(w.engine.images[i], radius, sigma)
+                out.meta.pseudo_class = false
+                out.meta.palette = 0
+                w.engine.images[i] = out
             }
         }
         BM_OK
@@ -873,7 +876,10 @@ pub fn c_bm_unsharp(wand: u64, radius: f64, sigma: f64, amount: f64, threshold_v
         }
         provide { std.tasks.PoolTasks } {
             for i in 0..w.engine.images.len() {
-                w.engine.images[i] = unsharp(w.engine.images[i], radius, sigma, amount, threshold_val)
+                let out = unsharp(w.engine.images[i], radius, sigma, amount, threshold_val)
+                out.meta.pseudo_class = false
+                out.meta.palette = 0
+                w.engine.images[i] = out
             }
         }
         BM_OK
