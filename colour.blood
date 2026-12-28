@@ -78,6 +78,7 @@ pub fn colour_has_alpha(raw: str) -> bool {
     if name == "none" || name == "transparent" { return true }
     let open = std.bytes.find_byte(d, 0, d.len(), '(')
     if open == d.len() || d[d.len() - 1] != ')' { return false }
+    if name[open + 1..d.len() - 1].contains("/") { return true }
     let kind = name[0..open].trim().clone()
     match kind {
         "rgba" | "srgba" | "graya" | "greya" | "hsla" | "hsba" | "hsva" | "cmyka" => true,

@@ -257,5 +257,6 @@ test "logical alpha_on controls default resize filter without adding alpha chann
 
         assert !colour_has_alpha("rgb(0,0,255,1)")
         assert colour_has_alpha("rgba(0,0,255,1)")
+        assert colour_has_alpha("rgb(0 0 255 / 100%)")
     }
 }
