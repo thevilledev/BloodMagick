@@ -67,6 +67,7 @@ pub fn decode_gif(d: [u8]) -> Vec<Image> fails { Stop } {
         out[k].meta.delay = delay
         out[k].meta.dispose = dispose
         out[k].meta.palette = table.len() / 3
+        out[k].meta.pseudo_class = true
         clear = .None
         delay = 0
         dispose = .Undefined

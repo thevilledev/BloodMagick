@@ -286,6 +286,8 @@ pub fn Indexed.expand(x: Indexed, like: Image) -> Image {
     let out = Image.blank(x.w, x.h, ch, alpha, 8)
     out.page = like.page
     out.meta = like.meta.clone()
+    out.meta.palette = x.palette.len()
+    out.meta.pseudo_class = true
     for i in 0..x.at.len() {
         let c = Colour.from_rgba(x.palette[x.at[i].to_u64()])
         let o = i * ch

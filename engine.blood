@@ -238,6 +238,8 @@ pub fn flatten(list: Vec<Image>, fit: u64, s: Settings) -> Image needs { std.tas
     let out = solid(std.num.max(x1 - x0, 1).to_u64(), std.num.max(y1 - y0, 1).to_u64(), s.background)
     out.depth = first.depth
     out.meta = first.meta.clone()
+    out.meta.pseudo_class = false
+    out.meta.palette = 0
     if out.w == first.w && out.h == first.h && first.page.x == x0 && first.page.y == y0 && s.compose.is_none() {
         // The usual case: one full-size picture, so blending in place saves a copy.
         out.data = first.data.clone()
@@ -266,6 +268,8 @@ pub fn coalesce(list: Vec<Image>) -> Vec<Image> needs { std.tasks.Tasks } {
         let shown = base.clone()
         composite(mut shown, f, f.page.x, f.page.y, .Over, [0.0; 4])
         shown.meta = f.meta.clone()
+        shown.meta.pseudo_class = false
+        shown.meta.palette = 0
         shown.meta.dispose = .None
         shown.page = Page { w: w, h: h }
         match f.meta.dispose {
@@ -514,7 +518,19 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
             for img in mut e.images {
                 if !one_image(mut img, opt, value, second, e.st, i, count)? { return false }
                 i += 1
-                match name { "set" | "repage" | "strip" | "profile" | "orient" => {}, _ => { img.meta.palette = 0 } }
+                match name {
+                    "set" | "repage" | "strip" | "profile" | "orient" | "label" | "comment" | "render" | "colors" | "type" => {},
+                    _ => { img.meta.palette = 0 },
+                }
+                match name {
+                    "set" | "repage" | "strip" | "profile" | "orient" | "label" | "comment" | "render"
+                    | "flip" | "flop" | "transpose" | "transverse" | "auto-orient" | "rotate"
+                    | "trim" | "shave" | "chop" | "roll" | "sample"
+                    | "negate" | "level" | "sigmoidal-contrast" | "contrast" | "contrast-stretch" | "linear-stretch"
+                    | "normalize" | "auto-level" | "auto-gamma" | "equalize" | "solarize" | "clamp" | "modulate"
+                    | "alpha" | "matte" | "colorspace" | "type" | "colors" | "posterize" | "monochrome" => {},
+                    _ => { img.meta.pseudo_class = false },
+                }
             }
         },
     }
@@ -683,6 +699,10 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         },
         "thumbnail" => {
             let to = sized(img, value)?
+            // ImageMagick's ThumbnailImage uses LanczosSharp (and Box/Sample) and yields DirectClass,
+            // never Mitchell from PseudoClass.
+            img.meta.pseudo_class = false
+            img.meta.palette = 0
             if to.w != img.w || to.h != img.h { img = resize_any(img, to.w, to.h, s.filter) }
             strip(mut img, true)
             img.page = Page {}
@@ -830,6 +850,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         "posterize" => {
             let n = nth(v, 0, 2.0)
             if s.dither == .FloydSteinberg && !c.named && n < 17.0 { posterize_dithered(mut img, n) } else { apply_tone(mut img, Tone.Posterize { levels: n }, c, false) }
+            img.meta.pseudo_class = true
         },
         "solarize" => apply_tone(mut img, Tone.Solarize { at: if v.len() > 0 { level_of(v[0]) } else { 0.0 } }, c, false),
         "clamp" => apply_tone(mut img, Tone.Clamp, c, true),
@@ -849,18 +870,33 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         "opaque" => paint_opaque(mut img, parse_colour(value)?, s.style.fill, s.fuzz, !on), "transparent" => paint_transparent(mut img, parse_colour(value)?, 0.0, s.fuzz, !on),
         "color-matrix" | "recolor" => colour_matrix(mut img, v)?,
         "grayscale" => grayscale(mut img, value)?,
-        "monochrome" => { bilevel(mut img) },
+        "monochrome" => { bilevel(mut img); img.meta.pseudo_class = true },
         "colors" => {
             let n = std.num.clamp(whole_number(opt, value)?, 1, 65536).to_u64()
             if n > 256 { return true }
             img = quantize(img, n, s.dither).expand(img)
         },
         "ordered-dither" => ordered_dither(mut img, value)?,
-        "colorspace" => { let .Some(k) = space_named(if on { value } else { "srgb" }) else { if std.text.ascii_lower_str(value) == "cmyk" { fail Stop.Say("CMYK images aren't supported") }; fail Stop.Say("unrecognized colorspace '$value'") }; img.to_space(k) },
+        "colorspace" => {
+            let .Some(k) = space_named(if on { value } else { "srgb" }) else {
+                if std.text.ascii_lower_str(value) == "cmyk" { fail Stop.Say("CMYK images aren't supported") }
+                fail Stop.Say("unrecognized colorspace '$value'")
+            }
+            if k != img.space {
+                img.to_space(k)
+                img.meta.pseudo_class = false
+                img.meta.palette = 0
+            }
+        },
         "type" => {
             match std.text.ascii_lower_str(value) {
-                "grayscale" => img.to_space(.Gray), "grayscalealpha" => { img.to_space(.Gray); img.add_alpha() }, "bilevel" => bilevel(mut img),
-                "truecolor" => { img.to_colour(); img.drop_alpha() }, "truecoloralpha" => { img.to_colour(); img.add_alpha() }, "palette" => { img = quantize(img, 256, s.dither).expand(img) }, _ => {},
+                "grayscale" => { img.to_space(.Gray); img.meta.pseudo_class = false; img.meta.palette = 0 },
+                "grayscalealpha" => { img.to_space(.Gray); img.add_alpha(); img.meta.pseudo_class = false; img.meta.palette = 0 },
+                "bilevel" => { bilevel(mut img); img.meta.pseudo_class = true; img.meta.palette = 2 },
+                "truecolor" => { img.to_colour(); img.drop_alpha(); img.meta.pseudo_class = false; img.meta.palette = 0 },
+                "truecoloralpha" => { img.to_colour(); img.add_alpha(); img.meta.pseudo_class = false; img.meta.palette = 0 },
+                "palette" => { img = quantize(img, 256, s.dither).expand(img) },
+                _ => {},
             }
         },
         "alpha" | "matte" => alpha_option(mut img, if name == "matte" { if on { "set" } else { "off" } } else { value }, s)?,

@@ -45,6 +45,25 @@ A -filter Robidoux -resize 61x47!
 A -thumbnail 64x64
 T -resize 45x31
 T -thumbnail 64x64^ -gravity center -crop 64x64+0+0 +repage
+P.gif -resize 50%
+P.png -resize 50%
+P.bmp -resize 50%
+P.tif -resize 50%
+G -resize 50%
+G.jpg -resize 50%
+G16.png -resize 50%
+P.png -strip -resize 50%
+P.png -crop 80x60+10+10 +repage -resize 50%
+P.png -flip -resize 50%
+P.gif -colorspace sRGB -resize 50%
+P.png -colorspace sRGB -resize 50%
+P.png -colorspace Gray -resize 50%
+G -colorspace Gray -resize 50%
+G -colorspace sRGB -resize 50%
+anim.gif -coalesce -resize 50%
+P.png -thumbnail 40x30
+P.gif -thumbnail 40x30
+G -thumbnail 40x30
 A -scale 50%
 A -scale 33x27!
 A -scale 300%
@@ -470,6 +489,16 @@ def make_inputs(d):
     png(d + "/M.png", 120, 100, 1, [[min(255, max(0, int(300 - 5 * math.hypot(x - 60, y - 50)))) for x in range(120)] for y in range(100)])
 
 
+def make_extra_inputs(d, ref):
+    subprocess.run([ref, "A.png", "-colors", "32", "P.gif"], cwd=d, check=True)
+    subprocess.run([ref, "A.png", "-colors", "32", "PNG8:P.png"], cwd=d, check=True)
+    subprocess.run([ref, "A.png", "-colors", "32", "-type", "palette", "BMP3:P.bmp"], cwd=d, check=True)
+    subprocess.run([ref, "A.png", "-colors", "32", "-type", "palette", "P.tif"], cwd=d, check=True)
+    subprocess.run([ref, "G.png", "-quality", "90", "G.jpg"], cwd=d, check=True)
+    subprocess.run([ref, "G.png", "-depth", "16", "G16.png"], cwd=d, check=True)
+    subprocess.run([ref, "P.gif", "P.gif", "anim.gif"], cwd=d, check=True)
+
+
 def soften(w, h, ch, v):
     """A 9x9 box blur, so that dither patterns become the tone they stand for."""
     v = [float(x) for x in v]
@@ -540,6 +569,7 @@ def main():
     counts, rows = collections.Counter(), []
     with tempfile.TemporaryDirectory() as d:
         make_inputs(d)
+        make_extra_inputs(d, ref)
         for n, line in enumerate(l for l in COMMANDS.splitlines() if l and not l.startswith("#")):
             if a.only not in line:
                 continue

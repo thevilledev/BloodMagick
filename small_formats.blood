@@ -4,7 +4,19 @@ namespace bloodmagick
 pub fn decode_bmp(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
     let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("BMP", e) } }
     let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("BMP", e) } }
-    from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, head.has_alpha)
+    let img = from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, head.has_alpha)
+    if d.len() >= 26 {
+        let dib = le32(d, 14)
+        let bpp: u64 = if dib == 12 { d[24].to_u64() | (d[25].to_u64() << 8) }
+            else if dib >= 40 && d.len() >= 30 { d[28].to_u64() | (d[29].to_u64() << 8) }
+            else { 0 }
+        if bpp > 0 && bpp <= 8 {
+            let clr = if dib >= 40 && d.len() >= 50 { le32(d, 46) } else { 0 }
+            img.meta.pseudo_class = true
+            img.meta.palette = if clr > 0 { clr } else { 1u64 << bpp }
+        }
+    }
+    img
 }
 
 /// The BMP header and bottom-up rows, 24 bits a pixel, or 32 with alpha. `icon` leaves out the

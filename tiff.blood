@@ -164,6 +164,10 @@ priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>) -> Image fails {
     if photo == 3 && (bits > 16 || palette.len() < (3u64 << bits)) { fail Stop.Say("corrupt TIFF image") }
     let ch: u64 = (if photo >= 2 { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
     let img = Image.blank(w, h, ch, alpha, if bits > 8 { 16 } else { 8 })
+    if photo == 3 {
+        img.meta.pseudo_class = true
+        img.meta.palette = 1u64 << bits
+    }
     let tiled = tags.contains(322)
     let tw = if tiled { one(tags, 322, w) } else { w }
     let th = if tiled { one(tags, 323, h) } else { std.num.min(one(tags, 278, h), h) }
