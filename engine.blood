@@ -191,20 +191,27 @@ pub fn compose_args(m: Compose, s: Settings) -> [f64; 4] {
 /// One image over another, mutating `dst` in place. Geometry is validated before `dst` is touched.
 priv fn lay_in_place(mut dst: Image, src0: Image, mask: Option<Image>, s: Settings) needs { std.tasks.Tasks } fails { Stop } {
     let g = if s.geometry.len() > 0 { parse_geo(s.geometry)? } else { Geo {} }
-    let src = src0.clone()
-    if g.w.is_some() || g.h.is_some() {
+    let src_w = src0.w
+    let src_h = src0.h
+    let resized: Option<Image> = if g.w.is_some() || g.h.is_some() {
         // The size part of `-geometry` resizes the overlay first.
         let d = std.num.min(s.geometry.find("+") ?? s.geometry.len(), s.geometry.find("-") ?? s.geometry.len())
-        let to = resolve_geometry(s.geometry[0..d].clone(), Size { w: src.w, h: src.h }) catch { _ => { fail Stop.Say("invalid geometry '${s.geometry}'") } }
-        src = resize_any(src, to.w, to.h, s.filter)
-    }
+        let to = resolve_geometry(s.geometry[0..d].clone(), Size { w: src0.w, h: src0.h }) catch { _ => { fail Stop.Say("invalid geometry '${s.geometry}'") } }
+        let r = resize_any(src0, to.w, to.h, s.filter)
+        src_w = r.w
+        src_h = r.h
+        .Some(r)
+    } else { .None }
     let before: Option<Image> = if mask.is_some() { .Some(dst.clone()) } else { .None }
     // Gravity goes by the size asked for, even when keeping the shape made the overlay smaller.
-    let box_w = if g.w is .Some(v) { if g.percent { src.w } else { v.to_u64() } } else { src.w }
-    let box_h = if g.h is .Some(v) { if g.percent { src.h } else { v.to_u64() } } else { src.h }
+    let box_w = if g.w is .Some(v) { if g.percent { src_w } else { v.to_u64() } } else { src_w }
+    let box_h = if g.h is .Some(v) { if g.percent { src_h } else { v.to_u64() } } else { src_h }
     let p = place(s.style.gravity, dst.w, dst.h, box_w, box_h, (g.x ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.x } else { 0 }), (g.y ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.y } else { 0 }))
     let m = s.compose ?? .Over
-    composite(mut dst, src, p.0, p.1, m, compose_args(m, s))
+    match resized {
+        .Some(r) => composite(mut dst, r, p.0, p.1, m, compose_args(m, s)),
+        .None => composite(mut dst, src0, p.0, p.1, m, compose_args(m, s)),
+    }
     dst.meta.pseudo_class = false
     dst.meta.palette = 0
     if mask is .Some(k) {
@@ -398,9 +405,12 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
         "composite" => {
             e.need(opt, 2)?
             let mask: Option<Image> = if e.images.len() > 2 { .Some(e.images[2].clone()) } else { .None }
-            let src = e.images[1].clone()
-            // Mutate the base in place so it isn't copied and stays intact if geometry validation fails.
-            lay_in_place(mut e.images[0], src, mask, e.st)?
+            let src = std.mem.replace<Image>(mut e.images[1], solid(1, 1, CLEAR))
+            // Mutate the base in place so neither image is copied; restore `src` if validation fails.
+            lay_in_place(mut e.images[0], src, mask, e.st) catch { err => {
+                e.images[1] = src
+                fail err
+            } }
             if e.images.len() <= 3 {
                 e.images.truncate(1)
             } else {

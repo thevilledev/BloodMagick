@@ -184,3 +184,20 @@ test "composite and separate clear pseudo_class and palette" {
         }
     }
 }
+
+test "failed composite preserves both base and overlay images" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let e = Engine {}
+        let base = solid(12, 10, parse_colour("red")?)
+        let over = solid(6, 5, parse_colour("blue")?)
+        e.images.push(base.clone())
+        e.images.push(over.clone())
+        e.st.geometry = "not-a-geometry"
+        let failed = false
+        let _ = e.operator("-composite", "", "") catch { Stop.Say(_) => { failed = true; true } }
+        assert failed
+        assert e.images.len() == 2
+        assert e.images[0].w == base.w && e.images[0].h == base.h && e.images[0].data == base.data
+        assert e.images[1].w == over.w && e.images[1].h == over.h && e.images[1].data == over.data
+    }
+}
