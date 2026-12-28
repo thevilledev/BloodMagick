@@ -535,8 +535,10 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
         if (down && p.w != parts[0].w) || (!down && p.h != parts[0].h) { uneven = true }
     }
     if uneven && back.a < FULL { alpha = true }
-    let ch: u64 = (if colour { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
+    let cmyk = parts[0].space == .Cmyk
+    let ch: u64 = (if cmyk { 4 } else if colour { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
     let out = Image.blank(w, h, ch, alpha, parts[0].depth)
+    if cmyk { out.space = .Cmyk }
     out.meta = parts[0].meta.clone()
     out.meta.pseudo_class = false
     out.meta.palette = 0
@@ -545,7 +547,7 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
     let at: u64 = 0
     for p in parts {
         let q = p.clone()
-        if colour { q.to_colour() }
+        if cmyk { q.to_space(.Cmyk) } else if q.space == .Cmyk { q.to_space(.Srgb) } else if colour { q.to_colour() }
         if alpha { q.add_alpha() }
         let o = if down { place(match gravity { .North | .Center | .South => .North, .NorthEast | .East | .SouthEast => .NorthEast, _ => .NorthWest }, w, q.h, q.w, q.h, 0, 0) }
             else { place(match gravity { .West | .Center | .East => .West, .SouthWest | .South | .SouthEast => .SouthWest, _ => .NorthWest }, q.w, h, q.w, q.h, 0, 0) }
@@ -565,7 +567,7 @@ pub fn fill_all(mut img: Image, c: Colour) {
     let i: u64 = 0
     let ch = img.channels
     while i < img.data.len() {
-        put_colour(mut img.data.slice_mut(i, i + ch), c, img.alpha)
+        put_colour_space(mut img.data.slice_mut(i, i + ch), c, img.alpha, img.space)
         i += ch
     }
 }

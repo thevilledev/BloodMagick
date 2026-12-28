@@ -444,3 +444,39 @@ test "LanczosSharp filter lookup and support" {
     assert filter_named("lanczossharp") == .Some(.LanczosSharp)
     assert (Filter.LanczosSharp.support() - 3.0 * 0.9812505644269356).abs() < 1e-12
 }
+
+test "progressive JPEG missing EOI is flagged incomplete, and CMYK compare/level_colours/append work" {
+    provide { std.tasks.PoolTasks } {
+        let rgb = Image.blank(16, 16, 3, false, 8)
+        for i in 0..rgb.data.len() { rgb.data[i] = 32768.0 }
+        let prog = encode_jpeg(rgb, JpegOptions { quality: 85, progressive: true })?
+        // Strip trailing EOI (0xff 0xd9): decoder succeeds, but incomplete must be true.
+        assert prog.len() > 2 && prog[prog.len() - 2] == 0xff && prog[prog.len() - 1] == 0xd9
+        let no_eoi = prog[0..prog.len() - 2].to_vec()
+        let dec = decode_jpeg(no_eoi, 8)?
+        assert dec.meta.incomplete
+
+        // CMYK + RGB measure_difference does not crash.
+        let cmyk = Image.blank(16, 16, 4, false, 8)
+        cmyk.space = .Cmyk
+        for i in 0..256 {
+            cmyk.data[i * 4] = 10000.0
+            cmyk.data[i * 4 + 1] = 20000.0
+            cmyk.data[i * 4 + 2] = 30000.0
+            cmyk.data[i * 4 + 3] = 5000.0
+        }
+        let diff = measure_difference(cmyk, rgb, "rmse", 0.0)?
+        assert diff.1 >= 0.0
+
+        // level_colours on CMYK with non-gray colour does not crash.
+        let lv = cmyk.clone()
+        level_colours(mut lv, Colour { r: FULL, g: 0.0, b: 0.0, a: FULL }, Colour { r: 0.0, g: FULL, b: FULL, a: FULL }, true)
+        assert lv.space == .Cmyk && lv.channels == 4
+
+        // append on opaque CMYK images preserves 4-channel CMYK layout without scrambling.
+        let ap = append([cmyk.clone(), cmyk.clone()], true, .NorthWest, Colour { r: FULL, g: FULL, b: FULL, a: FULL })
+        assert ap.space == .Cmyk && ap.channels == 4 && ap.w == 16 && ap.h == 32
+        assert ap.data[0] == 10000.0 && ap.data[3] == 5000.0
+        assert ap.data[16 * 16 * 4] == 10000.0 && ap.data[16 * 16 * 4 + 3] == 5000.0
+    }
+}
