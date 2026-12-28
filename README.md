@@ -29,7 +29,7 @@ BloodMagick also builds as a C shared or static library (`libbloodmagick`) with 
 [include/bloodmagick.h](include/bloodmagick.h):
 
 ```sh
-blood build bloodmagick --emit cdylib -o build/libbloodmagick.so
+./scripts/build-shared.sh build
 ```
 
 See [docs/c-ffi.md](docs/c-ffi.md) for the API overview, ownership rules, and examples.

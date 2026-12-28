@@ -704,7 +704,10 @@ pub fn rotate(src: Image, degrees: f64, back: Colour) -> Image needs { std.tasks
     if a == 90.0 { return turn(src, .Right) }
     if a == 180.0 { return turn(src, .Half) }
     if a == 270.0 { return turn(src, .Left) }
-    distort(src, "SRT", [degrees], true, .Fill { c: back }, back)?
+    let out = distort(src, "SRT", [degrees], true, .Fill { c: back }, back)?
+    out.meta.pseudo_class = false
+    out.meta.palette = 0
+    out
 }
 
 /// `-swirl`, `-implode` and `-wave`: small effects with their own maps, sampled bilinearly.

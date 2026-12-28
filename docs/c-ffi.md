@@ -6,24 +6,28 @@ and other hosts.
 
 ## Building
 
-Shared library:
+Shared library (recommended — sets the `libbloodmagick.so.1` SONAME, exports only `bm_*`, and links
+with `-Wl,-z,nodelete` on Linux so Blood's worker pool stays mapped after `dlclose()`):
 
 ```sh
-blood build bloodmagick --emit cdylib -o build/libbloodmagick.so
+./scripts/build-shared.sh build
 ```
 
-Static library:
+Static library only:
 
 ```sh
 blood build bloodmagick --emit staticlib -o build/libbloodmagick.a
 ```
 
-Compile and run the C smoke test:
+Compile and run the C tests (including the `dlclose()` stress test):
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c \
    -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test
 ./build/ffi_test
+
+cc -std=c11 -Wall -Wextra -Werror tests/ffi_dlclose_test.c -ldl -o build/ffi_dlclose_test
+./build/ffi_dlclose_test build/libbloodmagick.so
 ```
 
 ## Ownership and safety
@@ -37,6 +41,11 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c \
 - **Static strings:** `bm_version()` returns a static string; do not free it.
 - **Error reporting:** functions return `BM_OK` (`0`) on success or a negative `bm_status_t` code on
   failure. Read details with `bm_last_error()` (caller buffer) or `bm_last_error_dup()`.
+- **State after failure:** if an operator fails in `bm_wand_exec()`, `bm_apply_operator()`, or any
+  transform call, the wand retains its image list with the same count and any open `( ... )` groups
+  are unwound to their prior depth so the wand remains usable. In multi-step `bm_wand_exec()`
+  pipelines (such as `{"-resize", "50%", "-sketch", "0x1"}`), operators that finished before the
+  failing step remain applied; clone the wand first with `bm_clone()` if you need full rollback.
 
 ## C example
 

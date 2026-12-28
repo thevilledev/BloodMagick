@@ -113,3 +113,48 @@ test "ffi load, transform, clone and settings" {
     assert c_bm_clear(w) == BM_OK
     assert c_bm_image_count(w) == 0
 }
+
+test "failed operators preserve wand images and parenthesis stack" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let e = started()?
+        assert e.images.len() == 3
+
+        // Unknown operator
+        assert !e.operator("-sketch", "0x1", "")?
+        assert e.images.len() == 3
+
+        // Bad argument
+        let refused = false
+        let _ = e.operator("-resize", "abc", "") catch { Stop.Say(_) => { refused = true; true } }
+        assert refused
+        assert e.images.len() == 3
+
+        // Failure on the second of several images (images are 10x8, 11x8, 12x8; shave 5x0 fails on 10x8,
+        // so make image 0 wider so image 1 fails).
+        e.images[0] = solid(20, 8, parse_colour("red")?)
+        e.images[1] = solid(10, 8, parse_colour("lime")?)
+        refused = false
+        let _ = e.operator("-shave", "5x0", "") catch { Stop.Say(_) => { refused = true; true } }
+        assert refused
+        assert e.images.len() == 3
+
+        // Failing composite (bad -geometry)
+        e.st.geometry = "abc"
+        refused = false
+        let _ = e.operator("-composite", "", "") catch { Stop.Say(_) => { refused = true; true } }
+        assert refused
+        assert e.images.len() == 3
+        e.st.geometry = ""
+
+        // Failure inside parentheses restores outer list and stack depth
+        refused = false
+        exec_args(mut e, ["(", "+clone", "-sketch", "0x1", ")"]) catch { Stop.Say(_) => { refused = true } }
+        assert refused
+        assert e.images.len() == 3
+        assert e.balanced()
+
+        // Valid operator still works afterwards
+        assert e.operator("-flip", "", "")?
+        assert e.images.len() == 3
+    }
+}

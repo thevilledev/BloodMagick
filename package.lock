@@ -39,9 +39,9 @@ Lock {
       name: "incantation.jpeg"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "6c25b3699781b8396987046ce730b98471aad78f"
-      hash: "blake3:38fff91d13754c45493805a6acf48c2c64204ca9751021b6188500b045ffe4fb"
+      ref: "refs/heads/main"
+      commit: "45cdab40d545bdee9be93cfcaa2c3d9eb265d857"
+      hash: "blake3:abee2630433d37853df690ed5706c6fe1768bcbe56e85a3ba5ae311ed7a30907"
       path: "pkg/jpeg"
       caps: [.Scheduler]
     }

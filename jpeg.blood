@@ -692,7 +692,7 @@ pub fn jpeg_metadata(d: [u8], mut m: Meta) {
                 let f = b[7 + k * 3].to_u64()
                 text.push("${if k > 0 { "," } else { "" }}${f / 16}x${f % 16}")
             }
-            if n == 1 { m.palette = 256 }
+            if n == 1 { m.palette = 256; m.pseudo_class = true }
             m.props.push(("jpeg:sampling-factor", text))
         }
         i += 2 + len

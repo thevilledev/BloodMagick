@@ -374,7 +374,7 @@ priv fn letter_value(b: u8, img: Image, index: u64, count: u64) -> str {
         'm' => img.meta.format.clone(), 'f' => file_part(img.meta.file, 'f'), 'd' => file_part(img.meta.file, 'd'), 'e' => file_part(img.meta.file, 'e'),
         't' => file_part(img.meta.file, 't'), 'i' | 'M' => img.meta.file.clone(), 'b' => size_text(img.meta.bytes, false), 'B' => "${img.meta.bytes}",
         'n' => "$count", 'p' => "$index", 's' => "${img.meta.scene}", 'q' => "16", 'z' => "${img.depth}", 'k' => "${colour_count(img)}",
-        'r' => "${if img.meta.palette > 0 { "PseudoClass" } else { "DirectClass" }} ${space_name(img.space)} ${if img.alpha { "Alpha" } else { "" }}", 'A' => if img.alpha { "Blend" } else { "Undefined" },
+        'r' => "${if img.meta.pseudo_class { "PseudoClass" } else { "DirectClass" }} ${space_name(img.space)} ${if img.alpha { "Alpha" } else { "" }}", 'A' => if img.alpha { "Blend" } else { "Undefined" },
         'C' => match img.meta.format { "PNG" => "Zip", "JPEG" => "JPEG", "GIF" => "LZW", _ => "Undefined" }, 'Q' => "${if img.meta.quality > 0 { img.meta.quality } else { 92 }}",
         'x' => six(if img.meta.density_x > 0.0 { img.meta.density_x } else { 72.0 }), 'y' => six(if img.meta.density_y > 0.0 { img.meta.density_y } else { 72.0 }),
         'U' => units_name(img.meta.units), 'T' => "${img.meta.delay}", 'D' => match img.meta.dispose { .None => "None", .Background => "Background", .Previous => "Previous", .Undefined => "Undefined" },

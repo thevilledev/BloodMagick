@@ -36,6 +36,7 @@ pub fn png_metadata(d: [u8], mut m: Meta) {
         if std.bytes.eq(kind, b"IHDR") && b.len() == 13 {
             m.interlaced = b[12] == 1
             if b[9] == 0 && b[8] <= 8 { m.palette = 1u64 << b[8].to_u64() }
+            if b[9] == 3 || (b[9] == 0 && b[8] <= 8) { m.pseudo_class = true }
         } else if std.bytes.eq(kind, b"PLTE") {
             m.palette = b.len() / 3
         } else if std.bytes.eq(kind, b"pHYs") && b.len() == 9 {

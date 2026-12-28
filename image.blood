@@ -41,6 +41,8 @@ pub struct Meta {
     pub interlaced: bool = false
     /// Size of the colour table of the file, 0 without one.
     pub palette: u64 = 0
+    /// Whether ImageMagick treats this image as PseudoClass (indexed palette or <=8-bit grey).
+    pub pseudo_class: bool = false
     /// Raw blocks as stored in the file: EXIF without its `Exif\0\0` prefix, ICC, XMP, IPTC.
     pub exif: Vec<u8> = []
     pub icc: Vec<u8> = []
