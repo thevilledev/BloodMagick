@@ -102,11 +102,19 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
     psd_parse_resources(d, at, at + res_len, mut meta)
     at += res_len
 
-    // Layer and mask information section (skip to merged composite).
+    // Layer and mask information section: a negative layer_count signals that the first extra channel is merged transparency.
     if at + 4 > d.len() { fail Stop.Say("truncated PSD layer section") }
     let lm_len = psd_u32(d, at)
     at += 4
     if at + lm_len > d.len() { fail Stop.Say("truncated PSD layer data") }
+    let merged_has_alpha = false
+    if lm_len >= 6 {
+        let layer_info_len = psd_u32(d, at)
+        if layer_info_len >= 2 && 4 + 2 <= lm_len {
+            let raw_count = psd_u16(d, at + 4)
+            if raw_count >= 0x8000 { merged_has_alpha = true }
+        }
+    }
     at += lm_len
 
     // Merged composite image data.
@@ -125,7 +133,7 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
         _ => 3,
     }
     if channels < base_ch { fail Stop.Say("corrupt PSD channel count") }
-    let has_alpha = mode != 2 && channels > base_ch
+    let has_alpha = mode != 2 && channels > base_ch && merged_has_alpha
     let use_planes = base_ch + (if has_alpha { 1 } else { 0 })
     let out_ch: u64 = if mode == 2 { 3 } else { use_planes }
     if w * h * out_ch > MAX_SAMPLES || w * h * use_planes * bytes_per_sample > MAX_SAMPLES {
