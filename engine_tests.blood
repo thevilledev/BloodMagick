@@ -254,5 +254,8 @@ test "logical alpha_on controls default resize filter without adding alpha chann
         assert e5.setting("-fill", "#ff0000ff")?
         assert e5.operator("-opaque", "red", "")?
         assert default_filter(e5.images[0], small) == .Mitchell
+
+        assert !colour_has_alpha("rgb(0,0,255,1)")
+        assert colour_has_alpha("rgba(0,0,255,1)")
     }
 }

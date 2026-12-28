@@ -79,12 +79,8 @@ pub fn colour_has_alpha(raw: str) -> bool {
     let open = std.bytes.find_byte(d, 0, d.len(), '(')
     if open == d.len() || d[d.len() - 1] != ')' { return false }
     let kind = name[0..open].trim().clone()
-    let args = numbers(name[open + 1..d.len() - 1].clone())
     match kind {
         "rgba" | "srgba" | "graya" | "greya" | "hsla" | "hsba" | "hsva" | "cmyka" => true,
-        "rgb" | "srgb" | "hsl" | "hsb" | "hsv" => args.len() >= 4,
-        "gray" | "grey" => args.len() >= 2,
-        "cmyk" => args.len() >= 5,
         _ => false,
     }
 }
