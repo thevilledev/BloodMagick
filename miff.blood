@@ -91,7 +91,7 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
         let loops: i64 = -1
         let dispose: Dispose = .Undefined
         let scene: u64 = out.len()
-        let profiles: Vec<(str, u64)> = []
+        let profiles: Vec<(str, Option<u64>)> = []
         let props: Vec<(str, str)> = []
         let found_end = false
 
@@ -150,13 +150,14 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
                     let g = parse_geo(val) catch { Stop.Say(_) => Geo {} }
                     page = Page { w: (g.w ?? 0.0).to_u64(), h: (g.h ?? 0.0).to_u64(), x: (g.x ?? 0.0).to_i64(), y: (g.y ?? 0.0).to_i64() }
                 },
-                "profile-icc" | "profile:icc" => { profiles.push(("icc", miff_parse_u64(val))) },
-                "profile-exif" | "profile:exif" => { profiles.push(("exif", miff_parse_u64(val))) },
-                "profile-xmp" | "profile:xmp" => { profiles.push(("xmp", miff_parse_u64(val))) },
+                "profile" => { profiles.push((std.text.ascii_lower_str(val), .None)) },
+                "profile-icc" | "profile:icc" => { profiles.push(("icc", .Some(miff_parse_u64(val)))) },
+                "profile-exif" | "profile:exif" => { profiles.push(("exif", .Some(miff_parse_u64(val)))) },
+                "profile-xmp" | "profile:xmp" => { profiles.push(("xmp", .Some(miff_parse_u64(val)))) },
                 "comment" | "label" => { props.push((key, val)) },
                 _ => {
                     if key.starts_with("profile-") || key.starts_with("profile:") {
-                        profiles.push(("other", miff_parse_u64(val)))
+                        profiles.push(("other", .Some(miff_parse_u64(val))))
                     }
                 },
             }
@@ -173,11 +174,17 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
         let exif: Vec<u8> = []
         let xmp: Vec<u8> = []
         for p in profiles {
-            if p.1 > d.len() - at { fail Stop.Say("MIFF: truncated profile") }
-            let blk = d[at..at + p.1].to_vec()
-            at += p.1
+            let plen: u64 = if p.1 is .Some(n) { n } else {
+                if at + 4 > d.len() { fail Stop.Say("MIFF: truncated profile length") }
+                let n = miff_be32(d, at).to_u64()
+                at += 4
+                n
+            }
+            if plen > d.len() - at { fail Stop.Say("MIFF: truncated profile") }
+            let blk = d[at..at + plen].to_vec()
+            at += plen
             match p.0 {
-                "icc" => { icc = blk },
+                "icc" | "icm" => { icc = blk },
                 "exif" => { exif = blk },
                 "xmp" => { xmp = blk },
                 _ => {},
@@ -250,6 +257,16 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
     out
 }
 
+priv fn miff_push_profile(mut out: Vec<u8>, blk: [u8]) {
+    if blk.len() == 0 { return }
+    let n = blk.len()
+    out.push(((n >> 24) & 255).to_u8())
+    out.push(((n >> 16) & 255).to_u8())
+    out.push(((n >> 8) & 255).to_u8())
+    out.push((n & 255).to_u8())
+    out.push_bytes(blk)
+}
+
 /// Encodes one or more images as an uncompressed MIFF v1.0 stream (fast for `miff:-` pipes).
 pub fn encode_miff(list: Vec<Image>) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -271,14 +288,14 @@ pub fn encode_miff(list: Vec<Image>) -> Vec<u8> {
         if img.meta.loops >= 0 { hdr.push("iterations=${img.meta.loops}\n") }
         if img.meta.dispose != .Undefined { hdr.push("dispose=${miff_dispose_name(img.meta.dispose)}\n") }
         if list.len() > 1 { hdr.push("scene=$i\n") }
-        if img.meta.icc.len() > 0 { hdr.push("profile-icc=${img.meta.icc.len()}\n") }
-        if img.meta.exif.len() > 0 { hdr.push("profile-exif=${img.meta.exif.len()}\n") }
-        if img.meta.xmp.len() > 0 { hdr.push("profile-xmp=${img.meta.xmp.len()}\n") }
+        if img.meta.icc.len() > 0 { hdr.push("profile=icc\n") }
+        if img.meta.exif.len() > 0 { hdr.push("profile=exif\n") }
+        if img.meta.xmp.len() > 0 { hdr.push("profile=xmp\n") }
         hdr.push("\x0c\n:\x1a")
         out.push_bytes(std.bytes.of_str(hdr))
-        if img.meta.icc.len() > 0 { out.push_bytes(img.meta.icc) }
-        if img.meta.exif.len() > 0 { out.push_bytes(img.meta.exif) }
-        if img.meta.xmp.len() > 0 { out.push_bytes(img.meta.xmp) }
+        miff_push_profile(mut out, img.meta.icc)
+        miff_push_profile(mut out, img.meta.exif)
+        miff_push_profile(mut out, img.meta.xmp)
         let total = img.w * img.h * img.channels
         if depth == 8 {
             for k in 0..total { out.push(byte_of(img.data[k])) }
