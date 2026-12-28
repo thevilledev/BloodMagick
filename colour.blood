@@ -428,6 +428,26 @@ impl Recast for ToCmyk {
     }
 }
 
+/// Drops `img.meta.icc` if its colour space does not match `img.space` (e.g. an RGB profile on a CMYK image).
+pub fn drop_incompatible_icc(mut img: Image) {
+    if img.meta.icc.len() == 0 { return }
+    let parsed: Option<incantation.icc.ColorSpace> = try {
+        .Some(incantation.icc.parse(img.meta.icc)?.color_space)
+    } catch {
+        incantation.icc.Error.Malformed | incantation.icc.Error.Unsupported | incantation.icc.Error.IncompatibleProfiles => .None
+    }
+    if parsed is .Some(cs) {
+        let ok = match cs {
+            .Cmyk => img.space == .Cmyk,
+            .Gray => img.space == .Gray || img.space == .LinearGray,
+            .Rgb => img.space != .Cmyk && img.space != .Gray && img.space != .LinearGray,
+            .Xyz => img.space == .Xyz,
+            .Lab => img.space == .Lab,
+        }
+        if !ok { img.meta.icc = [] }
+    }
+}
+
 /// Converts the pixels to another colour space, by way of sRGB.
 pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
     if img.space == to { return }
@@ -446,7 +466,7 @@ pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
             img.space = .Srgb
         },
     }
-    if img.space == to { return }
+    if img.space == to { drop_incompatible_icc(mut img); return }
     if to == .Gray || to == .LinearGray {
         if img.space == .Srgb {
             if img.alpha { par_recast(mut img, 2, ToGray { alpha: true }) } else { all_to_gray(mut img) }
@@ -456,21 +476,24 @@ pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
             par_pixels(mut img, Bend { curve: Curve.new({ x => to_linear(x) }) })
             img.space = to
         }
+        drop_incompatible_icc(mut img)
         return
     }
     img.to_colour()
-    if to == .Srgb { return }
+    if to == .Srgb { drop_incompatible_icc(mut img); return }
     if to == .Cmyk {
         par_recast(mut img, if img.alpha { 5 } else { 4 }, ToCmyk { alpha: img.alpha })
         img.space = .Cmyk
+        drop_incompatible_icc(mut img)
         return
     }
     par_pixels(mut img, Encode { space: to, curve: Curve.new({ x => to_linear(x) }) })
     img.space = to
+    drop_incompatible_icc(mut img)
 }
 
 /// Widens RGB(A) to CMYK(A) (setting K = 0) or narrows CMYK(A) to RGB(A) (dropping K) without rewriting colour samples.
-pub fn Image.relabel_cmyk(mut img: Image, to_cmyk: bool) {
+pub fn Image.relabel_cmyk(mut img: Image, to_cmyk: bool) needs { std.tasks.Tasks } {
     if to_cmyk {
         if img.space == .Cmyk { return }
         img.to_colour()

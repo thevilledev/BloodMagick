@@ -538,7 +538,8 @@ priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Ta
     if !ok_space {
         if img.space == .Cmyk && img.meta.icc.len() > 0 {
             let srgb = incantation.icc.encode_srgb_icc()
-            let converted = try { apply_icc_transform(mut img, img.meta.icc, srgb, s.intent)?; true } catch { Stop.Say(_) => false }
+            let src_icc = img.meta.icc.clone()
+            let converted = try { apply_icc_transform(mut img, src_icc, srgb, s.intent)?; true } catch { Stop.Say(_) => false }
             if converted {
                 img.meta.icc = srgb
             } else {

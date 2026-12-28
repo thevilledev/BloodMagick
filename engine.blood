@@ -649,6 +649,7 @@ priv fn set_property(mut img: Image, key: str, value: str, on: bool, s: Settings
                 if img.is_gray() { img.to_colour() } else { img.to_space(.Gray) }
             }
             img.space = c
+            drop_incompatible_icc(mut img)
         },
         "orientation" => { img.meta.orientation = orientation_of(value) },
         "filename" | "option" => {},
@@ -1024,7 +1025,8 @@ priv fn profile(mut img: Image, value: str, on: bool, s: Settings) needs { std.s
         "exif" => { img.meta.exif = d }, "xmp" => { img.meta.xmp = d }, "iptc" => { img.meta.iptc = d },
         _ => {
             if img.meta.icc.len() > 0 && img.meta.icc != d {
-                apply_icc_transform(mut img, img.meta.icc, d, s.intent)?
+                let src_icc = img.meta.icc.clone()
+                apply_icc_transform(mut img, src_icc, d, s.intent)?
             }
             img.meta.icc = d
         },
