@@ -700,10 +700,18 @@ pub fn put_file(path: str, move bytes: Vec<u8>) needs { std.sys.Fs, std.sys.Stdi
         std.sys.Stdio.write_out(bytes) catch { std.sys.IoError { .. } => { fail Stop.Say("unable to write to standard output") } }
         return
     }
-    let fd = std.sys.Fs.open(path, .Truncate) catch { std.sys.IoError { .. } => { fail Stop.Say("unable to open image '$path': cannot write the file") } }
-    let ok = try std.sys.Fs.write_all(fd, bytes)
-    let closed = try std.sys.Fs.close(move fd)
-    if ok.is_err() || closed.is_err() { fail Stop.Say("unable to open image '$path': cannot write the file") }
+    let special = match try std.sys.Fs.lstat(path) {
+        .Ok(st) => st.kind == .Other,
+        .Err(_) => false,
+    }
+    if special {
+        let fd = std.sys.Fs.open(path, .Truncate) catch { std.sys.IoError { .. } => { fail Stop.Say("unable to open image '$path': cannot write the file") } }
+        let ok = try std.sys.Fs.write_all(fd, bytes)
+        let closed = try std.sys.Fs.close(move fd)
+        if ok.is_err() || closed.is_err() { fail Stop.Say("unable to open image '$path': cannot write the file") }
+        return
+    }
+    std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => { fail Stop.Say("unable to open image '$path': cannot write the file") } }
 }
 
 /// The files that an argument names, with patterns expanded.
