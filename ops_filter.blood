@@ -268,29 +268,27 @@ pub fn unsharp(src: Image, radius: f64, sigma: f64, gain: f64, threshold: f64) -
     let t = (threshold * 65535.0).to_f32()
     std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
         let r = orig[i * rows * stride..i * rows * stride + part.len()]
-        if t <= 0.0 {
-            let gv = std.simd.f32x8.splat(g)
-            let zero = std.simd.f32x8.splat(0.0)
-            let full = std.simd.f32x8.splat(FULL)
-            let x: u64 = 0
-            while x + 8 <= part.len() {
-                let o = std.simd.f32x8.load_slice(r, x)
-                let b = std.simd.f32x8.load_slice(part, x)
-                let v = std.simd.f32x8.min(std.simd.f32x8.max(o + gv * (o - b), zero), full)
-                std.simd.f32x8.store_slice(v, mut part, x)
-                x += 8
-            }
-            while x < part.len() {
-                part[x] = clamp(r[x] + g * (r[x] - part[x]))
-                x += 1
-            }
-        } else {
-            for x in 0..part.len() {
-                let o = r[x]
-                let d = o - part[x]
-                let big = 2.0 * d.abs() >= t
-                part[x] = clamp(if big { o + g * d } else { o })
-            }
+        let gv = std.simd.f32x8.splat(g)
+        let tv = std.simd.f32x8.splat(t)
+        let two = std.simd.f32x8.splat(2.0)
+        let zero = std.simd.f32x8.splat(0.0)
+        let full = std.simd.f32x8.splat(FULL)
+        let x: u64 = 0
+        while x + 8 <= part.len() {
+            let o = std.simd.f32x8.load_slice(r, x)
+            let b = std.simd.f32x8.load_slice(part, x)
+            let d = o - b
+            let res = std.simd.f32x8.select(two * std.simd.f32x8.abs(d) >= tv, o + gv * d, o)
+            let v = std.simd.f32x8.min(std.simd.f32x8.max(res, zero), full)
+            std.simd.f32x8.store_slice(v, mut part, x)
+            x += 8
+        }
+        while x < part.len() {
+            let o = r[x]
+            let d = o - part[x]
+            let big = 2.0 * d.abs() >= t
+            part[x] = clamp(if big { o + g * d } else { o })
+            x += 1
         }
     }
     out
