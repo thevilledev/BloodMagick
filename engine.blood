@@ -987,7 +987,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
             let f = find_font(s.style.font)?
             let label = format_text(second, img, index, count)
             annotate(mut img, f, label, s.style, g.x ?? 0.0, g.y ?? 0.0, g.w ?? 0.0, g.h ?? g.w ?? 0.0)
-            if label.len() > 0 { img.meta.alpha_on = true }
+            if label.trim().len() > 0 { img.meta.alpha_on = true }
         },
         "draw" => {
             let text = if value.starts_with("@") { std.sys.Fs.read_text(value[1..value.len()].clone()) catch { _ => { fail Stop.Say("unable to read '$value'") } } } else { format_escapes_only(value, img, index, count) }
