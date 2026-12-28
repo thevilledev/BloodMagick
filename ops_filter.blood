@@ -113,10 +113,10 @@ priv fn is_symmetric(k: [f32]) -> bool {
                 let w = std.simd.f32x8.splat(k[j])
                 let rl = padded[l..l + 32]
                 let rr = padded[r..r + 32]
-                a = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 0) + std.simd.f32x8.load_slice(rr, 0), a)
-                b = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 8) + std.simd.f32x8.load_slice(rr, 8), b)
-                c = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 16) + std.simd.f32x8.load_slice(rr, 16), c)
-                d = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 24) + std.simd.f32x8.load_slice(rr, 24), d)
+                a = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rr, 0), std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 0), a))
+                b = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rr, 8), std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 8), b))
+                c = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rr, 16), std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 16), c))
+                d = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rr, 24), std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 24), d))
                 l += ch
                 r -= ch
             }
@@ -292,17 +292,17 @@ pub fn separable(src: Image, kx: Vec<f32>, ky: Vec<f32>) -> Image needs { std.ta
     let wv = std.simd.f32x8.splat(w)
     let x: u64 = 0
     while x + 32 <= n {
-        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x) + std.simd.f32x8.load_slice(r2, x), std.simd.f32x8.load_slice(o, x)), mut o, x)
-        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 8) + std.simd.f32x8.load_slice(r2, x + 8), std.simd.f32x8.load_slice(o, x + 8)), mut o, x + 8)
-        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 16) + std.simd.f32x8.load_slice(r2, x + 16), std.simd.f32x8.load_slice(o, x + 16)), mut o, x + 16)
-        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 24) + std.simd.f32x8.load_slice(r2, x + 24), std.simd.f32x8.load_slice(o, x + 24)), mut o, x + 24)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r2, x), std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x), std.simd.f32x8.load_slice(o, x))), mut o, x)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r2, x + 8), std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 8), std.simd.f32x8.load_slice(o, x + 8))), mut o, x + 8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r2, x + 16), std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 16), std.simd.f32x8.load_slice(o, x + 16))), mut o, x + 16)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r2, x + 24), std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 24), std.simd.f32x8.load_slice(o, x + 24))), mut o, x + 24)
         x += 32
     }
     while x + 8 <= n {
-        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x) + std.simd.f32x8.load_slice(r2, x), std.simd.f32x8.load_slice(o, x)), mut o, x)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r2, x), std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x), std.simd.f32x8.load_slice(o, x))), mut o, x)
         x += 8
     }
-    while x < n { o[x] = o[x] + (r1[x] + r2[x]) * w; x += 1 }
+    while x < n { o[x] = o[x] + r1[x] * w + r2[x] * w; x += 1 }
 }
 
 @inline priv fn add_scaled(r: [f32], w: f32, mut o: [f32]) requires r.len() == o.len() {
