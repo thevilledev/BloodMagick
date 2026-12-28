@@ -60,6 +60,8 @@ pub enum Tone {
     Negate,
     /// Moves `black`..`white` to the full range, then applies a gamma exponent.
     Level { black: f64, scale: f64, gamma: f64 },
+    /// Linear `Level` with `gamma == 1.0`, clamped to `0..=FULL` in one pass.
+    LevelClamp { black: f64, scale: f64 },
     /// `+level`: moves the full range to `black`..`white`.
     Unlevel { black: f64, white: f64, gamma: f64 },
     Eval { op: Evaluate, v: f64 },
@@ -79,6 +81,7 @@ pub enum Tone {
             let v = scale * (q.to_f64() - black)
             (65535.0 * gamma_of(v, gamma)).to_f32()
         },
+        .LevelClamp { black, scale } => clamp((65535.0 * (scale * (q.to_f64() - black))).to_f32()),
         .Unlevel { black, white, gamma } => (gamma_of(q.to_f64() / 65535.0, gamma) * (white - black) + black).to_f32(),
         .Eval { op, v } => evaluate_one(op, q.to_f64(), v).to_f32(),
         .Linear { slope, base } => clamp((65535.0 * (slope * (q.to_f64() / 65535.0) + base)).to_f32()),
@@ -136,6 +139,7 @@ impl Pixel for ToneOp {
     match t {
         .Negate => for i in 0..d.len() { d[i] = FULL - d[i] },
         .Level { black, scale, gamma } => if gamma == 1.0 { for i in 0..d.len() { d[i] = (65535.0 * (scale * (d[i].to_f64() - black))).to_f32() } } else { for i in 0..d.len() { d[i] = tone(t, d[i]) } },
+        .LevelClamp { black, scale } => for i in 0..d.len() { d[i] = clamp((65535.0 * (scale * (d[i].to_f64() - black))).to_f32()) },
         .Linear { slope, base } => for i in 0..d.len() { d[i] = clamp((65535.0 * (slope * (d[i].to_f64() / 65535.0) + base)).to_f32()) },
         .Clamp => for i in 0..d.len() { d[i] = clamp(d[i]) },
         .Through { curve } => for i in 0..d.len() { d[i] = curve.get(d[i]) },
@@ -271,28 +275,32 @@ priv fn histogram(img: Image, channel: Option<u64>) -> Vec<u64> {
 
 /// `-contrast-stretch`: drops `black` pixels at the dark end and `white` at the light end.
 pub fn contrast_stretch(mut img: Image, black: f64, white: f64, c: Channels) needs { std.tasks.Tasks } {
+    if !c.named {
+        let h = histogram(img, .None)
+        let r = stretch_range(h, black, white)
+        let lo = r.0
+        let hi = r.1
+        if lo != hi {
+            let scale = reciprocal(hi.to_f64() - lo.to_f64())
+            apply_tone(mut img, Tone.LevelClamp { black: lo.to_f64(), scale: scale }, c, true)
+        } else if img.alpha {
+            let only = Channels { r: false, g: false, b: false, a: true, named: true }
+            apply_tone(mut img, Tone.Clamp, only, false)
+        }
+        return
+    }
     let colours = img.colours()
-    let shared: Option<Vec<u64>> = if c.named { .None } else { .Some(histogram(img, .None)) }
     for i in 0..colours {
         if !c.has(i, colours) { continue }
-        let h = if shared is .Some(s) { s.clone() } else { histogram(img, .Some(i)) }
+        let h = histogram(img, .Some(i))
         let r = stretch_range(h, black, white)
         let lo = r.0
         let hi = r.1
         if lo == hi { continue }
         let only = Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }
-        apply_tone(mut img, Tone.Level { black: lo.to_f64(), scale: reciprocal(hi.to_f64() - lo.to_f64()), gamma: 1.0 }, only, false)
-        apply_tone(mut img, Tone.Clamp, only, false)
+        let scale = reciprocal(hi.to_f64() - lo.to_f64())
+        apply_tone(mut img, Tone.LevelClamp { black: lo.to_f64(), scale: scale }, only, false)
     }
-    // Alpha is stretched with the rest unless channels were named.
-    if img.alpha && shared is .Some(h) { stretch_alpha(mut img, h, black, white) }
-}
-
-priv fn stretch_alpha(mut img: Image, h: Vec<u64>, black: f64, white: f64) needs { std.tasks.Tasks } {
-    let r = stretch_range(h, black, white)
-    let only = Channels { r: false, g: false, b: false, a: true, named: true }
-    if r.0 != r.1 { apply_tone(mut img, Tone.Level { black: r.0.to_f64(), scale: reciprocal(r.1.to_f64() - r.0.to_f64()), gamma: 1.0 }, only, false) }
-    apply_tone(mut img, Tone.Clamp, only, false)
 }
 
 /// The levels left after dropping `black` pixels from the bottom and `white` from the top.
