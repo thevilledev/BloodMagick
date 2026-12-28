@@ -334,8 +334,8 @@ pub fn indices(text: str, n: u64) -> Option<Vec<u64>> {
         // A dash after the first character separates a range.
         let cut_at: u64 = 0
         for i in 1..std.num.max(t.len(), 1) { if t.byte(i) == '-' && cut_at == 0 { cut_at = i } }
-        let a = (std.num.parse_i64(if cut_at > 0 { t[0..cut_at].clone() } else { t }) catch { _ => { return .None } })
-        let b = if cut_at > 0 { std.num.parse_i64(t[cut_at + 1..t.len()].clone()) catch { _ => { return .None } } } else { a }
+        let a = (std.num.parse_i64(if cut_at > 0 { t[0..cut_at].clone() } else { t }) catch { std.Malformed | std.Overflow => { return .None } })
+        let b = if cut_at > 0 { std.num.parse_i64(t[cut_at + 1..t.len()].clone()) catch { std.Malformed | std.Overflow => { return .None } } } else { a }
         if a < 0 { a += len }
         if b < 0 { b += len }
         let i = a
@@ -355,7 +355,7 @@ priv fn expand_glob(path: str) -> Vec<str> needs { std.sys.Fs } {
     let dir = if cut_at == 0 { "." } else if cut_at == 1 { "/" } else { path[0..cut_at - 1].clone() }
     let pat = path[cut_at..path.len()].clone()
     let out: Vec<str> = []
-    let items = std.sys.Fs.list(dir) catch { _ => { return out } }
+    let items = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { return out } }
     for e in items { if !(e.name.starts_with(".") && !pat.starts_with(".")) && glob_match(pat, e.name, 0, 0) { out.push("${path[0..cut_at]}${e.name}") } }
     out.sort()
     out
@@ -458,7 +458,7 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
 }
 
 /// Applies the settings that affect images as they are read.
-priv fn finish_read(mut img: Image, s: Settings) needs { std.tasks.Tasks } fails { Stop } {
+priv fn finish_read(mut img: Image, s: Settings) fails { Stop } {
     if s.density_x > 0.0 {
         img.meta.density_x = s.density_x
         img.meta.density_y = s.density_y
@@ -502,7 +502,7 @@ pub fn scene_name(path: str, n: u64, force: bool) -> str {
         let j = i + 1
         while j < d.len() && d[j] >= '0' && d[j] <= '9' { j += 1 }
         if j < d.len() && (d[j] == 'd' || d[j] == 'o' || d[j] == 'x') {
-            let width = if j > i + 1 { std.num.parse_u64(path[i + 1..j].clone()) catch { _ => 0 } } else { 0 }
+            let width = if j > i + 1 { std.num.parse_u64(path[i + 1..j].clone()) catch { std.Malformed | std.Overflow => 0 } } else { 0 }
             let v = "$n"
             let pad = ""
             for _ in v.len()..std.num.min(width, 32) { pad.push("0") }
@@ -583,7 +583,7 @@ priv fn encode_ready(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs
             }
             // Sixteen bits that only repeat eight are stored as eight.
             if kind != "png48" && kind != "png64" && (if o.depth > 0 { o.depth } else { first.depth }) > 8 && only_bytes(first) { o.depth = 8 }
-            encode_png(first, o)?
+            encode_png(first, o)
         },
         "jpg" | "jpeg" | "jpe" | "pjpeg" | "jfif" => {
             let o = JpegOptions { quality: quality, progressive: kind == "pjpeg" || (s.interlace ?? false) }
@@ -710,5 +710,5 @@ pub fn expand_names(arg: str) -> Vec<str> needs { std.sys.Fs } {
     [arg.clone()]
 }
 
-/// Prints to standard output. A closed pipe isn't worth a message.
-pub fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { _ => {} } }
+/// Prints to standard output.
+pub fn say(text: str) needs { std.sys.Stdio } { let ok = try std.sys.Stdio.write_out(text); if ok.is_err() { std.sys.Stdio.eprintln("bloodmagick: write to stdout failed") } }

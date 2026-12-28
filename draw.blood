@@ -147,7 +147,7 @@ priv fn widest(f: Font, t: str, s: Style) -> f64 {
 }
 
 /// `label:` and `caption:`. With a box to fill and no size, picks the largest that fits.
-pub fn label(f: Font, text0: str, style: Style, w: u64, h: u64, wraps: bool, fixed: bool, back: Colour) -> Image needs { std.tasks.Tasks } {
+priv fn label(f: Font, text0: str, style: Style, w: u64, h: u64, wraps: bool, fixed: bool, back: Colour) -> Image needs { std.tasks.Tasks } {
     let s = Style { font: style.font.clone(), dashes: [], ..copy_style(style) }
     let text = text0.clone()
     if !fixed && (w > 0 || h > 0) && (!wraps || h > 0) {
@@ -156,9 +156,14 @@ pub fn label(f: Font, text0: str, style: Style, w: u64, h: u64, wraps: bool, fix
         while hi - lo > 0.25 {
             let mid = (lo + hi) / 2.0
             s.size = mid
-            let t = if wraps && w > 0 { wrap(f, text0, s, w.to_f64()) } else { text0.clone() }
-            let lines = t.split("\n").len().to_f64()
-            let fits = (w == 0 || widest(f, t, s) + 1.0 <= w.to_f64()) && (h == 0 || lines * line_height(f, s) <= h.to_f64())
+            let fits = if wraps && w > 0 {
+                let t = wrap(f, text0, s, w.to_f64())
+                let lines = t.split("\n").len().to_f64()
+                (widest(f, t, s) + 1.0 <= w.to_f64()) && (h == 0 || lines * line_height(f, s) <= h.to_f64())
+            } else {
+                let lines = text0.split("\n").len().to_f64()
+                (w == 0 || widest(f, text0, s) + 1.0 <= w.to_f64()) && (h == 0 || lines * line_height(f, s) <= h.to_f64())
+            }
             if fits { lo = mid } else { hi = mid }
         }
         s.size = lo
@@ -223,7 +228,7 @@ priv fn tokens(text: str) -> Vec<str> {
     out
 }
 
-priv struct Words { at: u64 = 0 }
+@derive(Copy) priv struct Words { at: u64 = 0 }
 
 priv fn number_next(t: Vec<str>, w: Words) -> bool {
     if w.at >= t.len() || t[w.at].len() == 0 { return false }

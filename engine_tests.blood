@@ -52,8 +52,8 @@ test "unknown options and broken arguments are refused" {
         for t in [("-resize", "abc"), ("-crop", "abc"), ("-blur", "q"), ("-level", "none"), ("-fill", "notacolour"), ("-gravity", "sideways"), ("-colorspace", "nope")] {
             let e = started()?
             let refused = false
-            let setting = e.setting(t.0, t.1) catch { _ => { refused = true; true } }
-            if !setting { let _ = e.operator(t.0, t.1, "") catch { _ => { refused = true; true } } }
+            let setting = e.setting(t.0, t.1) catch { Stop.Say(_) => { refused = true; true } }
+            if !setting { let _ = e.operator(t.0, t.1, "") catch { Stop.Say(_) => { refused = true; true } } }
             assert refused
         }
     }
@@ -66,5 +66,5 @@ test "numbers print like C's %g" {
 
 test "expressions follow precedence" {
     let img = solid(4, 3, parse_colour("white")?)
-    for t in [("1+2*3", "7"), ("(1+2)*3", "9"), ("w>h?1:0", "1"), ("2^3", "8"), ("w*h", "12"), ("-2+5", "3"), ("max(3,min(9,4))", "4")] { assert fx_text(t.0.clone(), img, false) == t.1 }
+    for t in [("1+2*3", "7"), ("(1+2)*3", "9"), ("w>h?1:0", "1"), ("2^3", "8"), ("w*h", "12"), ("-2+5", "3"), ("max(3,min(9,4))", "4")] { assert fx_text(t.0, img, false) == t.1 }
 }

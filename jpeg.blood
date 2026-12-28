@@ -3,7 +3,7 @@
 /// decode to the same pixels as ImageMagick's.
 namespace bloodmagick
 
-pub struct JpegOptions {
+@derive(Copy) pub struct JpegOptions {
     pub quality: u64 = 92
     pub progressive: bool = false
     /// Luma samples per chroma sample across and down: 1x1, 2x1 or 2x2. 0 picks by quality.
@@ -612,7 +612,7 @@ pub fn codec_error(kind: str, e: image.Error) -> Stop {
 @derive(Copy) priv struct Pick { gray: bool, alpha: bool }
 
 /// Turns packed RGBA bytes into an image, keeping only the channels that are used.
-pub fn from_rgba8(px: [u8], w: u64, h: u64, gray: bool, alpha: bool) -> Image needs { std.tasks.Tasks } {
+priv fn from_rgba8(px: [u8], w: u64, h: u64, gray: bool, alpha: bool) -> Image needs { std.tasks.Tasks } {
     let ch: u64 = (if gray { 1 } else { 3 }) + (if alpha { 1 } else { 0 })
     let img = Image.blank(w, h, ch, alpha, 8)
     let stride = w * ch

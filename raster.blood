@@ -82,7 +82,7 @@ priv const SUB: u64 = 16
 @derive(Copy) priv struct Cross { x: f64, dir: i32 }
 
 /// Covers a shape. `evenodd` picks the fill rule. Pixels outside `width`x`height` are left out.
-pub fn fill_cover(o: Outline, evenodd: bool, width: u64, height: u64, smooth: bool) -> Cover {
+priv fn fill_cover(o: Outline, evenodd: bool, width: u64, height: u64, smooth: bool) -> Cover {
     let lo = Pt { x: 1.0e30, y: 1.0e30 }
     let hi = Pt { x: -1.0e30, y: -1.0e30 }
     for l in o.lines {
@@ -157,8 +157,8 @@ pub fn fill_cover(o: Outline, evenodd: bool, width: u64, height: u64, smooth: bo
     out
 }
 
-pub enum Join { Miter, Round, Bevel }
-pub enum Cap { Butt, Round, Square }
+@derive(Copy) pub enum Join { Miter, Round, Bevel }
+@derive(Copy) pub enum Cap { Butt, Round, Square }
 
 /// Adds a convex polygon, turned the same way as all the others so that overlaps don't cancel.
 priv fn add_convex(mut o: Outline, p: Vec<Pt>) {

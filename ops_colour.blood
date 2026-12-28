@@ -33,7 +33,7 @@ pub fn parse_channels(text: str) -> Channels fails { Stop } {
     match i { 0 => c.r, 1 => c.g, _ => c.b }
 }
 
-pub enum Evaluate {
+@derive(Copy) pub enum Evaluate {
     Abs, Add, AddModulus, And, Cosine, Divide, Exponential, InverseLog, LeftShift, Log, Max, Min, Multiply, Or, Pow,
     RightShift, Set, Sine, Subtract, Threshold, ThresholdBlack, ThresholdWhite, Xor, Mean, Median, Sum, Rms, UniformNoise, GaussianNoise
 }
@@ -595,7 +595,7 @@ pub fn grayscale(mut img: Image, method: str) needs { std.tasks.Tasks } fails { 
 
 /// `-color-matrix`: rows of a square matrix up to 6x6, applied to red, green, blue, black, alpha
 /// and one.
-@derive(Copy) priv struct MatrixOp { m: [[f64; 6]; 4], alpha: bool }
+priv struct MatrixOp { m: [[f64; 6]; 4], alpha: bool }
 impl Pixel for MatrixOp {
     fn apply(k: Self, mut p: [f32]) {
         let a = if k.alpha { p[3].to_f64() } else { 65535.0 }

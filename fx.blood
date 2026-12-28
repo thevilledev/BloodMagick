@@ -394,13 +394,13 @@ priv fn fx_text(text: str, img: Image, colour: bool) -> str {
         if try_colour(text) is .Some(c) { return colour_words(c, if text.starts_with("gray") || text.starts_with("grey") { .Gray } else { .Srgb }, c.a < FULL) }
         return call_colour(fx_colour(text, img), img)
     }
-    let f = parse_fx(text) catch { _ => { return "" } }
+    let f = parse_fx(text) catch { Stop.Say(_) => { return "" } }
     let s = Spot { x: 0, y: 0, channel: 0, image: 0, vars: [], seed: 1 }
     six(eval(f, f.root, [img.clone()], mut s))
 }
 
 priv fn fx_colour(text: str, img: Image) -> Colour {
-    let f = parse_fx(text) catch { _ => { return BLACK } }
+    let f = parse_fx(text) catch { Stop.Say(_) => { return BLACK } }
     let list: Vec<Image> = [img.clone()]
     let v: [f32; 4] = [0.0; 4]
     for c in 0..4 {

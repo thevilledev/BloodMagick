@@ -52,7 +52,7 @@ priv fn vp8l_chunk(px: image.Image) -> Vec<u8> fails { Stop } {
 }
 
 /// Alpha as a lossless picture in the green channel, without that picture's own header.
-priv fn alpha_chunk(img: Image) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+priv fn alpha_chunk(img: Image) -> Vec<u8> fails { Stop } {
     let g = Image.blank(img.w, img.h, 1, false, 8)
     let k = img.channels - 1
     for i in 0..g.data.len() { g.data[i] = img.data[i * img.channels + k] }
@@ -530,7 +530,7 @@ priv struct Encoder { pic: Planes420, mbw: u64, luma4: Step, luma16: Step, chrom
 /// What it leaves for the one to the right: its right columns, led by the pixel above them.
 @derive(Copy) priv struct Left { y: [u8; 17], u: [u8; 9], v: [u8; 9], modes: [u8; 4], f: [u8; 9] }
 
-@derive(Copy) priv struct Coded { info: Block16, levels: [[i16; 16]; 25], above: Above, left: Left }
+priv struct Coded { info: Block16, levels: [[i16; 16]; 25], above: Above, left: Left }
 
 /// Sums of absolute Hadamard coefficients, a cheap guess at what a difference costs to code, for
 /// sixteen blocks at once: `d` holds the first difference of each block, then the
@@ -646,8 +646,7 @@ priv struct Encoder { pic: Planes420, mbw: u64, luma4: Step, luma16: Step, chrom
         let lefts4: [u8; 4] = [edge_left[0], edge_left[1], edge_left[2], edge_left[3]]
         let modes: [u8; 16] = [0; 16]
         let mine: [[i16; 16]; 16] = [[0; 16]; 16]
-        let won = true
-        for k in 0..16u64 {
+        let won = for k in 0..16u64 {
             let at = LUMA + k / 4 * 128 + k % 4 * 4
             let s = sy + k / 4 * 4 * w + k % 4 * 4
             let upper = if k >= 4 { modes[k - 4] } else { above[mx].modes[k] }
@@ -698,8 +697,8 @@ priv struct Encoder { pic: Planes420, mbw: u64, luma4: Step, luma16: Step, chrom
             }
             for y in 0..4u64 { for x in 0..4u64 { b[(at + y * 32 + x) % 832] = kept[y * 4 + x].to_u8() } }
             total += kept_error * 256 + kept_rate * e.lambda_mode
-            if total >= score { won = false; break }
-        }
+            if total >= score { break false }
+        } else { true }
         if won {
             info.fine = true
             info.modes = modes

@@ -2,7 +2,7 @@
 /// sampled with ImageMagick's elliptical weighted average (MagickCore/distort.c and resample.c).
 namespace bloodmagick
 
-pub enum Edge { Nearest, Fill { c: Colour }, Tile, Mirror }
+@derive(Copy) pub enum Edge { Nearest, Fill { c: Colour }, Tile, Mirror }
 
 pub enum Warp {
     /// Source position from output position: two rows of three.
@@ -153,16 +153,16 @@ priv fn sample_ewa(src: Image, table: [f64], edge: Edge, e: Ellipse, u: f64, v: 
         let count = (2.0 * e.wide).to_i64() + 1
         let reach = (e.wide * 2.0 + 2.0 + e.high * e.slope.abs()).to_i64() + 1
         if v1 >= 0 && v2 < sh - 1 && u0.to_i64() - reach > 0 && u0.to_i64() + reach < sw - 1 && ch >= 3 { return inside_ewa(src, table, e, u0, v0, v1, v2) }
-        for v in v1..v2 + 1 {
-            let dv = v.to_f64() - v0
+        for row_v in v1..v2 + 1 {
+            let dv = row_v.to_f64() - v0
             let start = std.f64.ceil(u0 + dv * e.slope - e.wide).to_i64()
-            let line = outside_index(v, sh, edge)
-            for u in start..start + count {
-                let du = u.to_f64() - u0
+            let line = outside_index(row_v, sh, edge)
+            for col_u in start..start + count {
+                let du = col_u.to_f64() - u0
                 let q = (e.ea * du + e.eb * dv) * du + e.ec * dv * dv
                 if q >= LUT.to_f64() { continue }
                 let weight = table[std.num.max(q, 0.0).to_u64()]
-                let col = outside_index(u, sw, edge)
+                let col = outside_index(col_u, sw, edge)
                 let hit: Option<u64> = if line is .Some(y) { if col is .Some(x) { .Some((y * src.w + x) * ch) } else { .None } } else { .None }
                 if hit is .Some(p) {
                     let al = if src.alpha { src.data[p + n].to_f64() / 65535.0 } else { 1.0 }
@@ -530,7 +530,7 @@ pub fn rotate(src: Image, degrees: f64, back: Colour) -> Image needs { std.tasks
 }
 
 /// `-swirl`, `-implode` and `-wave`: small effects with their own maps, sampled bilinearly.
-pub enum Effect { Swirl { degrees: f64 }, Implode { amount: f64 }, Wave { height: f64, length: f64 } }
+@derive(Copy) pub enum Effect { Swirl { degrees: f64 }, Implode { amount: f64 }, Wave { height: f64, length: f64 } }
 
 priv fn bilinear(src: Image, x: f64, y: f64, c: u64, fill: Option<f32>) -> f32 {
     let x0 = std.f64.floor(x)
