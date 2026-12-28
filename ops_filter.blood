@@ -86,33 +86,72 @@ impl Pixel for Unpremultiply {
 /// Which samples lie beyond the edge: the nearest one inside.
 @inline priv fn edge(i: i64, n: u64) -> u64 { std.num.clamp(i, 0, n.to_i64() - 1).to_u64() }
 
-@inline(never) priv fn row_pass(padded: [f32], k: [f32], ch: u64, mut out: [f32]) {
+priv fn is_symmetric(k: [f32]) -> bool {
+    let n = k.len()
+    if n % 2 == 0 { return false }
+    for j in 0..n / 2 { if k[j] != k[n - 1 - j] { return false } }
+    true
+}
+
+@inline(never) priv fn row_pass(padded: [f32], k: [f32], ch: u64, sym: bool, mut out: [f32]) {
     let n = out.len()
+    let kn = k.len()
     let x: u64 = 0
-    while x + 32 <= n {
-        let a = std.simd.f32x8.splat(0.0)
-        let b = a
-        let c = a
-        let d = a
-        let at = x
-        for j in 0..k.len() {
-            let w = std.simd.f32x8.splat(k[j])
-            let r = padded[at..at + 32]
-            a = a + w * std.simd.f32x8.load_slice(r, 0)
-            b = b + w * std.simd.f32x8.load_slice(r, 8)
-            c = c + w * std.simd.f32x8.load_slice(r, 16)
-            d = d + w * std.simd.f32x8.load_slice(r, 24)
-            at += ch
+    if sym {
+        let half = kn / 2
+        let mid_off = half * ch
+        let mid_w = std.simd.f32x8.splat(k[half])
+        while x + 32 <= n {
+            let rm = padded[x + mid_off..x + mid_off + 32]
+            let a = mid_w * std.simd.f32x8.load_slice(rm, 0)
+            let b = mid_w * std.simd.f32x8.load_slice(rm, 8)
+            let c = mid_w * std.simd.f32x8.load_slice(rm, 16)
+            let d = mid_w * std.simd.f32x8.load_slice(rm, 24)
+            let l = x
+            let r = x + (kn - 1) * ch
+            for j in 0..half {
+                let w = std.simd.f32x8.splat(k[j])
+                let rl = padded[l..l + 32]
+                let rr = padded[r..r + 32]
+                a = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 0) + std.simd.f32x8.load_slice(rr, 0), a)
+                b = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 8) + std.simd.f32x8.load_slice(rr, 8), b)
+                c = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 16) + std.simd.f32x8.load_slice(rr, 16), c)
+                d = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(rl, 24) + std.simd.f32x8.load_slice(rr, 24), d)
+                l += ch
+                r -= ch
+            }
+            std.simd.f32x8.store_slice(a, mut out, x)
+            std.simd.f32x8.store_slice(b, mut out, x + 8)
+            std.simd.f32x8.store_slice(c, mut out, x + 16)
+            std.simd.f32x8.store_slice(d, mut out, x + 24)
+            x += 32
         }
-        std.simd.f32x8.store_slice(a, mut out, x)
-        std.simd.f32x8.store_slice(b, mut out, x + 8)
-        std.simd.f32x8.store_slice(c, mut out, x + 16)
-        std.simd.f32x8.store_slice(d, mut out, x + 24)
-        x += 32
+    } else {
+        while x + 32 <= n {
+            let a = std.simd.f32x8.splat(0.0)
+            let b = a
+            let c = a
+            let d = a
+            let at = x
+            for j in 0..kn {
+                let w = std.simd.f32x8.splat(k[j])
+                let r = padded[at..at + 32]
+                a = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(r, 0), a)
+                b = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(r, 8), b)
+                c = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(r, 16), c)
+                d = std.simd.f32x8.fma(w, std.simd.f32x8.load_slice(r, 24), d)
+                at += ch
+            }
+            std.simd.f32x8.store_slice(a, mut out, x)
+            std.simd.f32x8.store_slice(b, mut out, x + 8)
+            std.simd.f32x8.store_slice(c, mut out, x + 16)
+            std.simd.f32x8.store_slice(d, mut out, x + 24)
+            x += 32
+        }
     }
     while x < n {
         let s: f32 = 0.0
-        for j in 0..k.len() { s += k[j] * padded[x + j * ch] }
+        for j in 0..kn { s += k[j] * padded[x + j * ch] }
         out[x] = s
         x += 1
     }
@@ -121,36 +160,61 @@ impl Pixel for Unpremultiply {
 /// Convolves rows with `kx` and columns with `ky`; an empty kernel skips that pass. Channels with
 /// `false` in `use_ch` come back unchanged.
 pub fn separable(src: Image, kx: Vec<f32>, ky: Vec<f32>) -> Image needs { std.tasks.Tasks } {
-    let img = src.clone()
-    if img.alpha { par_pixels(mut img, Premultiply {}) }
-    let ch = img.channels
-    let stride = img.w * ch
-    let w = img.w
-    let h = img.h
-    let rows = rows_per(img.data.len() * std.num.max(1, kx.len() / 8), stride)
-    if kx.len() > 1 {
+    let ch = src.channels
+    let stride = src.w * ch
+    let w = src.w
+    let h = src.h
+    let rows = rows_per(src.data.len() * std.num.max(1, kx.len() / 8), stride)
+    let img = if !src.alpha && kx.len() > 1 {
+        let tmp = src.like(w, h)
         let r = kx.len() / 2
-        std.tasks.par_for_chunks_mut<f32>(mut img.data, rows * stride) { _i: u64, mut part: [f32] =>
+        let sym_x = is_symmetric(kx)
+        let s = src.data.view_of()
+        std.tasks.par_for_chunks_mut<f32>(mut tmp.data, rows * stride) { i: u64, mut part: [f32] =>
             let padded = Vec.filled<f32>(stride + r * 2 * ch, 0.0)
-            each_row(mut part, stride, 0) { _y: u64, mut row: [f32] =>
+            each_row(mut part, stride, i * rows) { y: u64, mut row: [f32] =>
+                let src_row = s[y * stride..(y + 1) * stride]
                 for x in 0..r {
                     for c in 0..ch {
-                        padded[x * ch + c] = row[c]
-                        padded[(r + w + x) * ch + c] = row[(w - 1) * ch + c]
+                        padded[x * ch + c] = src_row[c]
+                        padded[(r + w + x) * ch + c] = src_row[(w - 1) * ch + c]
                     }
                 }
-                let _ = std.slice.copy_from(mut padded.slice_mut(r * ch, r * ch + stride), row)
-                row_pass(padded, kx, ch, mut row)
+                let _ = std.slice.copy_from(mut padded.slice_mut(r * ch, r * ch + stride), src_row)
+                row_pass(padded, kx, ch, sym_x, mut row)
             }
         }
+        tmp
+    } else {
+        let copy = src.clone()
+        if copy.alpha { par_pixels(mut copy, Premultiply {}) }
+        if kx.len() > 1 {
+            let r = kx.len() / 2
+            let sym_x = is_symmetric(kx)
+            std.tasks.par_for_chunks_mut<f32>(mut copy.data, rows * stride) { _i: u64, mut part: [f32] =>
+                let padded = Vec.filled<f32>(stride + r * 2 * ch, 0.0)
+                each_row(mut part, stride, 0) { _y: u64, mut row: [f32] =>
+                    for x in 0..r {
+                        for c in 0..ch {
+                            padded[x * ch + c] = row[c]
+                            padded[(r + w + x) * ch + c] = row[(w - 1) * ch + c]
+                        }
+                    }
+                    let _ = std.slice.copy_from(mut padded.slice_mut(r * ch, r * ch + stride), row)
+                    row_pass(padded, kx, ch, sym_x, mut row)
+                }
+            }
+        }
+        copy
     }
     if ky.len() > 1 {
         let out = Vec.filled<f32>(img.data.len(), 0.0)
         let r = (ky.len() / 2).to_i64()
+        let sym_y = is_symmetric(ky)
         let s = img.data.view_of()
         std.tasks.par_for_chunks_mut<f32>(mut out, rows * stride) { i: u64, mut part: [f32] =>
             each_row(mut part, stride, i * rows) { y: u64, mut row: [f32] =>
-                column_pass(s, stride, h, y.to_i64() - r, ky, mut row)
+                column_pass(s, stride, h, y.to_i64() - r, ky, sym_y, mut row)
             }
         }
         img.data = out
@@ -159,37 +223,86 @@ pub fn separable(src: Image, kx: Vec<f32>, ky: Vec<f32>) -> Image needs { std.ta
     img
 }
 
-@inline(never) priv fn column_pass(s: [f32], stride: u64, h: u64, top: i64, k: [f32], mut out: [f32]) {
+@inline(never) priv fn column_pass(s: [f32], stride: u64, h: u64, top: i64, k: [f32], sym: bool, mut out: [f32]) {
     let kn = k.len()
     let inside = top >= 0 && top + kn.to_i64() <= h.to_i64()
     // Work in stretches that stay in the first-level cache.
     let from: u64 = 0
     while from < stride {
         let n = std.num.min(2048, stride - from)
-        let zero = std.simd.f32x8.splat(0.0)
-        let z: u64 = 0
-        while z + 32 <= n {
-            std.simd.f32x8.store_slice(zero, mut out, from + z)
-            std.simd.f32x8.store_slice(zero, mut out, from + z + 8)
-            std.simd.f32x8.store_slice(zero, mut out, from + z + 16)
-            std.simd.f32x8.store_slice(zero, mut out, from + z + 24)
-            z += 32
-        }
-        while z < n { out[from + z] = 0.0; z += 1 }
-        if inside {
-            let at = top.to_u64() * stride + from
-            for j in 0..kn {
-                add_scaled(s[at..at + n], k[j], mut out[from..from + n])
-                at += stride
+        if inside && sym {
+            let half = kn / 2
+            let mid = (top.to_u64() + half) * stride + from
+            set_scaled(s[mid..mid + n], k[half], mut out[from..from + n])
+            let lo = top.to_u64() * stride + from
+            let hi = (top.to_u64() + kn - 1) * stride + from
+            for j in 0..half {
+                add_scaled_pair(s[lo..lo + n], s[hi..hi + n], k[j], mut out[from..from + n])
+                lo += stride
+                hi -= stride
             }
         } else {
-            for j in 0..kn {
-                let at = edge(top + j.to_i64(), h) * stride + from
-                add_scaled(s[at..at + n], k[j], mut out[from..from + n])
+            let zero = std.simd.f32x8.splat(0.0)
+            let z: u64 = 0
+            while z + 32 <= n {
+                std.simd.f32x8.store_slice(zero, mut out, from + z)
+                std.simd.f32x8.store_slice(zero, mut out, from + z + 8)
+                std.simd.f32x8.store_slice(zero, mut out, from + z + 16)
+                std.simd.f32x8.store_slice(zero, mut out, from + z + 24)
+                z += 32
+            }
+            while z < n { out[from + z] = 0.0; z += 1 }
+            if inside {
+                let at = top.to_u64() * stride + from
+                for j in 0..kn {
+                    add_scaled(s[at..at + n], k[j], mut out[from..from + n])
+                    at += stride
+                }
+            } else {
+                for j in 0..kn {
+                    let at = edge(top + j.to_i64(), h) * stride + from
+                    add_scaled(s[at..at + n], k[j], mut out[from..from + n])
+                }
             }
         }
         from += n
     }
+}
+
+@inline priv fn set_scaled(r: [f32], w: f32, mut o: [f32]) requires r.len() == o.len() {
+    let n = o.len()
+    let wv = std.simd.f32x8.splat(w)
+    let x: u64 = 0
+    while x + 32 <= n {
+        std.simd.f32x8.store_slice(wv * std.simd.f32x8.load_slice(r, x), mut o, x)
+        std.simd.f32x8.store_slice(wv * std.simd.f32x8.load_slice(r, x + 8), mut o, x + 8)
+        std.simd.f32x8.store_slice(wv * std.simd.f32x8.load_slice(r, x + 16), mut o, x + 16)
+        std.simd.f32x8.store_slice(wv * std.simd.f32x8.load_slice(r, x + 24), mut o, x + 24)
+        x += 32
+    }
+    while x + 8 <= n {
+        std.simd.f32x8.store_slice(wv * std.simd.f32x8.load_slice(r, x), mut o, x)
+        x += 8
+    }
+    while x < n { o[x] = r[x] * w; x += 1 }
+}
+
+@inline priv fn add_scaled_pair(r1: [f32], r2: [f32], w: f32, mut o: [f32]) requires r1.len() == o.len() && r2.len() == o.len() {
+    let n = o.len()
+    let wv = std.simd.f32x8.splat(w)
+    let x: u64 = 0
+    while x + 32 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x) + std.simd.f32x8.load_slice(r2, x), std.simd.f32x8.load_slice(o, x)), mut o, x)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 8) + std.simd.f32x8.load_slice(r2, x + 8), std.simd.f32x8.load_slice(o, x + 8)), mut o, x + 8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 16) + std.simd.f32x8.load_slice(r2, x + 16), std.simd.f32x8.load_slice(o, x + 16)), mut o, x + 16)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x + 24) + std.simd.f32x8.load_slice(r2, x + 24), std.simd.f32x8.load_slice(o, x + 24)), mut o, x + 24)
+        x += 32
+    }
+    while x + 8 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r1, x) + std.simd.f32x8.load_slice(r2, x), std.simd.f32x8.load_slice(o, x)), mut o, x)
+        x += 8
+    }
+    while x < n { o[x] = o[x] + (r1[x] + r2[x]) * w; x += 1 }
 }
 
 @inline priv fn add_scaled(r: [f32], w: f32, mut o: [f32]) requires r.len() == o.len() {
@@ -197,14 +310,14 @@ pub fn separable(src: Image, kx: Vec<f32>, ky: Vec<f32>) -> Image needs { std.ta
     let wv = std.simd.f32x8.splat(w)
     let x: u64 = 0
     while x + 32 <= n {
-        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x) + wv * std.simd.f32x8.load_slice(r, x), mut o, x)
-        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x + 8) + wv * std.simd.f32x8.load_slice(r, x + 8), mut o, x + 8)
-        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x + 16) + wv * std.simd.f32x8.load_slice(r, x + 16), mut o, x + 16)
-        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x + 24) + wv * std.simd.f32x8.load_slice(r, x + 24), mut o, x + 24)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r, x), std.simd.f32x8.load_slice(o, x)), mut o, x)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r, x + 8), std.simd.f32x8.load_slice(o, x + 8)), mut o, x + 8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r, x + 16), std.simd.f32x8.load_slice(o, x + 16)), mut o, x + 16)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r, x + 24), std.simd.f32x8.load_slice(o, x + 24)), mut o, x + 24)
         x += 32
     }
     while x + 8 <= n {
-        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(o, x) + wv * std.simd.f32x8.load_slice(r, x), mut o, x)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(r, x), std.simd.f32x8.load_slice(o, x)), mut o, x)
         x += 8
     }
     while x < n { o[x] = o[x] + r[x] * w; x += 1 }
