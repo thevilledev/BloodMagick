@@ -545,15 +545,12 @@ pub fn Engine.load(mut e: Engine, arg: str) needs { std.tasks.Tasks, std.sys.Fs,
 }
 
 pub fn Engine.open(mut e: Engine) {
-    e.stack.push(e.images.clone())
-    e.images = []
+    e.stack.push(std.mem.take(mut e.images))
 }
 
 pub fn Engine.close(mut e: Engine) fails { Stop } {
-    if e.stack.len() == 0 { fail Stop.Say("unbalanced parenthesis ')'") }
-    let outer = e.stack[e.stack.len() - 1].clone()
-    e.stack.truncate(e.stack.len() - 1)
-    for i in e.images { outer.push(i.clone()) }
+    let outer = e.stack.pop() catch { NotFound => { fail Stop.Say("unbalanced parenthesis ')'") } }
+    for i in move std.mem.take(mut e.images) { outer.push(i) }
     e.images = outer
 }
 

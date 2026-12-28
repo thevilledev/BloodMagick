@@ -70,7 +70,7 @@ pub fn encode_ico(pages: Vec<Image>) -> Vec<u8> needs { std.tasks.Tasks } fails 
     let parts: Vec<Vec<u8>> = []
     for img in pages {
         if img.w > 256 || img.h > 256 { fail Stop.Say("width or height exceeds limit for an icon (256)") }
-        parts.push(if img.w > 128 || img.h > 128 { encode_png(img, PngOptions { force: .Rgba, depth: 8 })? } else { bmp_body(img, true) })
+        parts.push(if img.w > 128 || img.h > 128 { encode_png(img, PngOptions { force: .Rgba, depth: 8 }) } else { bmp_body(img, true) })
     }
     let out: Vec<u8> = [0, 0, 1, 0]
     out.push_u16_le(pages.len().to_u16())

@@ -17,7 +17,7 @@ pub fn six(x: f64) -> str {
     decimal(x, std.num.clamp(5 - e, 0, 15).to_u64())
 }
 
-pub struct ChannelStats { pub min: f64, pub max: f64, pub mean: f64, pub sd: f64, pub skew: f64, pub kurtosis: f64 }
+@derive(Copy) pub struct ChannelStats { pub min: f64, pub max: f64, pub mean: f64, pub sd: f64, pub skew: f64, pub kurtosis: f64 }
 
 /// Statistics of one channel, on the 0 to 65535 scale.
 pub fn channel_stats(img: Image, c: u64) -> ChannelStats {
@@ -67,11 +67,10 @@ pub fn overall_stats(img: Image) -> ChannelStats {
 
 /// `%[type]`.
 pub fn type_name(img: Image) -> str {
-    let two = true
-    for i in 0..img.data.len() {
+    let two = for i in 0..img.data.len() {
         if img.alpha && i % img.channels == img.channels - 1 { continue }
-        if img.data[i] != 0.0 && img.data[i] != FULL { two = false; break }
-    }
+        if img.data[i] != 0.0 && img.data[i] != FULL { break false }
+    } else { true }
     let gray = img.is_gray()
     if gray && two && !img.alpha { return "Bilevel" }
     if gray { return if img.alpha { "GrayscaleAlpha" } else { "Grayscale" } }
@@ -103,7 +102,7 @@ priv fn page_text(img: Image) -> str {
 pub fn signed(v: i64) -> str { if v < 0 { "$v" } else { "+$v" } }
 
 /// The one-line description that `identify` prints.
-pub fn short_info(img: Image, many: bool, last: bool) -> str {
+priv fn short_info(img: Image, many: bool, last: bool) -> str {
     let scene = if many { "[${img.meta.scene}]" } else { "" }
     let gray = if img.is_gray() && !img.alpha { "Grayscale " } else { "" }
     let size = if img.meta.bytes > 0 && last { "${size_text(img.meta.bytes, true)} " } else { "" }
@@ -132,7 +131,7 @@ priv fn hex2(v: u32) -> str {
 }
 
 /// A colour as `#RRGGBB`, with as many digits as the depth needs.
-pub fn hex_colour(c: Colour, alpha: bool, deep: bool) -> str {
+priv fn hex_colour(c: Colour, alpha: bool, deep: bool) -> str {
     let out = "#"
     let v: [f32; 4] = [c.r, c.g, c.b, c.a]
     for i in 0..(if alpha { 4u64 } else { 3 }) {

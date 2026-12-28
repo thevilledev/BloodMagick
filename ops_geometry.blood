@@ -12,7 +12,7 @@ pub fn gravity_named(name: str) -> Option<Gravity> {
 }
 
 /// A geometry such as `100x50+10-5%`, unresolved.
-@derive(Copy, Show) pub struct Geo {
+@derive(Show) pub struct Geo {
     pub w: Option<f64> = .None
     pub h: Option<f64> = .None
     pub x: Option<f64> = .None

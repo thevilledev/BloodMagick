@@ -3,7 +3,7 @@
 namespace bloodmagick
 
 /// `-lat`: black or white by comparison with the mean of a window around each pixel.
-pub fn local_threshold(src: Image, w: u64, h: u64, offset: f64) -> Image needs { std.tasks.Tasks } {
+pub fn local_threshold(src: Image, w: u64, h: u64, offset: f64) -> Image {
     let out = src.like(src.w, src.h)
     let n = src.colours()
     let ch = src.channels

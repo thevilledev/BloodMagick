@@ -35,7 +35,7 @@ test "PNG keeps every pixel, whichever way it stores them" {
         for ch in 1..5u64 {
             for size in [(1u64, 1u64), (13, 9), (300, 200)] {
                 let img = scene(size.0, size.1, ch)
-                for level in [0u8, 1, 6, 9] { assert worst(decode_png(encode_png(img, PngOptions { level: level })?)?, img) == 0.0 }
+                for level in [0u8, 1, 6, 9] { assert worst(decode_png(encode_png(img, PngOptions { level: level }))?, img) == 0.0 }
             }
         }
     }
@@ -46,7 +46,7 @@ test "PNG keeps sixteen bits" {
         let img = scene(40, 30, 3)
         img.depth = 16
         for i in 0..img.data.len() { img.data[i] = ((i * 977) % 65536).to_f32() }
-        assert decode_png(encode_png(img, PngOptions { level: 6 })?)?.data == img.data
+        assert decode_png(encode_png(img, PngOptions { level: 6 }))?.data == img.data
     }
 }
 

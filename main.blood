@@ -468,7 +468,7 @@ priv fn compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     }
     if e.images.len() < 2 { std.sys.Stdio.eprintln("compare: two images are needed"); return 2 }
     let d = measure_difference(e.images[0], e.images[1], e.st.metric, e.st.fuzz)?
-    std.sys.Stdio.write_err_bytes("${six(d.0)} (${six(d.1)})") catch { _ => {} }
+    std.sys.Stdio.write_err_bytes("${six(d.0)} (${six(d.1)})") catch { std.sys.IoError { .. } => { fail Stop.Say("unable to write comparison metric") } }
     let differs = if e.st.metric == "psnr" { d.1 < 1.0 - 0.0000001 } else { d.1.abs() > 0.0000001 }
     e.images = [marked_difference(e.images[0], e.images[1], high, lowlight, e.st.fuzz)]
     e.store(args[last])?
