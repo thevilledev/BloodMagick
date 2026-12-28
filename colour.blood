@@ -66,6 +66,26 @@ pub fn parse_colour(text: str) -> Colour fails { Stop } {
     fail Stop.Say("unrecognized color '$text'")
 }
 
+/// Whether the colour notation explicitly carries an alpha channel (e.g. `#ff0000ff`, `none`, `rgba(...)`).
+pub fn colour_has_alpha(raw: str) -> bool {
+    let name = std.text.ascii_lower_str(raw.trim())
+    let d: [u8] = name
+    if d.len() == 0 { return false }
+    if d[0] == '#' {
+        let n = d.len() - 1
+        return n == 4 || n == 8 || n == 16
+    }
+    if name == "none" || name == "transparent" { return true }
+    let open = std.bytes.find_byte(d, 0, d.len(), '(')
+    if open == d.len() || d[d.len() - 1] != ')' { return false }
+    if name[open + 1..d.len() - 1].contains("/") { return true }
+    let kind = name[0..open].trim().clone()
+    match kind {
+        "rgba" | "srgba" | "graya" | "greya" | "hsla" | "hsba" | "hsva" | "cmyka" => true,
+        _ => false,
+    }
+}
+
 pub fn try_colour(raw: str) -> Option<Colour> {
     let name = std.text.ascii_lower_str(raw.trim())
     let d: [u8] = name

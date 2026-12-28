@@ -4,6 +4,7 @@ namespace bloodmagick
 /// Everything that decides how text and shapes look.
 pub struct Style {
     pub fill: Colour = BLACK
+    pub fill_alpha: bool = true
     pub stroke: Colour = CLEAR
     pub stroke_width: f64 = 1.0
     pub under: Colour = CLEAR
@@ -180,7 +181,7 @@ priv fn label(f: Font, text0: str, style: Style, w: u64, h: u64, wraps: bool, fi
 
 pub fn copy_style(s: Style) -> Style {
     Style {
-        fill: s.fill, stroke: s.stroke, stroke_width: s.stroke_width, under: s.under, font: s.font.clone(), size: s.size, density: s.density
+        fill: s.fill, fill_alpha: s.fill_alpha, stroke: s.stroke, stroke_width: s.stroke_width, under: s.under, font: s.font.clone(), size: s.size, density: s.density
         gravity: s.gravity, kerning: s.kerning, word_gap: s.word_gap, line_gap: s.line_gap, evenodd: s.evenodd, smooth: s.smooth
         join: match s.join { .Miter => .Miter, .Round => .Round, .Bevel => .Bevel }
         cap: match s.cap { .Butt => .Butt, .Round => .Round, .Square => .Square }

@@ -406,6 +406,38 @@ A -fx 'u-mean'
 A -fx 'intensity'
 A -sparse-color Voronoi '10,10 red 100,20 blue 60,80 lime'
 A -sparse-color Shepards '10,10 red 100,20 blue 60,80 lime'
+# filter choice after class and alpha changes
+A ( -size 20x20 xc:red ) -composite -resize 90x70!
+P.png ( -size 20x20 xc:red ) -composite -resize 90x70!
+P.gif ( -size 20x20 xc:red ) -composite -resize 90x70!
+A -channel R -separate +channel -resize 90x70!
+P.png -channel R -separate +channel -resize 90x70!
+P.gif -channel R -separate +channel -resize 90x70!
+G -channel R -separate +channel -resize 90x70!
+A -draw 'point 3,3' -resize 90x70!
+P.png -draw 'point 3,3' -resize 90x70!
+P.gif -draw 'point 3,3' -resize 90x70!
+G -draw 'point 3,3' -resize 90x70!
+A -background white -flatten -resize 90x70!
+P.png -background white -flatten -resize 90x70!
+P.gif -background white -flatten -resize 90x70!
+G -background white -flatten -resize 90x70!
+A -layers merge -resize 90x70!
+P.png -layers merge -resize 90x70!
+P.gif -layers merge -resize 90x70!
+G -layers merge -resize 90x70!
+A -draw 'point 3,3' -alpha off -resize 90x70!
+P.png -draw 'point 3,3' -alpha off -resize 90x70!
+P.gif -draw 'point 3,3' -alpha off -resize 90x70!
+G -draw 'point 3,3' -alpha off -resize 90x70!
+A -draw 'point 3,3' -type TrueColor -resize 90x70!
+P.png -draw 'point 3,3' -type TrueColor -resize 90x70!
+P.gif -draw 'point 3,3' -type TrueColor -resize 90x70!
+G -draw 'point 3,3' -type TrueColor -resize 90x70!
+A -draw 'point 3,3' -blur 0x1 -resize 90x70!
+P.png -draw 'point 3,3' -blur 0x1 -resize 90x70!
+P.gif -draw 'point 3,3' -blur 0x1 -resize 90x70!
+G -draw 'point 3,3' -blur 0x1 -resize 90x70!
 """
 
 

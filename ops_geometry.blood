@@ -539,6 +539,7 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
     out.meta = parts[0].meta.clone()
     out.meta.pseudo_class = false
     out.meta.palette = 0
+    for p in parts { if p.meta.alpha_on { out.meta.alpha_on = true } }
     if uneven { fill_all(mut out, back) }
     let at: u64 = 0
     for p in parts {
