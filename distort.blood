@@ -1,0 +1,606 @@
+/// Distortions, including arbitrary rotation. Each output pixel is mapped back into the source and
+/// sampled with ImageMagick's elliptical weighted average (MagickCore/distort.c and resample.c).
+namespace bloodmagick
+
+pub enum Edge { Nearest, Fill { c: Colour }, Tile, Mirror }
+
+pub enum Warp {
+    /// Source position from output position: two rows of three.
+    Affine { m: [f64; 6] },
+    Perspective { m: [f64; 8] },
+    Arc { c: [f64; 5] },
+    /// Radial polynomials for x and y, and the centre. `invert` divides instead of multiplying.
+    Barrel { x: [f64; 4], y: [f64; 4], cx: f64, cy: f64, invert: bool },
+    Polar { c: [f64; 8] },
+    Depolar { c: [f64; 8] },
+}
+
+/// Where an output position comes from, and how that changes per output pixel:
+/// `[sx, sy, dsx/dx, dsx/dy, dsy/dx, dsy/dy]`. Nothing for places the source doesn't reach.
+priv fn source_of(w: Warp, x: f64, y: f64) -> Option<[f64; 6]> {
+    match w {
+        .Affine { m } => .Some([m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5], m[0], m[1], m[3], m[4]]),
+        .Perspective { m } => {
+            let p = m[0] * x + m[1] * y + m[2]
+            let q = m[3] * x + m[4] * y + m[5]
+            let r = m[6] * x + m[7] * y + 1.0
+            if r <= 0.0 { return .None }
+            let s = 1.0 / r
+            .Some([p * s, q * s, (m[0] * r - p * m[6]) * s * s, (m[1] * r - p * m[7]) * s * s, (m[3] * r - q * m[6]) * s * s, (m[4] * r - q * m[7]) * s * s])
+        },
+        .Arc { c } => {
+            let t = (std.f64.atan2(y, x) - c[0]) / (2.0 * PI)
+            t = t - std.f64.floor(t + 0.5)
+            let r = std.f64.sqrt(x * x + y * y)
+            .Some([t * c[1] + c[4] + 0.5, (c[2] - r) * c[3], if r > 0.0 { c[1] / (2.0 * PI * r) } else { 1.0e6 }, 0.0, 0.0, c[3]])
+        },
+        .Barrel { x: a, y: b, cx, cy, invert } => {
+            let dx = x - cx
+            let dy = y - cy
+            let r = std.f64.sqrt(dx * dx + dy * dy)
+            if r <= 0.0 { return .Some([cx, cy, a[3], 0.0, 0.0, b[3]]) }
+            let fx = ((a[0] * r + a[1]) * r + a[2]) * r + a[3]
+            let fy = ((b[0] * r + b[1]) * r + b[2]) * r + b[3]
+            let gx = ((3.0 * a[0] * r + 2.0 * a[1]) * r + a[2]) / r
+            let gy = ((3.0 * b[0] * r + 2.0 * b[1]) * r + b[2]) / r
+            if invert {
+                fx = 1.0 / fx
+                fy = 1.0 / fy
+                gx = -gx * fx * fx
+                gy = -gy * fy * fy
+            }
+            .Some([dx * fx + cx, dy * fy + cy, gx * dx * dx + fx, gx * dx * dy, gy * dx * dy, gy * dy * dy + fy])
+        },
+        .Polar { c } => {
+            let dx = x - c[2]
+            let dy = y - c[3]
+            let t = (std.f64.atan2(dx, dy) - (c[4] + c[5]) / 2.0) / (2.0 * PI)
+            t = (t - std.f64.floor(t + 0.5)) * 2.0 * PI
+            let r = std.f64.sqrt(dx * dx + dy * dy)
+            .Some([t * c[6] + c[7] / 2.0, (r - c[1]) * c[0], if r > 0.0 { c[6] / r } else { 1.0e6 }, 0.0, 0.0, c[0]])
+        },
+        .Depolar { c } => {
+            let t = x * c[6] + c[4]
+            let r = y * c[0] + c[1]
+            .Some([r * std.f64.sin(t) + c[2], r * std.f64.cos(t) + c[3], 1.0, 0.0, 0.0, 1.0])
+        },
+    }
+}
+
+/// The Robidoux filter by squared distance, as a table.
+priv const LUT: u64 = 1024
+priv fn ewa_table() -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(LUT + 1)
+    for q in 0..LUT { out.push(cubic_at(std.f64.sqrt(q.to_f64()) * 2.0 / 32.0, 0.37821575509399867, 0.31089212245300067)) }
+    // One more for everything beyond, so that a loop needn't branch.
+    out.push(0.0)
+    out
+}
+
+@inline priv fn outside_index(i: i64, n: i64, edge: Edge) -> Option<u64> {
+    if i >= 0 && i < n { return .Some(i.to_u64()) }
+    match edge {
+        .Nearest => .Some(std.num.clamp(i, 0, n - 1).to_u64()),
+        .Fill { .. } => .None,
+        .Tile => .Some((((i % n) + n) % n).to_u64()),
+        .Mirror => {
+            let k = ((i % (2 * n)) + 2 * n) % (2 * n)
+            .Some((if k < n { k } else { 2 * n - 1 - k }).to_u64())
+        },
+    }
+}
+
+/// The area of the source that one output pixel covers, as an ellipse. It depends only on how the map
+/// stretches, so an affine map needs just one.
+@derive(Copy) priv struct Ellipse { ea: f64, eb: f64, ec: f64, slope: f64, wide: f64, high: f64, near: bool }
+
+/// From the derivatives of the source position: `at` as `source_of` gives it.
+priv fn ellipse_of(at: [f64; 6], w: u64, h: u64) -> Ellipse {
+    // Both axes of the ellipse at least one pixel long.
+    let a = at[2]
+    let b = at[4]
+    let c = at[3]
+    let d = at[5]
+    let n11 = a * a + b * b
+    let n12 = a * c + b * d
+    let n22 = c * c + d * d
+    let det2 = 2.0 * (a * d - b * c)
+    let fro = n11 + n22
+    let disc = std.f64.sqrt(std.num.max((fro + det2) * (fro - det2), 0.0))
+    let s1 = 0.5 * (fro + disc)
+    let s2 = 0.5 * (fro - disc)
+    let m1 = s1 - n11
+    let m2 = s1 - n22
+    let pick = m1 * m1 >= m2 * m2
+    let t1 = if pick { n12 } else { m2 }
+    let t2 = if pick { m1 } else { n12 }
+    let norm = std.f64.sqrt(t1 * t1 + t2 * t2)
+    let ux = if norm > 0.0 { t1 / norm } else { 1.0 }
+    let uy = if norm > 0.0 { t2 / norm } else { 0.0 }
+    let major = if s1 <= 1.0 { 1.0 } else { std.num.min(std.f64.sqrt(s1), 1.0e5) }
+    let minor = if s2 <= 1.0 { 1.0 } else { std.num.min(std.f64.sqrt(s2), 1.0e5) }
+    let jx = ux * major
+    let jy = uy * major
+    let nx = -uy * minor
+    let ny = ux * minor
+    let qa = jy * jy + ny * ny
+    let qb = -2.0 * (jx * jy + nx * ny)
+    let qc = jx * jx + nx * nx
+    let f = major * minor * major * minor * 4.0
+    let area = qa * qc - 0.25 * qb * qb
+    let high = std.f64.sqrt(qa * f / area)
+    let wide = std.f64.sqrt(f / qa)
+    let k = LUT.to_f64() / f
+    // Far outside, or too large an area to be worth the time: the nearest pixel.
+    Ellipse { ea: qa * k, eb: qb * k, ec: qc * k, slope: -qb / (2.0 * qa), wide: wide, high: high, near: wide * high > 4.0 * (w * h).to_f64() }
+}
+
+/// The elliptical average round (`u`, `v`).
+priv fn sample_ewa(src: Image, table: [f64], edge: Edge, e: Ellipse, u: f64, v: f64) -> [f64; 4] {
+    let n = src.colours()
+    let ch = src.channels
+    let sw = src.w.to_i64()
+    let sh = src.h.to_i64()
+    let fill: Colour = match edge { .Fill { c } => c, _ => CLEAR }
+    let u0 = u - 0.5
+    let v0 = v - 0.5
+    let sum: [f64; 4] = [0.0; 4]
+    let wc: f64 = 0.0
+    let wa: f64 = 0.0
+    if !e.near {
+        let v1 = std.f64.ceil(v0 - e.high).to_i64()
+        let v2 = std.f64.floor(v0 + e.high).to_i64()
+        let count = (2.0 * e.wide).to_i64() + 1
+        let reach = (e.wide * 2.0 + 2.0 + e.high * e.slope.abs()).to_i64() + 1
+        if v1 >= 0 && v2 < sh - 1 && u0.to_i64() - reach > 0 && u0.to_i64() + reach < sw - 1 && ch >= 3 { return inside_ewa(src, table, e, u0, v0, v1, v2) }
+        for v in v1..v2 + 1 {
+            let dv = v.to_f64() - v0
+            let start = std.f64.ceil(u0 + dv * e.slope - e.wide).to_i64()
+            let line = outside_index(v, sh, edge)
+            for u in start..start + count {
+                let du = u.to_f64() - u0
+                let q = (e.ea * du + e.eb * dv) * du + e.ec * dv * dv
+                if q >= LUT.to_f64() { continue }
+                let weight = table[std.num.max(q, 0.0).to_u64()]
+                let col = outside_index(u, sw, edge)
+                let hit: Option<u64> = if line is .Some(y) { if col is .Some(x) { .Some((y * src.w + x) * ch) } else { .None } } else { .None }
+                if hit is .Some(p) {
+                    let al = if src.alpha { src.data[p + n].to_f64() / 65535.0 } else { 1.0 }
+                    for i in 0..n { sum[i] += weight * al * src.data[p + i].to_f64() }
+                    sum[3] += weight * al
+                    wc += weight * al
+                } else {
+                    let al = fill.a.to_f64() / 65535.0
+                    sum[0] += weight * al * fill.r.to_f64()
+                    if n > 1 {
+                        sum[1] += weight * al * fill.g.to_f64()
+                        sum[2] += weight * al * fill.b.to_f64()
+                    }
+                    sum[3] += weight * al
+                    wc += weight * al
+                }
+                wa += weight
+            }
+        }
+    }
+    if e.near || wa <= 0.00001 {
+        let line = outside_index(std.f64.floor(v0 + 0.5).to_i64(), sh, edge)
+        let col = outside_index(std.f64.floor(u0 + 0.5).to_i64(), sw, edge)
+        if line is .Some(y) {
+            if col is .Some(x) {
+                let p = src.colour_at(x, y)
+                return [p.r.to_f64(), p.g.to_f64(), p.b.to_f64(), p.a.to_f64()]
+            }
+        }
+        return [fill.r.to_f64(), fill.g.to_f64(), fill.b.to_f64(), fill.a.to_f64()]
+    }
+    let g = reciprocal(wc)
+    [sum[0] * g, sum[1] * g, sum[2] * g, sum[3] * 65535.0 / wa]
+}
+
+/// `sample_ewa` for colour images where the ellipse lies well inside the picture, which is nearly
+/// everywhere. The channels of a pixel are added at once.
+@overflow(wrap) @inline priv fn inside_ewa(src: Image, table: [f64], e: Ellipse, u0: f64, v0: f64, v1: i64, v2: i64) -> [f64; 4] {
+    let ch = src.channels
+    let all = src.data.view_of()
+    let sum = std.simd.f64x4.splat(0.0)
+    let wa: f64 = 0.0
+    let top = LUT.to_f64()
+    let w = src.w.to_i64()
+    let half = 0.5 / e.ea
+    let v = v1
+    while v <= v2 {
+        let dv = v.to_f64() - v0
+        let base = e.ec * dv * dv
+        let lean = e.eb * dv
+        // Where this row crosses the ellipse, so that only pixels that count are read.
+        let root = lean * lean - 4.0 * e.ea * (base - top)
+        if root > 0.0 {
+            let middle = u0 - lean * half
+            let reach = std.f64.sqrt(root) * half
+            let start = std.f64.ceil(middle - reach)
+            let taps = std.f64.floor(middle + reach).to_i64() - start.to_i64() + 1
+            if taps > 0 {
+                let at = ((v * w + start.to_i64()) * ch.to_i64()).to_u64()
+                let row = all[at..at + taps.to_u64() * ch + 1]
+                let du = start - u0
+                let p: u64 = 0
+                while p + 4 <= row.len() {
+                    let q = (e.ea * du + lean) * du + base
+                    let weight = table[std.num.min(if q > 0.0 { q } else { 0.0 }, top).to_u64()]
+                    let px = widen4(row, p)
+                    if ch == 4 {
+                        let wal = weight * (std.simd.f64x4.lane(px, 3) / 65535.0)
+                        sum = sum + std.simd.f64x4.splat(wal) * std.simd.f64x4.from_array([std.simd.f64x4.lane(px, 0), std.simd.f64x4.lane(px, 1), std.simd.f64x4.lane(px, 2), 1.0])
+                    } else { sum = sum + std.simd.f64x4.splat(weight) * px }
+                    wa += weight
+                    du += 1.0
+                    p += ch
+                }
+            }
+        }
+        v += 1
+    }
+    let s = sum.to_array()
+    if ch == 4 {
+        let g = reciprocal(s[3])
+        return [s[0] * g, s[1] * g, s[2] * g, s[3] * 65535.0 / wa]
+    }
+    let g = 1.0 / wa
+    [s[0] * g, s[1] * g, s[2] * g, 65535.0]
+}
+
+/// Fills a `w`x`h` canvas whose top left corner is at (`ox`, `oy`) in output coordinates.
+pub fn warp(src: Image, map: Warp, w: u64, h: u64, ox: i64, oy: i64, edge: Edge, beyond: Colour) -> Image needs { std.tasks.Tasks } {
+    let from = src.clone()
+    if edge is .Fill(c) { from.fit_colour(c) }
+    if map is .Perspective(_m) { from.fit_colour(beyond) }
+    let out = from.like(w, h)
+    let ch = from.channels
+    let n = from.colours()
+    let alpha = from.alpha
+    let weights = ewa_table()
+    let table = weights.view_of()
+    // An affine map stretches the same everywhere.
+    let whole: Option<Ellipse> = if map is .Affine(_a) { if source_of(map, 0.5, 0.5) is .Some(at) { .Some(ellipse_of(at, from.w, from.h)) } else { .None } } else { .None }
+    let stride = w * ch
+    let rows = if out.data.len() < 20_000 { h + 1 } else { 64 }
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        let count = part.len() / stride
+        // Square tiles keep the source pixels they need in the cache, whatever the angle.
+        let left: u64 = 0
+        while left < w {
+            let right = std.num.min(left + 64, w)
+            for k in 0..count {
+                let y = oy + (i * rows + k).to_i64()
+                for x in left..right {
+                    let p = source_of(map, (ox + x.to_i64()).to_f64() + 0.5, y.to_f64() + 0.5)
+                    let v: [f64; 4] = if p is .Some(at) { sample_ewa(from, table, edge, whole ?? ellipse_of(at, from.w, from.h), at[0], at[1]) } else { [beyond.r.to_f64(), beyond.g.to_f64(), beyond.b.to_f64(), beyond.a.to_f64()] }
+                    let o = k * stride + x * ch
+                    for c in 0..n { part[o + c] = clamp(v[c].to_f32()) }
+                    if alpha { part[o + n] = clamp(v[3].to_f32()) }
+                }
+            }
+            left = right
+        }
+    }
+    out
+}
+
+/// The box around the source's corners after the forward map `[sx, rx, ry, sy, tx, ty]`.
+priv fn bounds(f: [f64; 6], w: f64, h: f64) -> (i64, i64, u64, u64) {
+    let lo_x = f[4]
+    let hi_x = f[4]
+    let lo_y = f[5]
+    let hi_y = f[5]
+    let corners: [(f64, f64); 4] = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
+    for c in corners {
+        let x = f[0] * c.0 + f[2] * c.1 + f[4]
+        let y = f[1] * c.0 + f[3] * c.1 + f[5]
+        lo_x = std.num.min(lo_x, x)
+        hi_x = std.num.max(hi_x, x)
+        lo_y = std.num.min(lo_y, y)
+        hi_y = std.num.max(hi_y, y)
+    }
+    fit_box(lo_x, lo_y, hi_x, hi_y)
+}
+
+priv fn fit_box(lo_x: f64, lo_y: f64, hi_x: f64, hi_y: f64) -> (i64, i64, u64, u64) {
+    let x = std.f64.floor(lo_x - 0.5)
+    let y = std.f64.floor(lo_y - 0.5)
+    (x.to_i64(), y.to_i64(), std.f64.ceil(hi_x - x + 0.5).to_u64(), std.f64.ceil(hi_y - y + 0.5).to_u64())
+}
+
+/// Turns a forward affine map into the reverse one.
+priv fn invert(f: [f64; 6]) -> [f64; 6] {
+    let k = reciprocal(f[0] * f[3] - f[1] * f[2])
+    [k * f[3], -k * f[2], k * (f[2] * f[5] - f[3] * f[4]), -k * f[1], k * f[0], k * (f[1] * f[4] - f[0] * f[5])]
+}
+
+/// The affine map of `-distort SRT`: `[x,y] [scale | sx,sy] angle [newx,newy]`.
+priv fn srt(a: Vec<f64>, w: f64, h: f64) -> [f64; 6] fails { Stop } {
+    let x = w / 2.0
+    let y = h / 2.0
+    let sx = 1.0
+    let sy = 1.0
+    let nx = x
+    let ny = y
+    let angle: f64 = 0.0
+    match a.len() {
+        1 => { angle = a[0] },
+        2 => { sx = a[0]; sy = a[0]; angle = a[1] },
+        3 => { x = a[0]; y = a[1]; nx = x; ny = y; angle = a[2] },
+        4 => { x = a[0]; y = a[1]; nx = x; ny = y; sx = a[2]; sy = a[2]; angle = a[3] },
+        5 => { x = a[0]; y = a[1]; nx = x; ny = y; sx = a[2]; sy = a[3]; angle = a[4] },
+        6 => { x = a[0]; y = a[1]; sx = a[2]; sy = a[2]; angle = a[3]; nx = a[4]; ny = a[5] },
+        7 => { x = a[0]; y = a[1]; sx = a[2]; sy = a[3]; angle = a[4]; nx = a[5]; ny = a[6] },
+        _ => { fail Stop.Say("invalid argument for '-distort' 'ScaleRotateTranslate'") },
+    }
+    if sx == 0.0 || sy == 0.0 { fail Stop.Say("zero scale given for '-distort' 'ScaleRotateTranslate'") }
+    let c = std.f64.cos(angle * PI / 180.0)
+    let s = std.f64.sin(angle * PI / 180.0)
+    let f: [f64; 6] = [c * sx, s * sx, -s * sy, c * sy, 0.0, 0.0]
+    f[4] = nx - f[0] * x - f[2] * y
+    f[5] = ny - f[1] * x - f[3] * y
+    f
+}
+
+/// Solves `m * x = b` by Gauss-Jordan elimination, for `n` up to 8.
+priv fn solve(m0: [[f64; 9]; 8], n: u64) -> Option<[f64; 8]> {
+    let m = m0
+    for c in 0..n {
+        let best = c
+        for r in c..n { if m[r][c].abs() > m[best][c].abs() { best = r } }
+        if m[best][c].abs() < 0.000000000001 { return .None }
+        let t = m[best]
+        m[best] = m[c]
+        m[c] = t
+        let k = 1.0 / m[c][c]
+        for j in 0..n + 1 { m[c][j] = m[c][j] * k }
+        for r in 0..n {
+            if r == c { continue }
+            let f = m[r][c]
+            for j in 0..n + 1 { m[r][j] = m[r][j] - f * m[c][j] }
+        }
+    }
+    let out: [f64; 8] = [0.0; 8]
+    for i in 0..n { out[i] = m[i][n] }
+    .Some(out)
+}
+
+/// The map from the first pair of each group of four numbers to the second.
+priv fn fit_affine(a: Vec<f64>) -> [f64; 6] fails { Stop } {
+    let n = a.len() / 4
+    if a.len() % 4 != 0 || n == 0 { fail Stop.Say("invalid argument for '-distort' 'Affine': requires sets of 4 numbers") }
+    if n == 1 { return [1.0, 0.0, 0.0, 1.0, a[2] - a[0], a[3] - a[1]] }
+    let pts: Vec<[f64; 4]> = []
+    for i in 0..n { pts.push([a[i * 4], a[i * 4 + 1], a[i * 4 + 2], a[i * 4 + 3]]) }
+    if n == 2 {
+        // A third point at right angles gives a scale and rotation.
+        let p = pts[0]
+        let q = pts[1]
+        pts.push([p[0] + q[1] - p[1], p[1] - q[0] + p[0], p[2] + q[3] - p[3], p[3] - q[2] + p[2]])
+    }
+    let out: [f64; 6] = [0.0; 6]
+    for axis in 0..2 {
+        let m: [[f64; 9]; 8] = [[0.0; 9]; 8]
+        for p in pts {
+            let t: [f64; 4] = [p[0], p[1], 1.0, p[2 + axis]]
+            for r in 0..3 { for c in 0..4 { m[r][c] = m[r][c] + t[r] * t[c] } }
+        }
+        let .Some(v) = solve(m, 3) else { fail Stop.Say("unsolvable matrix for '-distort' 'Affine'") }
+        out[axis] = v[0]
+        out[2 + axis] = v[1]
+        out[4 + axis] = v[2]
+    }
+    out
+}
+
+/// `-distort` and `+distort`. `fit` sizes the canvas to the result, as `+distort` does.
+pub fn distort(src: Image, method: str, args: Vec<f64>, fit: bool, edge: Edge, beyond: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let w = src.w.to_f64()
+    let h = src.h.to_f64()
+    let kind = std.text.ascii_lower_str(method).replace("-", "").replace("_", "")
+    let flat: Option<[f64; 6]> = match kind {
+        "srt" | "scalerotatetranslate" => .Some(srt(args, w, h)?),
+        "affine" => .Some(fit_affine(args)?),
+        "affineprojection" => {
+            if args.len() != 6 { fail Stop.Say("invalid argument for '-distort' 'AffineProjection': needs 6 coefficients") }
+            .Some([args[0], args[1], args[2], args[3], args[4], args[5]])
+        },
+        _ => .None,
+    }
+    if flat is .Some(f) {
+        let b: (i64, i64, u64, u64) = if fit { bounds(f, w, h) } else { (0, 0, src.w, src.h) }
+        if !size_ok(b.2, b.3, 4) { fail Stop.Say("distorted image exceeds the size limit") }
+        let out = warp(src, .Affine { m: invert(f) }, b.2, b.3, b.0, b.1, edge, beyond)
+        if fit { out.page = Page { w: out.w, h: out.h, x: b.0, y: b.1 } }
+        return out
+    }
+    match kind {
+        "perspective" => {
+            if args.len() != 16 { fail Stop.Say("invalid argument for '-distort' 'Perspective': needs 4 pairs of points") }
+            let m: [[f64; 9]; 8] = [[0.0; 9]; 8]
+            let f: [[f64; 9]; 8] = [[0.0; 9]; 8]
+            for i in 0..4 {
+                let u = args[i * 4]
+                let v = args[i * 4 + 1]
+                let x = args[i * 4 + 2]
+                let y = args[i * 4 + 3]
+                m[i * 2] = [x, y, 1.0, 0.0, 0.0, 0.0, -x * u, -y * u, u]
+                m[i * 2 + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -x * v, -y * v, v]
+                f[i * 2] = [u, v, 1.0, 0.0, 0.0, 0.0, -u * x, -v * x, x]
+                f[i * 2 + 1] = [0.0, 0.0, 0.0, u, v, 1.0, -u * y, -v * y, y]
+            }
+            let .Some(k) = solve(m, 8) else { fail Stop.Say("unsolvable matrix for '-distort' 'Perspective'") }
+            let b: (i64, i64, u64, u64) = (0, 0, src.w, src.h)
+            if fit {
+                let .Some(g) = solve(f, 8) else { fail Stop.Say("unsolvable matrix for '-distort' 'Perspective'") }
+                let lo: (f64, f64) = (1.0e30, 1.0e30)
+                let hi: (f64, f64) = (-1.0e30, -1.0e30)
+                let corners: [(f64, f64); 4] = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
+                for c in corners {
+                    let s = reciprocal(g[6] * c.0 + g[7] * c.1 + 1.0)
+                    let x = (g[0] * c.0 + g[1] * c.1 + g[2]) * s
+                    let y = (g[3] * c.0 + g[4] * c.1 + g[5]) * s
+                    lo = (std.num.min(lo.0, x), std.num.min(lo.1, y))
+                    hi = (std.num.max(hi.0, x), std.num.max(hi.1, y))
+                }
+                b = fit_box(lo.0, lo.1, hi.0, hi.1)
+            }
+            if !size_ok(b.2, b.3, 4) { fail Stop.Say("distorted image exceeds the size limit") }
+            let out = warp(src, .Perspective { m: k }, b.2, b.3, b.0, b.1, edge, beyond)
+            if fit { out.page = Page { w: out.w, h: out.h, x: b.0, y: b.1 } }
+            out
+        },
+        "arc" => {
+            if args.len() < 1 || args[0] < 0.000000000001 { fail Stop.Say("invalid argument for '-distort' 'Arc': arc angle too small") }
+            let turn_by = args[0] * PI / 180.0
+            let middle = -PI / 2.0 + (if args.len() >= 2 { args[1] * PI / 180.0 } else { 0.0 })
+            let top = w / turn_by + (h - 1.0) / 2.0
+            let deep = std.num.max(h - 1.0, 1.0)
+            if args.len() >= 3 {
+                deep = if args.len() >= 4 { args[2] - args[3] } else { args[2] * deep / top }
+                top = args[2]
+            }
+            let lo: (f64, f64) = (1.0e30, 1.0e30)
+            let hi: (f64, f64) = (-1.0e30, -1.0e30)
+            let from = middle - turn_by / 2.0
+            let to = middle + turn_by / 2.0
+            let angles: Vec<f64> = [from, to]
+            let quarter = std.f64.ceil(from / (PI / 2.0)) * PI / 2.0
+            for i in 0..4 { if quarter + i.to_f64() * PI / 2.0 < to { angles.push(quarter + i.to_f64() * PI / 2.0) } }
+            for a in angles {
+                // Between the ends only the outer edge can reach further out.
+                let last = if a == from || a == to { top - deep } else { top }
+                for r in [top, last] {
+                    let x = r * std.f64.cos(a)
+                    let y = r * std.f64.sin(a)
+                    lo = (std.num.min(lo.0, x), std.num.min(lo.1, y))
+                    hi = (std.num.max(hi.0, x), std.num.max(hi.1, y))
+                }
+            }
+            let b = fit_box(lo.0, lo.1, hi.0, hi.1)
+            if !size_ok(b.2, b.3, 4) { fail Stop.Say("distorted image exceeds the size limit") }
+            let c: [f64; 5] = [middle, 2.0 * PI * w / turn_by, top, h / deep, (w - 1.0) / 2.0]
+            let out = warp(src, .Arc { c: c }, b.2, b.3, b.0, b.1, edge, beyond)
+            out.page = Page { w: b.2, h: b.3, x: b.0, y: b.1 }
+            out
+        },
+        "barrel" | "barrelinverse" => {
+            let n = args.len()
+            if n < 3 || n == 7 || n > 10 { fail Stop.Say("invalid argument for '-distort' 'Barrel': wrong number of coefficients") }
+            let scale = 2.0 / std.num.min(w, h)
+            let a = args[0]
+            let b = args[1]
+            let c = args[2]
+            let d = if n == 3 || n == 5 { 1.0 - a - b - c } else { args[3] }
+            let x: [f64; 4] = [a * scale * scale * scale, b * scale * scale, c * scale, d]
+            let y: [f64; 4] = if n >= 8 { [args[4] * scale * scale * scale, args[5] * scale * scale, args[6] * scale, args[7]] } else { x }
+            let centre = match n { 5 => (args[3], args[4]), 6 => (args[4], args[5]), 10 => (args[8], args[9]), _ => (w / 2.0, h / 2.0) }
+            warp(src, .Barrel { x: x, y: y, cx: centre.0, cy: centre.1, invert: kind == "barrelinverse" }, src.w, src.h, 0, 0, edge, beyond)
+        },
+        "polar" | "depolar" => {
+            let cx = w / 2.0
+            let cy = h / 2.0
+            let outer = if args.len() > 0 && args[0] > 0.0 { args[0] } else if args.len() > 0 && args[0] < 0.0 { std.f64.sqrt(cx * cx + cy * cy) } else { std.num.min(cx, cy) }
+            let inner = if args.len() > 1 { args[1] } else { 0.0 }
+            if args.len() >= 4 { cx = args[2]; cy = args[3] }
+            if outer - inner <= 0.0 { fail Stop.Say("invalid argument for '-distort' '$method': bad radii") }
+            if kind == "polar" {
+                let c: [f64; 8] = [h / (outer - inner), inner, cx, cy, -PI, PI, w / (2.0 * PI), w]
+                warp(src, .Polar { c: c }, src.w, src.h, 0, 0, edge, beyond)
+            } else {
+                let c: [f64; 8] = [(outer - inner) / h, inner, cx, cy, -PI, PI, 2.0 * PI / w, w]
+                warp(src, .Depolar { c: c }, src.w, src.h, 0, 0, edge, beyond)
+            }
+        },
+        _ => { fail Stop.Say("distortion method '$method' isn't supported") },
+    }
+}
+
+/// `-rotate`. Quarter turns only move pixels.
+pub fn rotate(src: Image, degrees: f64, back: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let a = degrees - 360.0 * std.f64.floor(degrees / 360.0)
+    if a == 0.0 { return src.clone() }
+    if a == 90.0 { return turn(src, .Right) }
+    if a == 180.0 { return turn(src, .Half) }
+    if a == 270.0 { return turn(src, .Left) }
+    distort(src, "SRT", [degrees], true, .Fill { c: back }, back)?
+}
+
+/// `-swirl`, `-implode` and `-wave`: small effects with their own maps, sampled bilinearly.
+pub enum Effect { Swirl { degrees: f64 }, Implode { amount: f64 }, Wave { height: f64, length: f64 } }
+
+priv fn bilinear(src: Image, x: f64, y: f64, c: u64, fill: Option<f32>) -> f32 {
+    let x0 = std.f64.floor(x)
+    let y0 = std.f64.floor(y)
+    let fx = x - x0
+    let fy = y - y0
+    let sum: f64 = 0.0
+    for j in 0..2 {
+        for i in 0..2 {
+            let px = x0.to_i64() + i.to_i64()
+            let py = y0.to_i64() + j.to_i64()
+            let inside = px >= 0 && py >= 0 && px < src.w.to_i64() && py < src.h.to_i64()
+            let v = if !inside && fill is .Some(f) { f } else {
+                src.data[(std.num.clamp(py, 0, src.h.to_i64() - 1).to_u64() * src.w + std.num.clamp(px, 0, src.w.to_i64() - 1).to_u64()) * src.channels + c]
+            }
+            sum += v.to_f64() * (if i == 0 { 1.0 - fx } else { fx }) * (if j == 0 { 1.0 - fy } else { fy })
+        }
+    }
+    sum.to_f32()
+}
+
+pub fn effect(src0: Image, e: Effect, back: Colour) -> Image needs { std.tasks.Tasks } {
+    let src = src0.clone()
+    let extra: u64 = match e { .Wave { height, .. } => (2.0 * height.abs()).to_u64(), _ => 0 }
+    if extra > 0 { src.fit_colour(back) }
+    let out = src.like(src.w, src.h + extra)
+    let ch = src.channels
+    let w = src.w.to_f64()
+    let h = src.h.to_f64()
+    let cx = w / 2.0
+    let cy = h / 2.0
+    let kx = if w < h { h / w } else { 1.0 }
+    let ky = if w > h { w / h } else { 1.0 }
+    let radius = std.num.max(cx, cy)
+    let fills: [f32; 4] = if ch >= 3 { [back.r, back.g, back.b, back.a] } else { [back.r, back.a, 0.0, 0.0] }
+    let stride = out.w * ch
+    let rows = rows_per(out.data.len() * 8, stride)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        each_row(mut part, stride, i * rows) { yy: u64, mut row: [f32] =>
+            for xx in 0..row.len() / ch {
+                let x = xx.to_f64()
+                let y = yy.to_f64()
+                let dx = kx * (x - cx)
+                let dy = ky * (y - cy)
+                let r2 = dx * dx + dy * dy
+                let sx = x
+                let sy = y
+                match e {
+                    .Swirl { degrees } => {
+                        if r2 < radius * radius {
+                            let f = 1.0 - std.f64.sqrt(r2) / radius
+                            let a = degrees * PI / 180.0 * f * f
+                            let s = std.f64.sin(a)
+                            let c = std.f64.cos(a)
+                            sx = (c * dx - s * dy) / kx + cx
+                            sy = (s * dx + c * dy) / ky + cy
+                        }
+                    },
+                    .Implode { amount } => {
+                        if r2 < radius * radius && r2 > 0.0 {
+                            let f = std.f64.pow(std.f64.sin(PI * std.f64.sqrt(r2) / radius / 2.0), -amount)
+                            sx = f * dx / kx + cx
+                            sy = f * dy / ky + cy
+                        }
+                    },
+                    .Wave { height, length } => { sy = y - height.abs() - height * std.f64.sin(2.0 * PI * x / (if length == 0.0 { 1.0 } else { length })) },
+                }
+                for c in 0..ch { row[xx * ch + c] = bilinear(src, sx, sy, c, if extra > 0 { .Some(fills[c]) } else { .None }) }
+            }
+        }
+    }
+    out
+}

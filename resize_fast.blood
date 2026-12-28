@@ -1,0 +1,357 @@
+/// The fast resize. It must give exactly the bits of `resize_reference`.
+///
+/// Every sum adds its taps in the same order as ImageMagick. SIMD lanes hold different samples,
+/// never different taps of one sample, so nothing is reassociated. The speed comes from three
+/// changes that don't touch the arithmetic:
+///
+/// 1. The vertical pass keeps 32 running sums in registers instead of in memory.
+/// 2. The horizontal pass works on four rows at once with shared weights.
+/// 3. When the vertical pass comes first, its rows go straight into the horizontal pass, so the
+///    image in between is never stored. Its samples are still rounded to 32 bits.
+namespace bloodmagick
+
+/// Rows handled together by the horizontal pass.
+priv const LANES: u64 = 4
+
+@inline(always) priv fn widen4(xs: [f32], at: u64) -> simd<f64, 4> {
+    let v = std.simd.f32x4.load_slice(xs, at)
+    std.simd.f64x4.from_array([
+        std.simd.f32x4.lane(v, 0).to_f64(), std.simd.f32x4.lane(v, 1).to_f64(),
+        std.simd.f32x4.lane(v, 2).to_f64(), std.simd.f32x4.lane(v, 3).to_f64()])
+}
+
+@inline(always) priv fn narrow4(v: simd<f64, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([
+        std.simd.f64x4.lane(v, 0).to_f32(), std.simd.f64x4.lane(v, 1).to_f32(),
+        std.simd.f64x4.lane(v, 2).to_f32(), std.simd.f64x4.lane(v, 3).to_f32()])
+}
+
+/// Rounds each lane to 32 bits, as storing it in an image does.
+@inline(always) priv fn round4(v: simd<f64, 4>) -> simd<f64, 4> {
+    let f = narrow4(v)
+    std.simd.f64x4.from_array([
+        std.simd.f32x4.lane(f, 0).to_f64(), std.simd.f32x4.lane(f, 1).to_f64(),
+        std.simd.f32x4.lane(f, 2).to_f64(), std.simd.f32x4.lane(f, 3).to_f64()])
+}
+
+/// One row of the vertical pass, without alpha. `top` is the first sample of the first tap row.
+@inline(never) priv fn down_plain(src: [f32], top: u64, stride: u64, ws: [f64], mut out: [f64]) {
+    let n = stride
+    let x: u64 = 0
+    let zero = std.simd.f64x4.splat(0.0)
+    while x + 32 <= n {
+        let s0 = zero
+        let s1 = zero
+        let s2 = zero
+        let s3 = zero
+        let s4 = zero
+        let s5 = zero
+        let s6 = zero
+        let s7 = zero
+        let at = top + x
+        for j in 0..ws.len() {
+            let w = std.simd.f64x4.splat(ws[j])
+            let r = src[at..at + 32]
+            s0 = s0 + w * widen4(r, 0)
+            s1 = s1 + w * widen4(r, 4)
+            s2 = s2 + w * widen4(r, 8)
+            s3 = s3 + w * widen4(r, 12)
+            s4 = s4 + w * widen4(r, 16)
+            s5 = s5 + w * widen4(r, 20)
+            s6 = s6 + w * widen4(r, 24)
+            s7 = s7 + w * widen4(r, 28)
+            at += stride
+        }
+        std.simd.f64x4.store_slice(round4(s0), mut out, x + 0)
+        std.simd.f64x4.store_slice(round4(s1), mut out, x + 4)
+        std.simd.f64x4.store_slice(round4(s2), mut out, x + 8)
+        std.simd.f64x4.store_slice(round4(s3), mut out, x + 12)
+        std.simd.f64x4.store_slice(round4(s4), mut out, x + 16)
+        std.simd.f64x4.store_slice(round4(s5), mut out, x + 20)
+        std.simd.f64x4.store_slice(round4(s6), mut out, x + 24)
+        std.simd.f64x4.store_slice(round4(s7), mut out, x + 28)
+        x += 32
+    }
+    while x < n {
+        let sum: f64 = 0.0
+        for j in 0..ws.len() { sum += ws[j] * src[top + j * stride + x].to_f64() }
+        out[x] = sum.to_f32().to_f64()
+        x += 1
+    }
+}
+
+/// Taps above which `down_tall` beats `down_plain`.
+priv const TALL: u64 = 40
+
+/// `down_plain` for many taps. Walking a narrow column through a hundred rows misses the cache on
+/// each step, so this keeps a stretch of running sums in memory and adds four rows at a time.
+@inline(never) priv fn down_tall(src: [f32], top: u64, stride: u64, ws: [f64], mut out: [f64]) {
+    let stretch: u64 = 1024
+    let from: u64 = 0
+    while from < stride {
+        let n = std.num.min(stretch, stride - from)
+        sum_stretch(src, top + from, stride, ws, mut out[from..from + n])
+        from += n
+    }
+}
+
+/// Fills `o` with the weighted sum of the rows that start at `top`, rounded to 32 bits.
+priv fn sum_stretch(src: [f32], top: u64, stride: u64, ws: [f64], mut o: [f64]) {
+    let n = o.len()
+    for x in 0..n { o[x] = 0.0 }
+    let at = top
+    let j: u64 = 0
+    while j + 4 <= ws.len() {
+        add_four(src[at..at + n], src[at + stride..at + stride + n], src[at + stride * 2..at + stride * 2 + n],
+            src[at + stride * 3..at + stride * 3 + n], ws[j], ws[j + 1], ws[j + 2], ws[j + 3], mut o)
+        at += stride * 4
+        j += 4
+    }
+    while j < ws.len() {
+        let r = src[at..at + n]
+        for x in 0..n { o[x] = o[x] + ws[j] * r[x].to_f64() }
+        at += stride
+        j += 1
+    }
+    for x in 0..n { o[x] = o[x].to_f32().to_f64() }
+}
+
+/// Adds four weighted rows to the sums, one after another so that the order of additions is kept.
+@inline(never) priv fn add_four(r0: [f32], r1: [f32], r2: [f32], r3: [f32], w0: f64, w1: f64, w2: f64, w3: f64, mut o: [f64]) {
+    let n = o.len()
+    let v0 = std.simd.f64x4.splat(w0)
+    let v1 = std.simd.f64x4.splat(w1)
+    let v2 = std.simd.f64x4.splat(w2)
+    let v3 = std.simd.f64x4.splat(w3)
+    let x: u64 = 0
+    while x + 8 <= n {
+        let a = std.simd.f64x4.load_slice(o, x)
+        let b = std.simd.f64x4.load_slice(o, x + 4)
+        a = a + v0 * widen4(r0, x)
+        b = b + v0 * widen4(r0, x + 4)
+        a = a + v1 * widen4(r1, x)
+        b = b + v1 * widen4(r1, x + 4)
+        a = a + v2 * widen4(r2, x)
+        b = b + v2 * widen4(r2, x + 4)
+        a = a + v3 * widen4(r3, x)
+        b = b + v3 * widen4(r3, x + 4)
+        std.simd.f64x4.store_slice(a, mut o, x)
+        std.simd.f64x4.store_slice(b, mut o, x + 4)
+        x += 8
+    }
+    while x < n {
+        let sum = o[x] + w0 * r0[x].to_f64()
+        sum += w1 * r1[x].to_f64()
+        sum += w2 * r2[x].to_f64()
+        sum += w3 * r3[x].to_f64()
+        o[x] = sum
+        x += 1
+    }
+}
+
+/// One row of the vertical pass for RGB + alpha. Colours are weighted by alpha, alpha is not.
+@inline(never) priv fn down_alpha(src: [f32], top: u64, stride: u64, ws: [f64], mut out: [f64]) {
+    let x: u64 = 0
+    while x < stride {
+        let sum = std.simd.f64x4.splat(0.0)
+        let gamma: f64 = 0.0
+        let at = top + x
+        for j in 0..ws.len() {
+            let px = widen4(src, at)
+            let a = ws[j] * QUANTUM_SCALE * std.simd.f64x4.lane(px, 3)
+            sum = sum + std.simd.f64x4.from_array([a, a, a, ws[j]]) * px
+            gamma += a
+            at += stride
+        }
+        let g = reciprocal(gamma)
+        std.simd.f64x4.store_slice(round4(std.simd.f64x4.from_array([g, g, g, 1.0]) * sum), mut out, x)
+        x += 4
+    }
+}
+
+/// The horizontal pass on four rows held one after another in `rows`, `pitch` samples apart.
+/// Four samples are read per tap even for RGB, so each row has spare samples at its end.
+@inline(never) priv fn across_colour(rows: [f64], pitch: u64, ch: u64, plan: Weights, mut out: [f32], out_pitch: u64) {
+    let zero = std.simd.f64x4.splat(0.0)
+    let r0 = rows[0..pitch]
+    let r1 = rows[pitch..pitch * 2]
+    let r2 = rows[pitch * 2..pitch * 3]
+    let r3 = rows[pitch * 3..pitch * 4]
+    for i in 0..plan.start.len() {
+        let ws = plan.w[plan.offset[i]..plan.offset[i + 1]]
+        let p = plan.start[i] * ch
+        let s0 = zero
+        let s1 = zero
+        let s2 = zero
+        let s3 = zero
+        for j in 0..ws.len() {
+            let w = std.simd.f64x4.splat(ws[j])
+            s0 = s0 + w * std.simd.f64x4.load_slice(r0, p)
+            s1 = s1 + w * std.simd.f64x4.load_slice(r1, p)
+            s2 = s2 + w * std.simd.f64x4.load_slice(r2, p)
+            s3 = s3 + w * std.simd.f64x4.load_slice(r3, p)
+            p += ch
+        }
+        let q = i * ch
+        std.simd.f32x4.store_slice(narrow4(s0), mut out, q)
+        std.simd.f32x4.store_slice(narrow4(s1), mut out, q + out_pitch)
+        std.simd.f32x4.store_slice(narrow4(s2), mut out, q + out_pitch * 2)
+        std.simd.f32x4.store_slice(narrow4(s3), mut out, q + out_pitch * 3)
+    }
+}
+
+/// As `across_colour`, for RGB + alpha.
+@inline(never) priv fn across_alpha(rows: [f64], pitch: u64, plan: Weights, mut out: [f32], out_pitch: u64) {
+    for row in 0..LANES {
+        let r = rows[pitch * row..pitch * (row + 1)]
+        for i in 0..plan.start.len() {
+            let ws = plan.w[plan.offset[i]..plan.offset[i + 1]]
+            let p = plan.start[i] * 4
+            let sum = std.simd.f64x4.splat(0.0)
+            let gamma: f64 = 0.0
+            for j in 0..ws.len() {
+                let px = std.simd.f64x4.load_slice(r, p)
+                let a = ws[j] * QUANTUM_SCALE * std.simd.f64x4.lane(px, 3)
+                sum = sum + std.simd.f64x4.from_array([a, a, a, ws[j]]) * px
+                gamma += a
+                p += 4
+            }
+            let g = reciprocal(gamma)
+            std.simd.f32x4.store_slice(narrow4(std.simd.f64x4.from_array([g, g, g, 1.0]) * sum), mut out, row * out_pitch + i * 4)
+        }
+    }
+}
+
+/// The horizontal pass for gray. `mixed` holds four rows interleaved, one per lane.
+@inline(never) priv fn across_gray(mixed: [f64], plan: Weights, mut out: [f32]) {
+    for i in 0..plan.start.len() {
+        let ws = plan.w[plan.offset[i]..plan.offset[i + 1]]
+        let p = plan.start[i] * 4
+        let sum = std.simd.f64x4.splat(0.0)
+        for j in 0..ws.len() {
+            sum = sum + std.simd.f64x4.splat(ws[j]) * std.simd.f64x4.load_slice(mixed, p)
+            p += 4
+        }
+        std.simd.f32x4.store_slice(narrow4(sum), mut out, i * 4)
+    }
+}
+
+/// Buffers for up to four rows going through the horizontal pass.
+priv struct Batch {
+    pitch: u64
+    rows: Vec<f64>
+    mixed: Vec<f64>
+    out_pitch: u64
+    out: Vec<f32>
+}
+
+priv fn Batch.new(w_in: u64, w_out: u64, ch: u64) -> Batch {
+    let pitch = w_in * ch + 4
+    let out_pitch = w_out * ch + 4
+    Batch {
+        pitch: pitch
+        rows: Vec.filled<f64>(pitch * LANES, 0.0)
+        mixed: if ch == 1 { Vec.filled<f64>(w_in * 4, 0.0) } else { [] }
+        out_pitch: out_pitch
+        out: Vec.filled<f32>(if ch == 1 { w_out * 4 } else { out_pitch * LANES }, 0.0)
+    }
+}
+
+/// Runs the horizontal pass on the first `n` rows of the batch and stores them at the start of
+/// `to`, in rows of `row` samples.
+priv fn Batch.flush(mut b: Batch, plan: Weights, n: u64, ch: u64, mut to: [f32], row: u64) {
+    if ch == 1 {
+        let w_in = b.pitch - 4
+        for x in 0..w_in {
+            for k in 0..LANES { b.mixed[x * 4 + k] = b.rows[k * b.pitch + x] }
+        }
+        across_gray(b.mixed, plan, mut b.out)
+        for k in 0..n {
+            for x in 0..row { to[k * row + x] = b.out[x * 4 + k] }
+        }
+        return
+    }
+    if ch == 4 {
+        across_alpha(b.rows, b.pitch, plan, mut b.out, b.out_pitch)
+    } else {
+        across_colour(b.rows, b.pitch, ch, plan, mut b.out, b.out_pitch)
+    }
+    for k in 0..n { let _ = std.slice.copy_from(mut to[k * row..(k + 1) * row], b.out[k * b.out_pitch..k * b.out_pitch + row]) }
+}
+
+priv fn down_row(src: Image, plan: Weights, i: u64, mut out: [f64]) {
+    let stride = src.w * src.channels
+    let ws = plan.w[plan.offset[i]..plan.offset[i + 1]]
+    if src.alpha {
+        down_alpha(src.data, plan.start[i] * stride, stride, ws, mut out)
+    } else if ws.len() > TALL {
+        down_tall(src.data, plan.start[i] * stride, stride, ws, mut out)
+    } else {
+        down_plain(src.data, plan.start[i] * stride, stride, ws, mut out)
+    }
+}
+
+/// Rows of output for one worker: a multiple of `LANES`, and all of them for small jobs. `work` is
+/// the number of samples read.
+priv fn share(work: u64, h: u64) -> u64 ensures { r => r > 0 } {
+    if work < 400_000 { return (h + LANES) / LANES * LANES }
+    std.num.max(h / 64 / LANES, 1) * LANES
+}
+
+pub fn resize_fast(src: Image, w: u64, h: u64, f: Filter) -> Image needs { std.tasks.Tasks } requires w > 0 && h > 0 {
+    // Gray + alpha is rare enough to leave to the plain version.
+    if src.channels == 2 { return resize_reference(src, w, h, f) }
+    let across = Weights.plan(f, src.w, w)
+    let down = Weights.plan(f, src.h, h)
+    let out = Image.blank(w, h, src.channels, src.alpha, src.depth)
+    let ch = src.channels
+    let row = src.w * ch
+    let wide = w * ch
+    // Workers share only finished inputs and weights, so the result doesn't depend on their number.
+    if horizontal_first(src, w, h) {
+        let mid = Image.blank(w, src.h, ch, src.alpha, src.depth)
+        let rows = share(src.data.len(), src.h)
+        let all = src.data.view_of()
+        std.tasks.par_for_chunks_mut<f32>(mut mid.data, rows * wide) { i: u64, mut part: [f32] =>
+            let batch = Batch.new(src.w, w, ch)
+            let k0: u64 = 0
+            let count = part.len() / wide
+            while k0 < count {
+                let n = std.num.min(LANES, count - k0)
+                for k in 0..n {
+                    let y = i * rows + k0 + k
+                    let r = all[y * row..(y + 1) * row]
+                    let d = batch.rows.slice_mut(k * batch.pitch, k * batch.pitch + row)
+                    for x in 0..row { d[x] = r[x].to_f64() }
+                }
+                batch.flush(across, n, ch, mut part[k0 * wide..(k0 + n) * wide], wide)
+                k0 += n
+            }
+        }
+        let rows_out = share(mid.data.len(), h)
+        std.tasks.par_for_chunks_mut<f32>(mut out.data, rows_out * wide) { i: u64, mut part: [f32] =>
+            let line = Vec.filled<f64>(wide, 0.0)
+            for k in 0..part.len() / wide {
+                down_row(mid, down, i * rows_out + k, mut line)
+                for x in 0..wide { part[k * wide + x] = line[x].to_f32() }
+            }
+        }
+        return out
+    }
+    let rows = share(src.data.len(), h)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * wide) { i: u64, mut part: [f32] =>
+        let batch = Batch.new(src.w, w, ch)
+        let k0: u64 = 0
+        let count = part.len() / wide
+        while k0 < count {
+            let n = std.num.min(LANES, count - k0)
+            for k in 0..n {
+                let d = batch.rows.slice_mut(k * batch.pitch, k * batch.pitch + row)
+                down_row(src, down, i * rows + k0 + k, mut d)
+            }
+            batch.flush(across, n, ch, mut part[k0 * wide..(k0 + n) * wide], wide)
+            k0 += n
+        }
+    }
+    out
+}

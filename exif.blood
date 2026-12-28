@@ -1,0 +1,123 @@
+/// Reading EXIF tags, and rewriting the orientation.
+namespace bloodmagick
+
+priv fn x16(d: [u8], big: bool, at: u64) -> u64 {
+    if at + 2 > d.len() { return 0 }
+    if big { d[at].to_u64() * 256 + d[at + 1].to_u64() } else { d[at + 1].to_u64() * 256 + d[at].to_u64() }
+}
+
+priv fn x32(d: [u8], big: bool, at: u64) -> u64 {
+    if big { x16(d, big, at) * 65536 + x16(d, big, at + 2) } else { x16(d, big, at + 2) * 65536 + x16(d, big, at) }
+}
+
+priv fn exif_name(id: u64) -> str {
+    match id {
+        0x010e => "ImageDescription", 0x010f => "Make", 0x0110 => "Model", 0x0112 => "Orientation", 0x011a => "XResolution",
+        0x011b => "YResolution", 0x0128 => "ResolutionUnit", 0x0131 => "Software", 0x0132 => "DateTime", 0x013b => "Artist",
+        0x0213 => "YCbCrPositioning", 0x8298 => "Copyright", 0x829a => "ExposureTime", 0x829d => "FNumber", 0x8769 => "ExifOffset",
+        0x8822 => "ExposureProgram", 0x8825 => "GPSInfo", 0x8827 => "PhotographicSensitivity", 0x9000 => "ExifVersion",
+        0x9003 => "DateTimeOriginal", 0x9004 => "DateTimeDigitized", 0x9010 => "OffsetTime", 0x9011 => "OffsetTimeOriginal",
+        0x9201 => "ShutterSpeedValue", 0x9202 => "ApertureValue", 0x9203 => "BrightnessValue", 0x9204 => "ExposureBiasValue",
+        0x9205 => "MaxApertureValue", 0x9206 => "SubjectDistance", 0x9207 => "MeteringMode", 0x9208 => "LightSource", 0x9209 => "Flash",
+        0x920a => "FocalLength", 0x9286 => "UserComment", 0xa001 => "ColorSpace", 0xa002 => "PixelXDimension", 0xa003 => "PixelYDimension",
+        0xa402 => "ExposureMode", 0xa403 => "WhiteBalance", 0xa404 => "DigitalZoomRatio", 0xa405 => "FocalLengthIn35mmFilm",
+        0xa406 => "SceneCaptureType", 0xa431 => "BodySerialNumber", 0xa432 => "LensSpecification", 0xa433 => "LensMake", 0xa434 => "LensModel",
+        _ => "",
+    }
+}
+
+priv fn gps_name(id: u64) -> str {
+    match id {
+        0 => "GPSVersionID", 1 => "GPSLatitudeRef", 2 => "GPSLatitude", 3 => "GPSLongitudeRef", 4 => "GPSLongitude", 5 => "GPSAltitudeRef",
+        6 => "GPSAltitude", 7 => "GPSTimeStamp", 16 => "GPSImgDirectionRef", 17 => "GPSImgDirection", 29 => "GPSDateStamp", _ => "",
+    }
+}
+
+priv fn exif_value(d: [u8], big: bool, kind: u64, count: u64, at: u64) -> str {
+    if kind == 2 {
+        let end = std.num.min(at + count, d.len())
+        let z = std.bytes.find_byte(d, std.num.min(at, end), end, 0)
+        return std.text.from_utf8_lossy(d[std.num.min(at, end)..z])
+    }
+    let out = ""
+    let size: u64 = match kind { 1 | 6 | 7 => 1, 3 | 8 => 2, 5 | 10 => 8, _ => 4 }
+    for i in 0..std.num.min(count, 64) {
+        let p = at + i * size
+        if p + size > d.len() { break }
+        if i > 0 { out.push(if size == 1 { "," } else { ", " }) }
+        out.push(match kind {
+            1 | 7 => "${d[p]}",
+            6 => "${d[p].to_i8()}",
+            3 => "${x16(d, big, p)}",
+            8 => "${x16(d, big, p).to_i16()}",
+            4 => "${x32(d, big, p)}",
+            9 => "${x32(d, big, p).to_i32()}",
+            5 => "${x32(d, big, p)}/${x32(d, big, p + 4)}",
+            10 => "${x32(d, big, p).to_i32()}/${x32(d, big, p + 4).to_i32()}",
+            _ => "",
+        })
+    }
+    out
+}
+
+/// Every tag with a known name, as `(name, value)`.
+pub fn exif_tags(d: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if d.len() < 8 { return out }
+    let big = d[0] == 'M'
+    // Directories still to read: where, and whether it holds GPS tags.
+    let todo: Vec<(u64, bool)> = [(x32(d, big, 4), false)]
+    let done: u64 = 0
+    while done < todo.len() && done < 8 {
+        let dir = todo[done]
+        done += 1
+        let n = x16(d, big, dir.0)
+        for i in 0..n {
+            let e = dir.0 + 2 + i * 12
+            if e + 12 > d.len() { break }
+            let id = x16(d, big, e)
+            let kind = x16(d, big, e + 2)
+            let count = x32(d, big, e + 4)
+            let size: u64 = match kind { 1 | 2 | 6 | 7 => 1, 3 | 8 => 2, 5 | 10 | 12 => 8, _ => 4 }
+            let at = if count * size <= 4 { e + 8 } else { x32(d, big, e + 8) }
+            if !dir.1 && (id == 0x8769 || id == 0x8825) { todo.push((x32(d, big, e + 8), id == 0x8825)) }
+            let name = if dir.1 { gps_name(id) } else { exif_name(id) }
+            if name.len() > 0 { out.push((name, exif_value(d, big, kind, count, at))) }
+        }
+    }
+    out
+}
+
+pub fn exif_tag(d: [u8], name: str) -> Option<str> {
+    let want = std.text.ascii_lower_str(name)
+    for t in exif_tags(d) { if std.text.ascii_lower_str(t.0) == want { return .Some(t.1.clone()) } }
+    .None
+}
+
+priv fn orientation_at(d: [u8]) -> Option<(u64, bool)> {
+    if d.len() < 8 || !(d[0] == 'M' || d[0] == 'I') { return .None }
+    let big = d[0] == 'M'
+    let dir = x32(d, big, 4)
+    for i in 0..x16(d, big, dir) {
+        let e = dir + 2 + i * 12
+        if e + 12 > d.len() { return .None }
+        if x16(d, big, e) == 0x0112 { return .Some((e + 8, big)) }
+    }
+    .None
+}
+
+pub fn exif_orientation(d: [u8]) -> u64 {
+    if orientation_at(d) is .Some(p) {
+        let v = x16(d, p.1, p.0)
+        return if v <= 8 { v } else { 0 }
+    }
+    0
+}
+
+pub fn set_exif_orientation(mut d: Vec<u8>, v: u64) {
+    if orientation_at(d) is .Some(p) {
+        let hi: u64 = if p.1 { 0 } else { 1 }
+        d[p.0 + hi] = 0
+        d[p.0 + 1 - hi] = v.to_u8()
+    }
+}

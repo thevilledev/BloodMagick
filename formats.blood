@@ -1,0 +1,714 @@
+/// Choosing a file format, reading and writing. Names may carry a prefix (`png:out`) and a
+/// selection (`in.gif[0]`), as in ImageMagick.
+namespace bloodmagick
+
+/// Settings that options leave behind for later operations.
+pub struct Settings {
+    pub style: Style = .{}
+    pub background: Colour = WHITE
+    pub border: Colour = Colour { r: 57311.0, g: 57311.0, b: 57311.0 }
+    pub matte: Colour = Colour { r: 48573.0, g: 48573.0, b: 48573.0 }
+    pub transparent: Option<Colour> = .None
+    pub size: str = ""
+    pub depth: u64 = 0
+    pub quality: u64 = 0
+    pub density_x: f64 = 0.0
+    pub density_y: f64 = 0.0
+    pub units: u64 = 0
+    pub filter: Option<Filter> = .None
+    pub compose: Option<Compose> = .None
+    pub geometry: str = ""
+    pub fuzz: f64 = 0.0
+    pub channels: Channels = .{}
+    pub dither: Dither = .FloydSteinberg
+    pub colours: str = ""
+    pub interlace: Option<bool> = .None
+    pub sampling: str = ""
+    pub delay: Option<u64> = .None
+    pub loops: Option<i64> = .None
+    pub dispose: Option<Dispose> = .None
+    pub page: str = ""
+    pub edge: str = ""
+    pub defines: Map<str, str> = Map.new()
+    pub format: str = ""
+    pub verbose: bool = false
+    pub compress: str = ""
+    pub space: Option<Space> = .None
+    pub kind: str = ""
+    pub adjoin: bool = true
+    pub scene: u64 = 0
+    pub tile: str = ""
+    pub label: Option<str> = .None
+    pub comment: Option<str> = .None
+    pub intensity: str = ""
+    pub metric: str = "rmse"
+    pub seed: u64 = 1
+    pub path: str = ""
+    pub quiet: bool = false
+}
+
+pub fn Settings.define(s: Settings, key: str) -> str {
+    if s.defines.get_view(key) is .Some(v) { return v.to_owned() }
+    ""
+}
+
+/// A file name split into its parts.
+pub struct Name { pub prefix: str, pub path: str, pub select: str }
+
+priv fn known_prefix(p: str) -> bool {
+    match p {
+        "png" | "png8" | "png24" | "png32" | "png48" | "png64" | "png00" | "jpg" | "jpeg" | "pjpeg" | "gif" | "gif87" | "webp" | "bmp" | "bmp2" | "bmp3" | "tif" | "tiff" | "ico" | "icon"
+        | "ppm" | "pgm" | "pnm" | "pam" | "pbm" | "pdf" | "svg" | "msvg" | "xc" | "canvas" | "gradient" | "radial-gradient" | "label" | "caption" | "pattern" | "null" | "info" | "txt"
+        | "json" | "histogram" | "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" | "fd" | "mpr" | "tile" | "samples" | "qoi" | "inline" | "text" | "rose" | "logo" | "mpc" | "ptif" | "plasma" | "fractal" | "hald" | "miff" | "wizard" | "granite" | "netscape" => true,
+        _ => false,
+    }
+}
+
+pub fn split_name(text: str) -> Name {
+    let path = text.clone()
+    let prefix = ""
+    let i = text.find(":") ?? text.len()
+    if i < text.len() {
+        let p = std.text.ascii_lower_str(text[0..i].clone())
+        if known_prefix(p) {
+            prefix = p
+            path = text[i + 1..text.len()].clone()
+        }
+    }
+    let select = ""
+    let free = match prefix { "label" | "caption" | "xc" | "canvas" | "text" | "inline" => true, _ => false }
+    if !free && path.ends_with("]") {
+        let i = path.len()
+        while i > 0 && path.byte(i - 1) != '[' { i -= 1 }
+        if i > 1 {
+            let inner = path[i..path.len() - 1].clone()
+            let d: [u8] = inner
+            let ok = d.len() > 0
+            for b in d { if !((b >= '0' && b <= '9') || b == '-' || b == ',' || b == 'x' || b == '+' || b == '%' || b == '!' || b == '^' || b == '<' || b == '>' || b == '@' || b == '.') { ok = false } }
+            if ok {
+                select = inner
+                path = path[0..i - 1].clone()
+            }
+        }
+    }
+    Name { prefix: prefix, path: path, select: select }
+}
+
+pub fn extension(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let b = path.byte(i)
+        if b == '/' { return "" }
+        if b == '.' { return std.text.ascii_lower_str(path[i + 1..path.len()].clone()) }
+    }
+    ""
+}
+
+/// The format a file really has, by its first bytes.
+priv fn sniff(d: [u8]) -> str {
+    if d.len() < 4 { return "" }
+    if std.bytes.starts_with(d, b"\x89PNG") { return "PNG" }
+    if d[0] == 0xff && d[1] == 0xd8 { return "JPEG" }
+    if std.bytes.starts_with(d, b"GIF8") { return "GIF" }
+    if d.len() > 12 && std.bytes.starts_with(d, b"RIFF") && std.bytes.eq(d[8..12], b"WEBP") { return "WEBP" }
+    if std.bytes.starts_with(d, b"BM") { return "BMP" }
+    if std.bytes.starts_with(d, b"II\x2a\x00") || std.bytes.starts_with(d, b"MM\x00\x2a") { return "TIFF" }
+    if std.bytes.starts_with(d, b"qoif") { return "QOI" }
+    if d[0] == 'P' && d[1] == '5' { return "PGM" }
+    if d[0] == 'P' && d[1] == '6' { return "PPM" }
+    if d[0] == 'P' && d[1] == '7' { return "PAM" }
+    if d[0] == 0 && d[1] == 0 && (d[2] == 1 || d[2] == 2) && d[3] == 0 { return "ICO" }
+    let n = std.num.min(d.len(), 1024)
+    if std.bytes.find(d, 0, n, b"<svg") < n { return "SVG" }
+    ""
+}
+
+/// Reads the size setting `WxH`, or `W`.
+pub fn size_of(text: str) -> (u64, u64) fails { Stop } {
+    if text.len() == 0 { return (0, 0) }
+    let g = parse_geo(text)?
+    let w = (g.w ?? 0.0).to_u64()
+    let h = if g.h is .Some(v) { v.to_u64() } else if text.contains("x") { 0 } else { w }
+    (w, h)
+}
+
+
+priv fn gradient(text: str, w: u64, h: u64, radial: bool, s: Settings) -> Image fails { Stop } {
+    let from = if radial { WHITE } else { WHITE }
+    let to = BLACK
+    if text.len() > 0 {
+        // The dash that separates the colours isn't inside brackets.
+        let deep: i32 = 0
+        let cut_at = text.len()
+        for i in 0..text.len() {
+            let b = text.byte(i)
+            if b == '(' { deep += 1 }
+            if b == ')' { deep -= 1 }
+            if b == '-' && deep == 0 && i > 0 && cut_at == text.len() { cut_at = i }
+        }
+        from = parse_colour(text[0..cut_at].clone())?
+        to = if cut_at < text.len() { parse_colour(text[cut_at + 1..text.len()].clone())? } else if luma(from.r, from.g, from.b) > 32767.0 { BLACK } else { WHITE }
+    }
+    let alpha = from.a < FULL || to.a < FULL
+    let ch: u64 = (if from.is_gray() && to.is_gray() { 1 } else { 3 }) + (if alpha { 1 } else { 0 })
+    let img = Image.blank(w, h, ch, alpha, 16)
+    let dir = std.text.ascii_lower_str(s.define("gradient:direction"))
+    let angle: f64 = match dir { "east" => 90.0, "west" => 270.0, "north" => 0.0, _ => if h == 1 { 90.0 } else { 180.0 } }
+    if numbers(s.define("gradient:angle")).len() > 0 { angle = numbers(s.define("gradient:angle"))[0].v }
+    let sx = std.f64.sin(angle * PI / 180.0)
+    let sy = -std.f64.cos(angle * PI / 180.0)
+    let fw = std.num.max(w, 1).to_f64() - 1.0
+    let fh = std.num.max(h, 1).to_f64() - 1.0
+    let reach = std.num.max((fw * sx).abs() + (fh * sy).abs(), 0.000001)
+    let r = std.num.max(w, h).to_f64() / 2.0
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x.to_f64() - fw / 2.0
+            let dy = y.to_f64() - fh / 2.0
+            let t = clamp_unit(if radial { std.f64.sqrt(dx * dx + dy * dy) / r } else { (dx * sx + dy * sy) / reach + 0.5 })
+            let c = Colour { r: lerp(from.r, to.r, t), g: lerp(from.g, to.g, t), b: lerp(from.b, to.b, t), a: lerp(from.a, to.a, t) }
+            if alpha && c.a > 0.0 {
+                // Colours count by their opacity, so a clear end doesn't tint the middle.
+                let q = to.a.to_f64() * t / c.a.to_f64()
+                c.r = lerp(from.r, to.r, q)
+                c.g = lerp(from.g, to.g, q)
+                c.b = lerp(from.b, to.b, q)
+            }
+            let o = (y * w + x) * ch
+            put_colour(mut img.data.slice_mut(o, o + ch), c, alpha)
+        }
+    }
+    img
+}
+
+@inline pub fn lerp(a: f32, b: f32, t: f64) -> f32 { (a.to_f64() + (b.to_f64() - a.to_f64()) * t).to_f32() }
+
+priv fn pattern(name: str, w: u64, h: u64) -> Image fails { Stop } {
+    let kind = std.text.ascii_lower_str(name)
+    if kind != "checkerboard" && kind != "gray50" { fail Stop.Say("pattern '$name' isn't supported") }
+    let img = Image.blank(w, h, 1, false, 8)
+    for y in 0..h {
+        for x in 0..w {
+            img.data[y * w + x] = if kind == "gray50" { if (x + y) % 2 == 0 { 0.0 } else { FULL } } else if (x / 15 + y / 15) % 2 == 0 { 39321.0 } else { 26214.0 }
+        }
+    }
+    img
+}
+
+/// Turns the bytes of a file into images.
+pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+    match prefix {
+        "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" => {
+            let z = size_of(s.size)?
+            let img = decode_raw(d, prefix, z.0, z.1, if s.depth > 0 { s.depth } else { 8 })?
+            img.meta.format = std.text.ascii_upper_str(prefix)
+            return [img]
+        },
+        _ => {},
+    }
+    let kind = sniff(d)
+    let out: Vec<Image> = match kind {
+        "PNG" => [decode_png(d)?],
+        "JPEG" => {
+            // `-define jpeg:size` lets the decoder skip detail that a later resize drops.
+            let eighths: u32 = 8
+            let hint = s.define("jpeg:size")
+            if hint.len() > 0 {
+                let z = size_of(hint)?
+                let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("JPEG", e) } }
+                for k in [1u32, 2, 4] {
+                    if eighths == 8 && head.w.to_u64() * k.to_u64() >= z.0 * 8 && head.h.to_u64() * k.to_u64() >= z.1 * 8 && z.0 + z.1 > 0 { eighths = k }
+                }
+            }
+            [decode_jpeg(d, eighths)?]
+        },
+        "GIF" => decode_gif(d)?,
+        "WEBP" => [decode_webp(d)?],
+        "BMP" => [decode_bmp(d)?],
+        "TIFF" => decode_tiff(d)?,
+        "ICO" => decode_ico(d)?,
+        "QOI" => {
+            let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("QOI", e) } }
+            [from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, true)]
+        },
+        "PPM" | "PGM" | "PAM" => [decode_pnm(d) catch { e => { fail Stop.Say(pnm_text(e)) } }],
+        "SVG" => [decode_svg(d, s)?],
+        _ => { fail Stop.Say("no decode delegate for this image format") },
+    }
+    for img in mut out {
+        img.meta.format = kind.clone()
+        img.meta.bytes = d.len()
+        if img.meta.orientation == 0 { img.meta.orientation = exif_orientation(img.meta.exif) }
+    }
+    out
+}
+
+priv fn decode_svg(d: [u8], s: Settings) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let z = size_of(s.size)?
+    let w = z.0
+    let h = z.1
+    if w == 0 && h == 0 && s.density_x > 0.0 {
+        let v = svg.probe_svg_viewport(d, 0, 0) catch { e => { fail Stop.Say("SVG: ${svg.error_message(e)}") } }
+        w = std.f64.ceil(v.width.to_f64() * s.density_x / 96.0).to_u64()
+        h = std.f64.ceil(v.height.to_f64() * s.density_x / 96.0).to_u64()
+    }
+    let r = svg.render(d, w, h) catch { e => { fail Stop.Say("SVG: ${svg.error_message(e)}") } }
+    let img = from_rgba8(r.pixels, r.width, r.height, false, true)
+    blend_over(mut img, s.background)
+    if s.background.a >= FULL { img.drop_alpha() }
+    img
+}
+
+pub fn pnm_text(e: PnmError) -> str {
+    match e {
+        .NotPnm => "not a PNM file", .Header => "improper image header", .Truncated => "unexpected end of file",
+        .Unsupported => "this kind of PNM file isn't supported", .TooLarge => "image exceeds the size limit",
+    }
+}
+
+/// Images that aren't files: `xc:`, `gradient:`, `label:` and so on.
+priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let z = size_of(s.size)?
+    let w = if z.0 > 0 { z.0 } else { 1 }
+    let h = if z.1 > 0 { z.1 } else { 1 }
+    if !size_ok(w, h, 4) { fail Stop.Say("image size ${s.size} exceeds the size limit") }
+    match n.prefix {
+        "rose" | "logo" | "wizard" | "granite" | "netscape" | "inline" | "text" | "mpc" | "miff" | "plasma" | "fractal" => { fail Stop.Say("'${n.prefix}:' isn't supported") },
+        "xc" | "canvas" => {
+            let img = solid(w, h, if n.path.len() > 0 { parse_colour(n.path)? } else { s.background })
+            // Only colours given as gray make a gray image; `black` is an RGB colour.
+            if !(n.path.starts_with("gray") || n.path.starts_with("grey")) { img.to_colour() }
+            .Some(img)
+        },
+        "null" => .Some(solid(1, 1, CLEAR)),
+        "hald" => {
+            // The colour table that leaves colours alone, `level` cubed pixels on a side.
+            let ns = numbers(n.path)
+            let level = std.num.clamp(if ns.len() > 0 { ns[0].v.to_i64() } else { 8 }, 2, 16).to_u64()
+            let cube = level * level
+            let side = cube * level
+            let img = Image.blank(side, side, 3, false, 16)
+            for i in 0..side * side {
+                for c in 0..3u64 { img.data[i * 3 + c] = ((match c { 0 => i, 1 => i / cube, _ => i / (cube * cube) }) % cube).to_f32() * FULL / (cube - 1).to_f32() }
+            }
+            .Some(img)
+        },
+        "gradient" | "radial-gradient" => .Some(gradient(n.path, w, h, n.prefix == "radial-gradient", s)?),
+        "pattern" => .Some(pattern(n.path, if z.0 > 0 { w } else { 30 }, if z.1 > 0 { h } else { 30 })?),
+        "label" | "caption" => {
+            let text = unescape(n.path)
+            if text.starts_with("@") {
+                text = std.sys.Fs.read_text(text[1..text.len()].clone()) catch { _ => { fail Stop.Say("unable to read '${n.path}'") } }
+                if text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+            }
+            let f = find_font(s.style.font)?
+            .Some(label(f, text, s.style, z.0, z.1, n.prefix == "caption", s.define("bloodmagick:fixed-size") == "1", s.background))
+        },
+        _ => .None,
+    }
+}
+
+/// Backslash escapes in text arguments.
+pub fn unescape(t: str) -> str {
+    let d: [u8] = t
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] == '\\' && i + 1 < d.len() {
+            i += 1
+            match d[i] { 'n' => out.push_byte(10), 'r' => out.push_byte(13), 't' => out.push_byte(9), _ => out.push_byte(d[i]) }
+        } else { out.push_byte(d[i]) }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The indices in a selection such as `0`, `-1`, `1-3` or `0,2`. Nothing if it's a geometry.
+pub fn indices(text: str, n: u64) -> Option<Vec<u64>> {
+    if text.contains("x") || text.contains("+") || text.contains("%") { return .None }
+    let out: Vec<u64> = []
+    let len = n.to_i64()
+    for part_text in text.split(",") {
+        let t = part_text.clone()
+        // A dash after the first character separates a range.
+        let cut_at: u64 = 0
+        for i in 1..std.num.max(t.len(), 1) { if t.byte(i) == '-' && cut_at == 0 { cut_at = i } }
+        let a = (std.num.parse_i64(if cut_at > 0 { t[0..cut_at].clone() } else { t }) catch { _ => { return .None } })
+        let b = if cut_at > 0 { std.num.parse_i64(t[cut_at + 1..t.len()].clone()) catch { _ => { return .None } } } else { a }
+        if a < 0 { a += len }
+        if b < 0 { b += len }
+        let i = a
+        loop {
+            if i >= 0 && i < len { out.push(i.to_u64()) }
+            if i == b || (i - b).abs() > 1_000_000 { break }
+            i += if a <= b { 1 } else { -1 }
+        }
+    }
+    .Some(out)
+}
+
+/// File names that a pattern with `*`, `?` or `[...]` stands for.
+priv fn expand_glob(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let cut_at = path.len()
+    while cut_at > 0 && path.byte(cut_at - 1) != '/' { cut_at -= 1 }
+    let dir = if cut_at == 0 { "." } else if cut_at == 1 { "/" } else { path[0..cut_at - 1].clone() }
+    let pat = path[cut_at..path.len()].clone()
+    let out: Vec<str> = []
+    let items = std.sys.Fs.list(dir) catch { _ => { return out } }
+    for e in items { if !(e.name.starts_with(".") && !pat.starts_with(".")) && glob_match(pat, e.name, 0, 0) { out.push("${path[0..cut_at]}${e.name}") } }
+    out.sort()
+    out
+}
+
+pub fn glob_match(p: [u8], s: [u8], i0: u64, j0: u64) -> bool {
+    let i = i0
+    let j = j0
+    while i < p.len() {
+        if p[i] == '*' {
+            for k in j..s.len() + 1 { if glob_match(p, s, i + 1, k) { return true } }
+            return false
+        }
+        if j >= s.len() { return false }
+        if p[i] == '[' {
+            let end = std.bytes.find_byte(p, i, p.len(), ']')
+            if end == p.len() { return false }
+            let hit = false
+            let k = i + 1
+            while k < end {
+                if k + 2 < end && p[k + 1] == '-' {
+                    if s[j] >= p[k] && s[j] <= p[k + 2] { hit = true }
+                    k += 3
+                } else {
+                    if s[j] == p[k] { hit = true }
+                    k += 1
+                }
+            }
+            if !hit { return false }
+            i = end + 1
+        } else {
+            if p[i] != '?' && p[i] != s[j] { return false }
+            i += 1
+        }
+        j += 1
+    }
+    j == s.len()
+}
+
+/// Reads everything that one argument names.
+pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let n = split_name(arg)
+    if made(n, s)? is .Some(m) {
+        let img = m.clone()
+        img.meta.file = arg.clone()
+        img.meta.format = std.text.ascii_upper_str(n.prefix)
+        finish_read(mut img, s)?
+        return [img]
+    }
+    if arg.starts_with("@") {
+        let list = std.sys.Fs.read_text(arg[1..arg.len()].clone()) catch { _ => { fail Stop.Say("unable to open '$arg'") } }
+        let out: Vec<Image> = []
+        for line in list.split("\n") {
+            for w in line.split(" ") { if w.trim().len() > 0 { for i in move read_images(w.trim().clone(), s)? { out.push(i) } } }
+        }
+        return out
+    }
+    let std_in = n.path == "-" || n.prefix == "fd"
+    if !std_in && (n.path.contains("*") || n.path.contains("?")) {
+        let out: Vec<Image> = []
+        for f in expand_glob(n.path) {
+            let sel = if n.select.len() > 0 { "[${n.select}]" } else { "" }
+            for i in move read_images("$f$sel", s)? { out.push(i) }
+        }
+        if out.len() == 0 { fail Stop.Say("unable to open image '$arg': No such file or directory") }
+        return out
+    }
+    let bytes: Vec<u8> = if std_in {
+        let all_input = std.sys.Stdio.read_all_bytes(4_000_000_000) catch { _ => { fail Stop.Say("unable to read standard input") } }
+        all_input.into_vec()
+    } else {
+        std.sys.Fs.read(n.path) catch { _ => { fail Stop.Say("unable to open image '${n.path}': No such file or directory") } }
+    }
+    let all = decode_bytes(bytes, n.prefix, s) catch { Stop.Say(t) => { fail Stop.Say("$t '${n.path}'") } }
+    for k in 0..all.len() {
+        all[k].meta.file = n.path.clone()
+        all[k].meta.scene = k
+    }
+    if n.select.len() > 0 {
+        if indices(n.select, all.len()) is .Some(ix) {
+            let some: Vec<Image> = []
+            for i in ix { some.push(all[i].clone()) }
+            if some.len() == 0 { fail Stop.Say("invalid image index '${n.select}'") }
+            all = some
+        } else {
+            let some: Vec<Image> = []
+            for img in all {
+                if n.select.contains("+") {
+                    for c in move crop(img, n.select, .Undefined)? { some.push(c) }
+                } else {
+                    let to = resolve_geometry(n.select, Size { w: img.w, h: img.h }) catch { _ => { fail Stop.Say("invalid geometry '${n.select}'") } }
+                    some.push(resize_any(img, to.w, to.h, .None))
+                }
+            }
+            all = some
+        }
+    }
+    for img in mut all { finish_read(mut img, s)? }
+    all
+}
+
+/// Applies the settings that affect images as they are read.
+priv fn finish_read(mut img: Image, s: Settings) needs { std.tasks.Tasks } fails { Stop } {
+    if s.density_x > 0.0 {
+        img.meta.density_x = s.density_x
+        img.meta.density_y = s.density_y
+        if s.units > 0 { img.meta.units = s.units }
+    }
+    if s.delay is .Some(d) { img.meta.delay = d }
+    if s.loops is .Some(l) { img.meta.loops = l }
+    if s.dispose is .Some(d) { img.meta.dispose = d }
+    if s.page.len() > 0 { img.page = page_from(s.page, img)? }
+    if s.label is .Some(t) { img.set_prop("label", format_text(t, img, 0, 1)) }
+    if s.comment is .Some(t) { img.set_prop("comment", format_text(t, img, 0, 1)) }
+}
+
+priv fn paper(name: str) -> Option<(f64, f64)> {
+    match std.text.ascii_lower_str(name) {
+        "a3" => .Some((842.0, 1191.0)), "a4" => .Some((595.0, 842.0)), "a5" => .Some((420.0, 595.0)), "a6" => .Some((297.0, 421.0)),
+        "letter" => .Some((612.0, 792.0)), "legal" => .Some((612.0, 1008.0)), "tabloid" => .Some((792.0, 1224.0)), _ => .None,
+    }
+}
+
+pub fn page_from(text: str, img: Image) -> Page fails { Stop } {
+    if paper(text) is .Some(p) { return Page { w: p.0.to_u64(), h: p.1.to_u64() } }
+    let g = parse_geo(text)?
+    let p = Page { w: (g.w ?? 0.0).to_u64(), h: (g.h ?? g.w ?? 0.0).to_u64(), x: (g.x ?? 0.0).to_i64(), y: (g.y ?? 0.0).to_i64() }
+    if g.w.is_none() && g.h.is_none() {
+        // Offsets alone leave the canvas to be worked out from the picture.
+        p.w = 0
+        p.h = 0
+    }
+    p
+}
+
+/// Whether a format can hold several images in one file.
+priv fn holds_many(kind: str) -> bool { match kind { "gif" | "tif" | "tiff" | "ptif" | "pdf" | "ico" | "icon" | "info" | "txt" | "json" | "null" | "histogram" | "samples" => true, _ => false } }
+
+/// Puts a number into `name-%03d.png`, or before the extension.
+pub fn scene_name(path: str, n: u64, force: bool) -> str {
+    let i = path.find("%") ?? path.len()
+    if i < path.len() {
+        let d: [u8] = path
+        let j = i + 1
+        while j < d.len() && d[j] >= '0' && d[j] <= '9' { j += 1 }
+        if j < d.len() && (d[j] == 'd' || d[j] == 'o' || d[j] == 'x') {
+            let width = if j > i + 1 { std.num.parse_u64(path[i + 1..j].clone()) catch { _ => 0 } } else { 0 }
+            let v = "$n"
+            let pad = ""
+            for _ in v.len()..std.num.min(width, 32) { pad.push("0") }
+            return "${path[0..i]}$pad$v${path[j + 1..path.len()]}"
+        }
+    }
+    if !force { return path.clone() }
+    let e = extension(path)
+    if e.len() == 0 { return "$path-$n" }
+    "${path[0..path.len() - e.len() - 1]}-$n${path[path.len() - e.len() - 1..path.len()]}"
+}
+
+/// The image as it can be stored: in sRGB, and as `-type`, `-colorspace` and `-depth` ask.
+/// Whether a format stores an image without a change of colour model, for which `ready` would copy it.
+priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
+    if !(img.space == .Srgb || img.space == .Gray) || s.kind.len() > 0 { return false }
+    if s.depth > 0 && img.depth != (if s.depth > 8 { 16 } else { 8 }) { return false }
+    match kind {
+        "jpg" | "jpeg" | "jpe" | "pjpeg" | "jfif" | "bmp2" | "bmp3" | "png24" | "png48" => !img.alpha, "bmp" | "dib" => !img.alpha || !img.opaque(),
+        "ppm" => !img.alpha && !img.is_gray(), "pgm" => !img.alpha && img.is_gray(), "pnm" => !img.alpha, "png8" => false, _ => true,
+    }
+}
+
+priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Tasks } {
+    let img = img0.clone()
+    if !(img.space == .Srgb || img.space == .Gray) { img.to_space(if img.is_gray() { .Gray } else { .Srgb }) }
+    if s.depth > 0 { img.depth = if s.depth > 8 { 16 } else { 8 } }
+    match std.text.ascii_lower_str(s.kind) {
+        "grayscale" => { img.to_space(.Gray); img.drop_alpha() },
+        "grayscalealpha" | "grayscalematte" => { img.to_space(.Gray); img.add_alpha() },
+        "bilevel" => threshold(mut img, 32767.5, Channels {}),
+        "truecolor" => img.drop_alpha(),
+        "truecoloralpha" | "truecolormatte" => img.add_alpha(),
+        _ => {},
+    }
+    match kind {
+        // These have no transparency: what is hidden shows its own colour, as in ImageMagick.
+        "jpg" | "jpeg" | "jpe" | "pjpeg" | "jfif" | "bmp2" | "bmp3" | "png24" | "png48" | "pnm" => img.drop_alpha(),
+        "bmp" | "dib" => if img.opaque() { img.drop_alpha() },
+        "ppm" => { img.to_colour(); img.drop_alpha() },
+        "pgm" => { img.to_space(.Gray); img.drop_alpha() },
+        "png8" => { let x = quantize(img, 256, s.dither); img = x.expand(img) },
+        _ => {},
+    }
+    img
+}
+
+priv fn encode(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let as_is = true
+    for p in parts { if !is_ready(p, s, kind) { as_is = false } }
+    // Copies are made only of images that need changing first.
+    if as_is || kind == "txt" || kind == "samples" { return encode_ready(kind, parts, s)? }
+    let fixed: Vec<Image> = []
+    for p in parts { fixed.push(ready(p, s, kind)) }
+    encode_ready(kind, fixed, s)?
+}
+
+priv fn encode_ready(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let first = parts[0]
+    let quality = if s.quality > 0 { std.num.min(s.quality, 100) } else if first.meta.quality > 0 { first.meta.quality } else { 92 }
+    match kind {
+        "png" | "png00" | "png8" | "png24" | "png32" | "png48" | "png64" => {
+            let level = if s.quality > 0 { std.num.min(s.quality / 10, 9) } else { 7 }
+            let l = numbers(s.define("png:compression-level"))
+            if l.len() > 0 { level = std.num.min(l[0].v.to_u64(), 9) }
+            let o = PngOptions { level: level.to_u8() }
+            if s.depth > 0 { o.depth = s.depth }
+            let kind_text = std.text.ascii_lower_str(s.kind)
+            match kind {
+                "png8" => { o.force = .Palette },
+                "png24" => { o.force = .Rgb; o.depth = 8 }, "png32" => { o.force = .Rgba; o.depth = 8 },
+                "png48" => { o.force = .Rgb; o.depth = 16 }, "png64" => { o.force = .Rgba; o.depth = 16 },
+                _ => {
+                    match s.define("png:color-type") { "2" => { o.force = .Rgb }, "6" => { o.force = .Rgba }, "0" => { o.force = .Gray }, _ => {} }
+                    if kind_text == "truecolor" { o.force = .Rgb }
+                    if kind_text.starts_with("truecoloralpha") { o.force = .Rgba }
+                },
+            }
+            // Sixteen bits that only repeat eight are stored as eight.
+            if kind != "png48" && kind != "png64" && (if o.depth > 0 { o.depth } else { first.depth }) > 8 && only_bytes(first) { o.depth = 8 }
+            encode_png(first, o)?
+        },
+        "jpg" | "jpeg" | "jpe" | "pjpeg" | "jfif" => {
+            let o = JpegOptions { quality: quality, progressive: kind == "pjpeg" || (s.interlace ?? false) }
+            let f = numbers(s.sampling)
+            if f.len() == 0 && first.prop("jpeg:sampling-factor") is .Some(t) {
+                // A JPEG that is saved again keeps its sampling.
+                let was = numbers(t)
+                if was.len() >= 2 && was[0].v >= was[1].v && was[0].v <= 2.0 { f = [was[0], was[1]] }
+            }
+            if f.len() >= 1 {
+                let four = s.sampling.contains(":")
+                if four && f.len() >= 3 {
+                    o.across = if f[1].v == 4.0 { 1 } else { 2 }
+                    o.down = if f[2].v == 0.0 { 2 } else { 1 }
+                } else {
+                    o.across = f[0].v.to_u64()
+                    o.down = if f.len() > 1 { f[1].v.to_u64() } else { o.across }
+                }
+            }
+            let extent_text = s.define("jpeg:extent")
+            if extent_text.len() > 0 {
+                // The best quality whose file is no larger than asked.
+                let n = numbers(extent_text)
+                let unit = std.text.ascii_lower_str(extent_text)
+                let limit = if n.len() > 0 { n[0].v * (if unit.contains("mb") { 1.0e6 } else if unit.contains("k") { 1000.0 } else { 1.0 }) } else { 0.0 }
+                let lo: u64 = 1
+                let hi: u64 = 100
+                while lo < hi {
+                    let mid = (lo + hi + 1) / 2
+                    o.quality = mid
+                    if encode_jpeg(first, o)?.len().to_f64() <= limit { lo = mid } else { hi = mid - 1 }
+                }
+                o.quality = lo
+            }
+            encode_jpeg(first, o)?
+        },
+        "gif" | "gif87" => encode_gif(parts, s.dither)?,
+        "webp" => encode_webp(first, if s.quality > 0 { s.quality } else if first.meta.quality > 0 { first.meta.quality } else { 75 }, (s.quality >= 100 && s.define("webp:lossless").len() == 0) || s.define("webp:lossless") == "true" || s.define("webp:lossless") == "1")?,
+        "bmp" | "bmp2" | "bmp3" | "dib" => encode_bmp(first),
+        "tif" | "tiff" | "ptif" => encode_tiff(parts, match std.text.ascii_lower_str(s.compress) { "lzw" => .Lzw, "zip" | "deflate" => .Zip, _ => .None }),
+        "ico" | "icon" => {
+            let sizes = s.define("icon:auto-resize")
+            if sizes.len() == 0 { return encode_ico(parts)? }
+            let list: Vec<Image> = []
+            let ns = numbers(if sizes == "true" { "256,192,128,96,64,48,40,32,24,16" } else { sizes })
+            for n in ns { list.push(resize_any(first, n.v.to_u64(), n.v.to_u64(), .None)) }
+            encode_ico(list)?
+        },
+        "pdf" => encode_pdf(parts, quality, std.text.ascii_lower_str(s.compress) == "jpeg" || (s.compress.len() == 0 && first.meta.format == "JPEG"))?,
+        "qoi" => image.qoi_encode(to_rgba8(first)) catch { e => { fail codec_error("QOI", e) } },
+        "ppm" | "pgm" | "pam" | "pnm" => encode_pnm(first, kind == "pam") catch { e => { fail Stop.Say(pnm_text(e)) } },
+        "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" => encode_raw(first, kind, if s.depth > 0 { s.depth } else { first.depth }),
+        "txt" => std.bytes.of_str(pixel_list(first, s)),
+        "samples" => encode_samples(first),
+        _ => { fail Stop.Say("no encode delegate for this image format '${std.text.ascii_upper_str(kind)}'") },
+    }
+}
+
+priv fn only_bytes(img: Image) -> bool {
+    for q in img.data { if (byte_of(q).to_f32() * 257.0 - q).abs() >= 0.5 { return false } }
+    true
+}
+
+/// Writes images to one name, as one file or several.
+pub fn write_images(list: Vec<Image>, arg: str, s: Settings) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let n = split_name(arg)
+    if n.prefix == "null" || list.len() == 0 { return }
+    let ext = extension(n.path)
+    let kind = if n.prefix.len() > 0 { n.prefix.clone() } else if ext.len() > 0 && can_write(ext) { ext } else {
+        let f = std.text.ascii_lower_str(list[0].meta.format)
+        if foreign(ext) { fail Stop.Say("no encode delegate for this image format '${std.text.ascii_upper_str(ext)}'") }
+        if can_write(f) { f } else if ext.len() > 0 { fail Stop.Say("no encode delegate for this image format '${std.text.ascii_upper_str(ext)}'") } else { "png" }
+    }
+    let out_path = if n.path.len() == 0 { "-" } else { n.path }
+    // `histogram:info:-` is how people ask for the text alone.
+    if kind == "histogram" && out_path.starts_with("info:") { out_path = if out_path.len() > 5 { out_path[5..out_path.len()].clone() } else { "-" } }
+    if kind == "info" || kind == "json" || kind == "histogram" {
+        let text = ""
+        for i in 0..list.len() {
+            text.push(if s.format.len() > 0 && !(kind == "histogram" && s.format == "%c") { format_text(s.format, list[i], i, list.len()) } else if kind == "json" { json_info(list[i]) } else if kind == "histogram" || s.verbose { if kind == "histogram" { histogram_text(list[i]) } else { verbose_info(list[i], false) } } else { short_info(list[i], list.len() > 1, i + 1 == list.len()) })
+        }
+        put_file(out_path, std.bytes.of_str(text))?
+        return
+    }
+    let many = list.len() > 1 && (!holds_many(kind) || !s.adjoin || out_path.contains("%"))
+    if !many {
+        put_file(if out_path.contains("%") { scene_name(out_path, list[0].meta.scene + s.scene, false) } else { out_path }, encode(kind, list, s)?)?
+        return
+    }
+    for i in 0..list.len() { put_file(scene_name(out_path, list[0].meta.scene + i + s.scene, true), encode(kind, [list[i].clone()], s)?)? }
+}
+
+/// Formats that ImageMagick knows and this program can't write. A name that ends in one must not be
+/// given the contents of another; an ending nobody knows means "as the input was".
+priv fn foreign(ext: str) -> bool {
+    match ext {
+        "avif" | "heic" | "heif" | "jxl" | "jp2" | "j2k" | "jpc" | "psd" | "psb" | "ps" | "eps" | "epsf" | "ai" | "svg" | "svgz" | "msvg" | "mvg" | "tga" | "miff" | "mpc" | "dds" | "exr" | "hdr" | "pcx" | "xpm" | "xbm" | "xwd" | "pict" | "sgi"
+        | "sun" | "ras" | "fits" | "dpx" | "cin" | "cmyk" | "yuv" | "uyvy" | "ycbcr" | "pbm" | "pfm" | "ff" | "farbfeld" | "jbig" | "jng" | "mng" | "apng" | "mp4" | "webm" | "mov" | "avi" | "html" | "shtml" | "uil" | "wbmp" | "emf" | "wmf" | "xcf"
+        | "dng" | "cr2" | "nef" | "arw" | "cur" | "otb" | "palm" | "rgf" | "vips" | "viff" | "xv" => true,
+        _ => false,
+    }
+}
+
+priv fn can_write(kind: str) -> bool {
+    match kind {
+        "png" | "png8" | "png24" | "png32" | "png48" | "png64" | "png00" | "jpg" | "jpeg" | "jpe" | "jfif" | "pjpeg" | "gif" | "gif87" | "webp" | "bmp" | "bmp2" | "bmp3" | "dib" | "tif" | "tiff" | "ptif" | "ico" | "icon" | "pdf"
+        | "qoi" | "ppm" | "pgm" | "pam" | "pnm" | "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" | "txt" | "samples" | "info" | "json" | "histogram" | "null" => true,
+        _ => false,
+    }
+}
+
+pub fn put_file(path: str, move bytes: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    if path == "-" {
+        std.sys.Stdio.write_out(bytes) catch { _ => { fail Stop.Say("unable to write to standard output") } }
+        return
+    }
+    std.sys.Fs.write(path, bytes) catch { _ => { fail Stop.Say("unable to open image '$path': cannot write the file") } }
+}
+
+/// The files that an argument names, with patterns expanded.
+pub fn expand_names(arg: str) -> Vec<str> needs { std.sys.Fs } {
+    let n = split_name(arg)
+    if n.path.contains("*") || n.path.contains("?") { return expand_glob(n.path) }
+    [arg.clone()]
+}
+
+/// Prints to standard output. A closed pipe isn't worth a message.
+pub fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { _ => {} } }

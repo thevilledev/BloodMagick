@@ -1,0 +1,330 @@
+/// Filling polygons and strokes with anti-aliasing.
+namespace bloodmagick
+
+@derive(Copy) pub struct Pt { pub x: f64, pub y: f64 }
+
+/// Outlines as line segments. Curves are flattened when they are added.
+pub struct Outline { pub lines: Vec<Vec<Pt>>, pub closed: Vec<bool> }
+
+pub fn Outline.new() -> Outline { Outline { lines: [], closed: [] } }
+
+pub fn Outline.move_to(mut o: Outline, x: f64, y: f64) {
+    o.lines.push([Pt { x: x, y: y }])
+    o.closed.push(false)
+}
+
+pub fn Outline.line_to(mut o: Outline, x: f64, y: f64) {
+    if o.lines.len() == 0 { o.move_to(x, y) }
+    let n = o.lines.len() - 1
+    o.lines[n].push(Pt { x: x, y: y })
+}
+
+pub fn Outline.close(mut o: Outline) { if o.closed.len() > 0 { let n = o.closed.len() - 1; o.closed[n] = true } }
+
+pub fn Outline.at(o: Outline) -> Pt {
+    if o.lines.len() == 0 { return Pt { x: 0.0, y: 0.0 } }
+    let l = o.lines[o.lines.len() - 1]
+    l[l.len() - 1]
+}
+
+pub fn Outline.cubic_to(mut o: Outline, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64, scale: f64) {
+    let p = o.at()
+    let size = ((x1 - p.x).abs() + (y1 - p.y).abs() + (x2 - x1).abs() + (y2 - y1).abs() + (x - x2).abs() + (y - y2).abs()) * scale
+    let n = std.num.clamp(std.f64.sqrt(size) + 3.0, 4.0, 200.0).to_u64()
+    for i in 1..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let a = u * u * u
+        let b = 3.0 * u * u * t
+        let c = 3.0 * u * t * t
+        let d = t * t * t
+        o.line_to(a * p.x + b * x1 + c * x2 + d * x, a * p.y + b * y1 + c * y2 + d * y)
+    }
+}
+
+pub fn Outline.quad_to(mut o: Outline, x1: f64, y1: f64, x: f64, y: f64, scale: f64) {
+    let p = o.at()
+    o.cubic_to(p.x + (x1 - p.x) * 2.0 / 3.0, p.y + (y1 - p.y) * 2.0 / 3.0, x + (x1 - x) * 2.0 / 3.0, y + (y1 - y) * 2.0 / 3.0, x, y, scale)
+}
+
+/// Adds part of an ellipse, from `a0` to `a1` in degrees.
+pub fn Outline.arc(mut o: Outline, cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, a1: f64, scale: f64, join: bool) {
+    let turn_by = a1 - a0
+    let n = std.num.clamp(std.f64.sqrt(std.num.max(rx, ry) * scale) * turn_by.abs() / 30.0 + 8.0, 8.0, 2000.0).to_u64()
+    for i in 0..n + 1 {
+        let a = (a0 + turn_by * i.to_f64() / n.to_f64()) * PI / 180.0
+        let x = cx + rx * std.f64.cos(a)
+        let y = cy + ry * std.f64.sin(a)
+        if i == 0 && !join { o.move_to(x, y) } else { o.line_to(x, y) }
+    }
+}
+
+/// Affine maps are `[sx, rx, ry, sy, tx, ty]`: x' = sx*x + ry*y + tx, y' = rx*x + sy*y + ty.
+pub const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+
+pub fn apply_affine(m: [f64; 6], p: Pt) -> Pt { Pt { x: m[0] * p.x + m[2] * p.y + m[4], y: m[1] * p.x + m[3] * p.y + m[5] } }
+
+/// `a` applied after `b`.
+pub fn then_affine(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+    [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
+}
+
+pub fn Outline.transform(mut o: Outline, m: [f64; 6]) {
+    for l in mut o.lines { for i in 0..l.len() { l[i] = apply_affine(m, l[i]) } }
+}
+
+/// How much of each pixel a shape covers, 0 to 1, for a box of pixels.
+pub struct Cover { pub x: i64, pub y: i64, pub w: u64, pub h: u64, pub v: Vec<f32> }
+
+priv const SUB: u64 = 16
+
+@derive(Copy) priv struct Cross { x: f64, dir: i32 }
+
+/// Covers a shape. `evenodd` picks the fill rule. Pixels outside `width`x`height` are left out.
+pub fn fill_cover(o: Outline, evenodd: bool, width: u64, height: u64, smooth: bool) -> Cover {
+    let lo = Pt { x: 1.0e30, y: 1.0e30 }
+    let hi = Pt { x: -1.0e30, y: -1.0e30 }
+    for l in o.lines {
+        for p in l {
+            if std.f64.is_nan(p.x) || std.f64.is_nan(p.y) { return Cover { x: 0, y: 0, w: 0, h: 0, v: [] } }
+            lo = Pt { x: std.num.min(lo.x, p.x), y: std.num.min(lo.y, p.y) }
+            hi = Pt { x: std.num.max(hi.x, p.x), y: std.num.max(hi.y, p.y) }
+        }
+    }
+    let x0 = std.num.clamp(std.f64.floor(lo.x), 0.0, width.to_f64()).to_i64()
+    let y0 = std.num.clamp(std.f64.floor(lo.y), 0.0, height.to_f64()).to_i64()
+    let x1 = std.num.clamp(std.f64.ceil(hi.x) + 1.0, 0.0, width.to_f64()).to_i64()
+    let y1 = std.num.clamp(std.f64.ceil(hi.y) + 1.0, 0.0, height.to_f64()).to_i64()
+    if x1 <= x0 || y1 <= y0 { return Cover { x: 0, y: 0, w: 0, h: 0, v: [] } }
+    let w = (x1 - x0).to_u64()
+    let h = (y1 - y0).to_u64()
+    let out = Cover { x: x0, y: y0, w: w, h: h, v: Vec.filled<f32>(w * h, 0.0) }
+    // Crossings of each sub-scanline.
+    let rows: Vec<Vec<Cross>> = []
+    for _ in 0..h * SUB { rows.push([]) }
+    let step = 1.0 / SUB.to_f64()
+    for l in o.lines {
+        let n = l.len()
+        if n < 2 { continue }
+        for i in 0..n {
+            let a = l[i]
+            let b = l[(i + 1) % n]
+            if a.y == b.y { continue }
+            let down = a.y < b.y
+            let p = if down { a } else { b }
+            let q = if down { b } else { a }
+            let k = (q.x - p.x) / (q.y - p.y)
+            let first = std.num.max(std.f64.ceil((p.y - y0.to_f64()) / step - 0.5), 0.0).to_u64()
+            let last = std.num.clamp(std.f64.ceil((q.y - y0.to_f64()) / step - 0.5), 0.0, (h * SUB).to_f64()).to_u64()
+            for s in first..std.num.max(first, last) {
+                let y = y0.to_f64() + (s.to_f64() + 0.5) * step
+                rows[s].push(Cross { x: p.x + (y - p.y) * k, dir: if down { 1 } else { -1 } })
+            }
+        }
+    }
+    let share = (1.0 / SUB.to_f64()).to_f32()
+    for s in 0..rows.len() {
+        let row = rows[s]
+        if row.len() < 2 { continue }
+        let xs = row.clone()
+        xs.sort_by { (a: Cross, b: Cross) -> std.Ordering => if a.x < b.x { .Less } else if a.x > b.x { .Greater } else { .Equal } }
+        let base = s / SUB * w
+        let wind: i32 = 0
+        for i in 0..xs.len() - 1 {
+            wind += xs[i].dir
+            let on = if evenodd { i % 2 == 0 } else { wind != 0 }
+            if !on { continue }
+            let a = std.num.clamp(xs[i].x - x0.to_f64(), 0.0, w.to_f64())
+            let b = std.num.clamp(xs[i + 1].x - x0.to_f64(), 0.0, w.to_f64())
+            if b <= a { continue }
+            let ia = a.to_u64()
+            let ib = std.num.min(b.to_u64(), w - 1)
+            if ia >= ib {
+                let c = std.num.min(ia, w - 1)
+                out.v[base + c] = out.v[base + c] + (b - a).to_f32() * share
+            } else {
+                out.v[base + ia] = out.v[base + ia] + ((ia + 1).to_f64() - a).to_f32() * share
+                for c in ia + 1..ib { out.v[base + c] = out.v[base + c] + share }
+                out.v[base + ib] = out.v[base + ib] + (b - ib.to_f64()).to_f32() * share
+            }
+        }
+    }
+    for i in 0..out.v.len() {
+        let v = std.num.min(out.v[i], 1.0)
+        out.v[i] = if smooth { v } else if v >= 0.5 { 1.0 } else { 0.0 }
+    }
+    out
+}
+
+pub enum Join { Miter, Round, Bevel }
+pub enum Cap { Butt, Round, Square }
+
+/// Adds a convex polygon, turned the same way as all the others so that overlaps don't cancel.
+priv fn add_convex(mut o: Outline, p: Vec<Pt>) {
+    let area: f64 = 0.0
+    for i in 0..p.len() {
+        let a = p[i]
+        let b = p[(i + 1) % p.len()]
+        area += a.x * b.y - b.x * a.y
+    }
+    let v = p.clone()
+    if area < 0.0 { v.reverse() }
+    o.lines.push(v)
+    o.closed.push(true)
+}
+
+/// The outline of a stroke. Dashes are lengths of ink and gap in turn.
+pub fn stroke_outline(o: Outline, width: f64, join: Join, cap: Cap, miter: f64, dashes: Vec<f64>, offset: f64, scale: f64) -> Outline {
+    let out = Outline.new()
+    let r = width / 2.0
+    let source = if dashes.len() > 0 { dashed(o, dashes, offset) } else { Outline { lines: o.lines.clone(), closed: o.closed.clone() } }
+    for k in 0..source.lines.len() {
+        let l: Vec<Pt> = []
+        for p in source.lines[k] {
+            if l.len() > 0 {
+                let q = l[l.len() - 1]
+                if (q.x - p.x).abs() < 1.0e-9 && (q.y - p.y).abs() < 1.0e-9 { continue }
+            }
+            l.push(p)
+        }
+        let closed = source.closed[k]
+        if closed && l.len() > 2 {
+            let a = l[0]
+            let b = l[l.len() - 1]
+            if (a.x - b.x).abs() < 1.0e-9 && (a.y - b.y).abs() < 1.0e-9 { l.truncate(l.len() - 1) }
+        }
+        let n = l.len()
+        if n == 1 {
+            if cap is .Round { disc(mut out, l[0], r, scale) }
+            continue
+        }
+        let segs = if closed { n } else { n - 1 }
+        for i in 0..segs {
+            let a = l[i]
+            let b = l[(i + 1) % n]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let len = std.f64.sqrt(dx * dx + dy * dy)
+            if len <= 0.0 { continue }
+            let ux = dx / len
+            let uy = dy / len
+            let nx = -uy * r
+            let ny = ux * r
+            let e0 = if !closed && i == 0 && cap is .Square { r } else { 0.0 }
+            let e1 = if !closed && i == segs - 1 && cap is .Square { r } else { 0.0 }
+            let p = Pt { x: a.x - ux * e0, y: a.y - uy * e0 }
+            let q = Pt { x: b.x + ux * e1, y: b.y + uy * e1 }
+            add_convex(mut out, [Pt { x: p.x + nx, y: p.y + ny }, Pt { x: q.x + nx, y: q.y + ny }, Pt { x: q.x - nx, y: q.y - ny }, Pt { x: p.x - nx, y: p.y - ny }])
+            if !closed && cap is .Round {
+                if i == 0 { disc(mut out, a, r, scale) }
+                if i == segs - 1 { disc(mut out, b, r, scale) }
+            }
+            if !closed && i == segs - 1 { continue }
+            let c = l[(i + 2) % n]
+            let ex = c.x - b.x
+            let ey = c.y - b.y
+            let elen = std.f64.sqrt(ex * ex + ey * ey)
+            if elen <= 0.0 { continue }
+            let vx = ex / elen
+            let vy = ey / elen
+            let cross = ux * vy - uy * vx
+            let dot = ux * vx + uy * vy
+            if cross.abs() < 1.0e-6 && dot > 0.0 { continue }
+            if join is .Round {
+                disc(mut out, b, r, scale)
+                continue
+            }
+            // The outer side of the corner.
+            let side = if cross > 0.0 { -1.0 } else { 1.0 }
+            let p1 = Pt { x: b.x + nx * side, y: b.y + ny * side }
+            let p2 = Pt { x: b.x - vy * r * side, y: b.y + vx * r * side }
+            let sine = std.f64.sqrt(std.num.max((1.0 + dot) / 2.0, 0.0))
+            if join is .Miter && sine > 0.0 && 1.0 / sine <= miter {
+                let mx = (p1.x + p2.x) / 2.0 - b.x
+                let my = (p1.y + p2.y) / 2.0 - b.y
+                let ml = mx * mx + my * my
+                if ml > 0.0 {
+                    let f = r * r / ml
+                    add_convex(mut out, [b, p1, Pt { x: b.x + mx * f, y: b.y + my * f }, p2])
+                    continue
+                }
+            }
+            add_convex(mut out, [b, p1, p2])
+        }
+    }
+    out
+}
+
+priv fn disc(mut out: Outline, c: Pt, r: f64, scale: f64) {
+    let n = std.num.clamp(std.f64.sqrt(r * scale) * 8.0, 8.0, 200.0).to_u64()
+    let p: Vec<Pt> = []
+    for i in 0..n {
+        let a = 2.0 * PI * i.to_f64() / n.to_f64()
+        p.push(Pt { x: c.x + r * std.f64.cos(a), y: c.y + r * std.f64.sin(a) })
+    }
+    add_convex(mut out, p)
+}
+
+priv fn dashed(o: Outline, dashes: Vec<f64>, offset: f64) -> Outline {
+    let out = Outline.new()
+    let total: f64 = 0.0
+    for d in dashes { total += d }
+    if !(total > 0.001) { return Outline { lines: o.lines.clone(), closed: o.closed.clone() } }
+    for k in 0..o.lines.len() {
+        let l = o.lines[k]
+        let at = offset - total * std.f64.floor(offset / total)
+        let i: u64 = 0
+        while at >= dashes[i] && dashes[i] < total {
+            at -= dashes[i]
+            i = (i + 1) % dashes.len()
+        }
+        let left = dashes[i] - at
+        let ink = i % 2 == 0
+        if ink { out.move_to(l[0].x, l[0].y) }
+        let n = if o.closed[k] { l.len() } else { l.len() - 1 }
+        for s in 0..n {
+            let a = l[s]
+            let b = l[(s + 1) % l.len()]
+            let len = std.f64.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+            let done: f64 = 0.0
+            while len - done > left {
+                done += left
+                let x = a.x + (b.x - a.x) * done / len
+                let y = a.y + (b.y - a.y) * done / len
+                if ink { out.line_to(x, y) } else { out.move_to(x, y) }
+                ink = !ink
+                i = (i + 1) % dashes.len()
+                left = std.num.max(dashes[i], 0.001)
+            }
+            left -= len - done
+            if ink { out.line_to(b.x, b.y) }
+        }
+    }
+    out
+}
+
+/// Paints a colour through a cover. The image must already have the channels the colour needs.
+pub fn paint_cover(mut img: Image, c: Cover, colour: Colour) {
+    let ch = img.channels
+    let n = img.colours()
+    let col: [f32; 3] = [colour.r, colour.g, colour.b]
+    let strength = colour.a / FULL
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let a = c.v[y * c.w + x] * strength
+            if a <= 0.0 { continue }
+            let o = ((c.y.to_u64() + y) * img.w + c.x.to_u64() + x) * ch
+            if img.alpha {
+                let da = img.data[o + n] / FULL
+                let t = a + da * (1.0 - a)
+                for i in 0..n { img.data[o + i] = (col[i] * a + img.data[o + i] * da * (1.0 - a)) / t }
+                img.data[o + n] = t * FULL
+            } else if a >= 1.0 {
+                for i in 0..n { img.data[o + i] = col[i] }
+            } else {
+                for i in 0..n { img.data[o + i] = col[i] * a + img.data[o + i] * (1.0 - a) }
+            }
+        }
+    }
+}

@@ -1,0 +1,708 @@
+/// JPEG files. Decoding uses Blood's own `image` package. The encoder is here because that one
+/// has no gray, progressive or optimised output. It follows libjpeg's integer arithmetic, so files
+/// decode to the same pixels as ImageMagick's.
+namespace bloodmagick
+
+pub struct JpegOptions {
+    pub quality: u64 = 92
+    pub progressive: bool = false
+    /// Luma samples per chroma sample across and down: 1x1, 2x1 or 2x2. 0 picks by quality.
+    pub across: u64 = 0
+    pub down: u64 = 0
+}
+
+priv const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+priv const LUMA_Q: [u32; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+    18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+
+priv const CHROMA_Q: [u32; 64] = [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
+
+/// Quantiser steps in natural order for a quality of 1 to 100.
+priv fn quant_table(base: [u32; 64], quality: u64) -> [i32; 64] {
+    let q = std.num.clamp(quality, 1, 100).to_u32()
+    let scale = if q < 50 { 5000 / q } else { 200 - q * 2 }
+    let out: [i32; 64] = [1; 64]
+    for i in 0..64 { out[i] = std.num.clamp((base[i] * scale + 50) / 100, 1, 255).to_i32() }
+    out
+}
+
+/// One colour plane: samples, then its quantised coefficients in zigzag order.
+priv struct Plane { w: u64, h: u64, blocks_w: u64, blocks_h: u64, h_samp: u64, v_samp: u64, coef: Vec<i16> }
+
+@overflow(wrap) @inline priv fn descale(x: i32, n: i32) -> i32 { (x + (1i32 << (n - 1))) >> n }
+
+/// libjpeg's `jpeg_fdct_islow`: the slow, accurate integer transform. Output is scaled by 8.
+@overflow(wrap) priv fn fdct(mut d: [i32; 64]) {
+    // Each lane transforms one line. The rows come first, so they are turned into columns.
+    turn8(mut d)
+    fdct_lines(mut d, true)
+    turn8(mut d)
+    fdct_lines(mut d, false)
+}
+
+@overflow(wrap) @inline priv fn turn8(mut d: [i32; 64]) {
+    let t = d
+    for y in 0..8 { for x in 0..8 { d[(y * 8 + x) & 63] = t[(x * 8 + y) & 63] } }
+}
+
+@overflow(wrap) @inline(always) priv fn down8(v: simd<i32, 8>, n: i32) -> simd<i32, 8> { (v + std.simd.i32x8.splat(1 << (n - 1))) >> std.simd.i32x8.splat(n) }
+@overflow(wrap) @inline(always) priv fn by8(v: simd<i32, 8>, k: i32) -> simd<i32, 8> { v * std.simd.i32x8.splat(k) }
+
+@overflow(wrap) @inline priv fn fdct_lines(mut d: [i32; 64], first: bool) {
+    let down: i32 = if first { 11 } else { 15 }
+    let r0 = std.simd.i32x8.load_slice(d, 0)
+    let r1 = std.simd.i32x8.load_slice(d, 8)
+    let r2 = std.simd.i32x8.load_slice(d, 16)
+    let r3 = std.simd.i32x8.load_slice(d, 24)
+    let r4 = std.simd.i32x8.load_slice(d, 32)
+    let r5 = std.simd.i32x8.load_slice(d, 40)
+    let r6 = std.simd.i32x8.load_slice(d, 48)
+    let r7 = std.simd.i32x8.load_slice(d, 56)
+    let a0 = r0 + r7
+    let a7 = r0 - r7
+    let a1 = r1 + r6
+    let a6 = r1 - r6
+    let a2 = r2 + r5
+    let a5 = r2 - r5
+    let a3 = r3 + r4
+    let a4 = r3 - r4
+    let b0 = a0 + a3
+    let b3 = a0 - a3
+    let b1 = a1 + a2
+    let b2 = a1 - a2
+    std.simd.i32x8.store_slice(if first { by8(b0 + b1, 4) } else { down8(b0 + b1, 2) }, mut d, 0)
+    std.simd.i32x8.store_slice(if first { by8(b0 - b1, 4) } else { down8(b0 - b1, 2) }, mut d, 32)
+    let z1 = by8(b2 + b3, 4433)
+    std.simd.i32x8.store_slice(down8(z1 + by8(b3, 6270), down), mut d, 16)
+    std.simd.i32x8.store_slice(down8(z1 - by8(b2, 15137), down), mut d, 48)
+    let y1 = by8(a4 + a7, -7373)
+    let y2 = by8(a5 + a6, -20995)
+    let y5 = by8(a4 + a6 + a5 + a7, 9633)
+    let y3 = by8(a4 + a6, -16069) + y5
+    let y4 = by8(a5 + a7, -3196) + y5
+    std.simd.i32x8.store_slice(down8(by8(a4, 2446) + y1 + y3, down), mut d, 56)
+    std.simd.i32x8.store_slice(down8(by8(a5, 16819) + y2 + y4, down), mut d, 40)
+    std.simd.i32x8.store_slice(down8(by8(a6, 25172) + y2 + y3, down), mut d, 24)
+    std.simd.i32x8.store_slice(down8(by8(a7, 12299) + y1 + y4, down), mut d, 8)
+}
+
+/// A plane of samples, padded to whole blocks.
+///
+/// Rows are `pitch` bytes apart and begin `from` bytes in.
+priv struct Samples { w: u64, h: u64, pitch: u64, from: u64, data: Vec<u8> }
+
+@inline(always) priv fn byte_of(q: f32) -> u8 { byte_bits(q).to_u8() }
+
+/// Luma and chroma for every pixel. Each row holds a row of luma, then for colour one of blue and one
+/// of red chroma, `pw` bytes each.
+priv fn colour_planes(img: Image, pw: u64, ph: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let ch = img.channels
+    let src = img.data.view_of()
+    let gray = img.is_gray()
+    let w = img.w
+    let h = img.h
+    let pitch = if gray { pw } else { pw * 3 }
+    let out = Vec.zeroed_u8(pitch * ph)
+    let rows = rows_per(w * h * ch, pitch)
+    std.tasks.par_for_chunks_mut<u8>(mut out, rows * pitch) { i: u64, mut part: [u8] =>
+        let rgb = Vec.filled<i32>(if gray { 0 } else { w * 6 }, 0)
+        for k in 0..part.len() / pitch {
+            let y = std.num.min(i * rows + k, h - 1)
+            let s = src[y * w * ch..(y + 1) * w * ch]
+            if gray {
+                for x in 0..w { part[k * pitch + x] = byte_of(s[x * ch]) }
+                for x in w..pw { part[k * pitch + x] = part[k * pitch + w - 1] }
+                continue
+            }
+            ycc_row(s, ch, w, pw, mut part[k * pitch..(k + 1) * pitch], mut rgb)
+        }
+    }
+    out
+}
+
+/// Bytes of one row: first apart by channel, which the colour sums then read eight or more at a time.
+@overflow(wrap) @inline(never) priv fn ycc_row(s: [f32], ch: u64, w: u64, pw: u64, mut out: [u8], mut rgb: [i32]) {
+    // Every sample first, then apart by channel.
+    let flat = w * 3
+    let px = s[0..w * ch]
+    if ch == 3 {
+        for i in 0..w * 3 { rgb[flat + i] = byte_bits(px[i]).to_i32() }
+    } else {
+        for x in 0..w { for c in 0..3 { rgb[flat + x * 3 + c] = byte_bits(px[x * ch + c]).to_i32() } }
+    }
+    for x in 0..w {
+        rgb[x] = rgb[flat + x * 3]
+        rgb[w + x] = rgb[flat + x * 3 + 1]
+        rgb[w * 2 + x] = rgb[flat + x * 3 + 2]
+    }
+    let rs = rgb[0..w]
+    let gs = rgb[w..w * 2]
+    let bs = rgb[w * 2..w * 3]
+    mix_row(rs, gs, bs, 19595, 38470, 7471, 32768, mut out[0..w])
+    mix_row(rs, gs, bs, -11059, -21709, 32768, 8421375, mut out[pw..pw + w])
+    mix_row(rs, gs, bs, 32768, -27439, -5329, 8421375, mut out[pw * 2..pw * 2 + w])
+    for x in w..pw {
+        out[x] = out[w - 1]
+        out[pw + x] = out[pw + w - 1]
+        out[pw * 2 + x] = out[pw * 2 + w - 1]
+    }
+}
+
+@overflow(wrap) @inline(never) priv fn mix_row(r: [i32], g: [i32], b: [i32], kr: i32, kg: i32, kb: i32, add: i32, mut out: [u8]) {
+    let n = out.len()
+    let rr = r[0..n]
+    let gg = g[0..n]
+    let bb = b[0..n]
+    for x in 0..n { out[x] = ((kr * rr[x] + kg * gg[x] + kb * bb[x] + add) >> 16).to_u8() }
+}
+
+/// Averages groups of samples as libjpeg does, with its alternating rounding.
+priv fn shrink(s: Samples, across: u64, down: u64) -> Samples needs { std.tasks.Tasks } {
+    let w = s.w / across
+    let h = s.h / down
+    let out = Vec.zeroed_u8(w * h)
+    let src = s.data.view_of()
+    let pitch = s.pitch
+    let rows = rows_per(w * h, w)
+    std.tasks.par_for_chunks_mut<u8>(mut out, rows * w) { i: u64, mut part: [u8] =>
+        for k in 0..part.len() / w {
+            let y = i * rows + k
+            let a = src[s.from + y * down * pitch..s.from + y * down * pitch + s.w]
+            let b = src[s.from + (y * down + down - 1) * pitch..s.from + (y * down + down - 1) * pitch + s.w]
+            let at = k * w
+            if down == 2 {
+                for x in 0..w { part[at + x] = ((a[x * 2].to_u32() + a[x * 2 + 1].to_u32() + b[x * 2].to_u32() + b[x * 2 + 1].to_u32() + 1 + (x & 1).to_u32()) >> 2).to_u8() }
+            } else {
+                for x in 0..w { part[at + x] = ((a[x * 2].to_u32() + a[x * 2 + 1].to_u32() + (x & 1).to_u32()) >> 1).to_u8() }
+            }
+        }
+    }
+    Samples { w: w, h: h, pitch: w, from: 0, data: out }
+}
+
+/// Divides by eight times the quantiser and rounds halves away from zero. The sums are whole numbers
+/// below 2^24, for which the quotient of two 32-bit floats never rounds up to the next whole number.
+@overflow(wrap) @inline priv fn quantise(mut d: [i32; 64], steps: [f32; 64]) {
+    for k in 0..64 {
+        let v = d[k]
+        let sign = v >> 31
+        let m = whole_part((((v ^ sign) - sign).to_f32() + steps[k] * 0.5) / steps[k])
+        d[k] = (m ^ sign) - sign
+    }
+}
+
+priv fn transform(s: Samples, q: [i32; 64], h_samp: u64, v_samp: u64, w: u64, h: u64) -> Plane needs { std.tasks.Tasks } {
+    let bw = s.w / 8
+    let bh = s.h / 8
+    let coef = Vec.filled<i16>(bw * bh * 64, 0i16)
+    let src = s.data.view_of()
+    let stride = s.pitch
+    let from = s.from
+    let steps: [f32; 64] = [0.0; 64]
+    for k in 0..64 { steps[k] = (q[k] * 8).to_f32() }
+    let rows = std.num.max(1, 2048 / std.num.max(1, bw))
+    std.tasks.par_for_chunks_mut<i16>(mut coef, bw * 64 * rows) { i: u64, mut part: [i16] =>
+        let n = part.len() / 64
+        for b in 0..n {
+            let by = i * rows + b / bw
+            let bx = b % bw
+            let d: [i32; 64] = [0; 64]
+            for y in 0..8 {
+                let at = from + (by * 8 + y) * stride + bx * 8
+                let r = src[at..at + 8]
+                for x in 0..8 { d[y * 8 + x] = r[x].to_i32() - 128 }
+            }
+            fdct(mut d)
+            quantise(mut d, steps)
+            for k in 0..64 { part[b * 64 + k] = d[ZIGZAG[k].to_u64() & 63].to_i16() }
+        }
+    }
+    Plane { w: w, h: h, blocks_w: bw, blocks_h: bh, h_samp: h_samp, v_samp: v_samp, coef: coef }
+}
+
+/// A Huffman table: how many codes of each length, their symbols, and the codes by symbol.
+priv struct Huff { counts: [u8; 17], symbols: Vec<u8>, code: [u32; 256], size: [u8; 256] }
+
+/// The best table for these symbol frequencies, with codes of at most 16 bits. This is libjpeg's
+/// `jpeg_gen_optimal_table`.
+priv fn best_table(freq: [u64; 257]) -> Huff {
+    let f = freq
+    let used: u64 = 0
+    for n in f { used += n }
+    if used == 0 { return Huff { counts: [0; 17], symbols: [], code: [0; 256], size: [0; 256] } }
+    f[256] = 1
+    let size: [u32; 257] = [0; 257]
+    let next: [i32; 257] = [-1; 257]
+    while true {
+        let a: i64 = -1
+        let b: i64 = -1
+        let low = std.u64.MAX
+        for i in 0..257 { if f[i] > 0 && f[i] <= low { low = f[i]; a = i.to_i64() } }
+        low = std.u64.MAX
+        for i in 0..257 { if f[i] > 0 && f[i] <= low && i.to_i64() != a { low = f[i]; b = i.to_i64() } }
+        if b < 0 { break }
+        let i = a.to_u64()
+        let j = b.to_u64()
+        f[i] += f[j]
+        f[j] = 0
+        size[i] += 1
+        while next[i] >= 0 {
+            i = next[i].to_u64()
+            size[i] += 1
+        }
+        next[i] = b.to_i32()
+        size[j] += 1
+        while next[j] >= 0 {
+            j = next[j].to_u64()
+            size[j] += 1
+        }
+    }
+    let bits: [u32; 64] = [0; 64]
+    for i in 0..257 { if size[i] > 0 { bits[std.num.min(size[i], 63).to_u64()] += 1 } }
+    let i: u64 = 63
+    while i > 16 {
+        while bits[i] > 0 {
+            let j = i - 2
+            while bits[j] == 0 { j -= 1 }
+            bits[i] -= 2
+            bits[i - 1] += 1
+            bits[j + 1] += 2
+            bits[j] -= 1
+        }
+        i -= 1
+    }
+    while bits[i] == 0 { i -= 1 }
+    bits[i] -= 1
+    let out = Huff { counts: [0; 17], symbols: [], code: [0; 256], size: [0; 256] }
+    for k in 1..17 { out.counts[k] = bits[k].to_u8() }
+    for len in 1..64 { for s in 0..256 { if size[s] == len.to_u32() { out.symbols.push(s.to_u8()) } } }
+    let code: u32 = 0
+    let at: u64 = 0
+    for len in 1..17 {
+        for _ in 0..out.counts[len].to_u64() {
+            let s = out.symbols[at].to_u64()
+            out.code[s] = code
+            out.size[s] = len.to_u8()
+            code += 1
+            at += 1
+        }
+        code = code << 1
+    }
+    out
+}
+
+@overflow(wrap) @inline priv fn bit_size(v: i32) -> u32 { 32 - (if v < 0 { -v } else { v }).to_u32().leading_zeros() }
+
+/// Either counts symbols or writes them; the same walk over the coefficients does both. `out`
+/// holds whole groups of 32 bits, without the zero bytes that JPEG puts after 0xff.
+priv struct Sink {
+    counting: bool
+    freq: [[u64; 257]; 4]
+    /// Codes and their sizes: `code * 256 + size`.
+    codes: [[u32; 256]; 4]
+    acc: u64
+    n: u32
+    out: Vec<u8>
+}
+
+@overflow(wrap) @inline priv fn Sink.bits(mut s: Sink, code: u32, size: u32) {
+    s.acc = (s.acc << size) | code.to_u64()
+    s.n += size
+    if s.n >= 32 {
+        s.n -= 32
+        s.out.push_u32_be(((s.acc >> s.n) & 0xffffffff).to_u32())
+        s.acc = s.acc & ((1u64 << s.n) - 1)
+    }
+}
+
+/// Symbols of table `t`, each followed by `size` raw bits of `v`.
+@overflow(wrap) @inline priv fn Sink.symbol(mut s: Sink, t: u64, sym: u32, v: u32, size: u32) {
+    let k = sym.to_u64() & 255
+    if s.counting {
+        s.freq[t & 3][k] += 1
+        return
+    }
+    let c = s.codes[t & 3][k]
+    s.bits((c >> 8 << size) | (v & ((1u32 << size) - 1)), (c & 255) + size)
+}
+
+@overflow(wrap) priv fn Sink.dc(mut s: Sink, t: u64, diff: i32) {
+    let n = bit_size(diff)
+    s.symbol(t, n, (if diff < 0 { diff - 1 } else { diff }).to_u32(), n)
+}
+
+@overflow(wrap) priv fn Sink.ac(mut s: Sink, t: u64, b: [i16], from: u64, to: u64) {
+    // One bit for each coefficient that isn't zero, so that runs of zeros cost nothing.
+    let mask: u64 = 0
+    for k in 0..64 { mask = mask | (if b[k] != 0 { 1u64 } else { 0 }) << k }
+    mask = mask >> from << from
+    if to < 64 { mask = mask & ((1u64 << to) - 1) }
+    let next = from
+    while mask != 0 {
+        let k = mask.trailing_zeros()
+        mask = mask & (mask - 1)
+        let run = (k - next).to_u32()
+        next = k + 1
+        while run > 15 {
+            s.symbol(t, 0xf0, 0, 0)
+            run -= 16
+        }
+        let v = b[k & 63].to_i32()
+        let n = bit_size(v)
+        s.symbol(t, run * 16 + n, (if v < 0 { v - 1 } else { v }).to_u32(), n)
+    }
+    if next < to { s.symbol(t, 0, 0, 0) }
+}
+
+/// One scan: which planes, and which coefficients of each block.
+@derive(Copy) priv struct Scan { plane: u64, all: bool, from: u64, to: u64 }
+
+/// Rows of units in a scan: of whole groups of blocks when planes are interleaved.
+priv fn scan_rows(planes: Vec<Plane>, sc: Scan) -> u64 {
+    if sc.all && planes.len() > 1 { planes[0].blocks_h / planes[0].v_samp } else { (planes[sc.plane].h + 7) / 8 }
+}
+
+/// Runs over rows `from` to `to` of a scan. The first DC of a part differs from the last DC of the
+/// part before, which is known without coding that part.
+@overflow(wrap) priv fn walk(planes: Vec<Plane>, sc: Scan, from: u64, to: u64, mut s: Sink) {
+    if sc.all && planes.len() > 1 {
+        let last: [i32; 3] = [0, 0, 0]
+        let mw = planes[0].blocks_w / planes[0].h_samp
+        if from > 0 {
+            for p in 0..3 {
+                let pl = planes[p]
+                last[p] = pl.coef[(from * pl.v_samp * pl.blocks_w - 1) * 64].to_i32()
+            }
+        }
+        for my in from..to {
+            for mx in 0..mw {
+                for p in 0..planes.len() {
+                    let pl = planes[p]
+                    let t: u64 = if p == 0 { 0 } else { 1 }
+                    for v in 0..pl.v_samp {
+                        for h in 0..pl.h_samp {
+                            let at = ((my * pl.v_samp + v) * pl.blocks_w + mx * pl.h_samp + h) * 64
+                            let b = pl.coef[at..at + 64]
+                            let dc = b[0].to_i32()
+                            s.dc(t, dc - last[p])
+                            last[p] = dc
+                            if sc.to > 1 { s.ac(t + 2, b, 1, sc.to) }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    // A single plane covers only the blocks that hold image samples.
+    let pl = planes[sc.plane]
+    let t: u64 = if sc.plane == 0 { 0 } else { 1 }
+    let wide = (pl.w + 7) / 8
+    let last: i32 = if from > 0 { pl.coef[((from - 1) * pl.blocks_w + wide - 1) * 64].to_i32() } else { 0 }
+    for y in from..to {
+        for x in 0..wide {
+            let at = (y * pl.blocks_w + x) * 64
+            let b = pl.coef[at..at + 64]
+            if sc.from == 0 {
+                let dc = b[0].to_i32()
+                s.dc(t, dc - last)
+                last = dc
+            }
+            if sc.to > 1 { s.ac(t + 2, b, std.num.max(1, sc.from), sc.to) }
+        }
+    }
+}
+
+/// Joins the bits of the parts, adding the zero byte after each 0xff.
+@overflow(wrap) priv fn join_parts(parts: Vec<Sink>, mut out: Vec<u8>) {
+    let acc: u64 = 0
+    let n: u32 = 0
+    for p in parts {
+        let d = p.out.view_of()
+        let i: u64 = 0
+        while i + 4 <= d.len() {
+            let v = (d[i].to_u32() << 24) | (d[i + 1].to_u32() << 16) | (d[i + 2].to_u32() << 8) | d[i + 3].to_u32()
+            i += 4
+            acc = (acc << 32) | v.to_u64()
+            let w = ((acc >> n) & 0xffffffff).to_u32()
+            acc = acc & ((1u64 << n) - 1)
+            // Whether any of the four bytes is 0xff.
+            let z = w ^ 0xffffffff
+            if (z.wrapping_sub(0x01010101) & ~z & 0x80808080) == 0 { out.push_u32_be(w) } else {
+                for k in 0..4u32 {
+                    let b = ((w >> (24 - k * 8)) & 255).to_u8()
+                    out.push(b)
+                    if b == 255 { out.push(0) }
+                }
+            }
+        }
+        acc = (acc << p.n) | p.acc
+        n += p.n
+        while n >= 8 {
+            n -= 8
+            let b = ((acc >> n) & 255).to_u8()
+            out.push(b)
+            if b == 255 { out.push(0) }
+        }
+        acc = acc & ((1u64 << n) - 1)
+    }
+    if n > 0 {
+        // Ones fill the last byte.
+        let b = (((acc << (8 - n)) | ((1u64 << (8 - n)) - 1)) & 255).to_u8()
+        out.push(b)
+        if b == 255 { out.push(0) }
+    }
+}
+
+priv fn segment(mut out: Vec<u8>, marker: u8, body: [u8]) {
+    out.push(255)
+    out.push(marker)
+    out.push_u16_be((body.len() + 2).to_u16())
+    out.push_bytes(body)
+}
+
+priv fn write_metadata(mut out: Vec<u8>, m: Meta) {
+    let j: Vec<u8> = b"JFIF\x00\x01\x01"
+    let dense = m.density_x > 0.0
+    j.push(if dense { m.units.to_u8() } else { 0 })
+    j.push_u16_be(if dense { (m.density_x + 0.5).to_u16() } else { 1 })
+    j.push_u16_be(if dense { (std.num.max(m.density_y, 1.0) + 0.5).to_u16() } else { 1 })
+    j.push(0)
+    j.push(0)
+    segment(mut out, 0xe0, j)
+    if m.exif.len() > 0 && m.exif.len() < 65_500 {
+        let b: Vec<u8> = b"Exif\x00\x00"
+        b.push_bytes(m.exif)
+        segment(mut out, 0xe1, b)
+    }
+    if m.xmp.len() > 0 && m.xmp.len() < 65_000 {
+        let b: Vec<u8> = b"http://ns.adobe.com/xap/1.0/\x00"
+        b.push_bytes(m.xmp)
+        segment(mut out, 0xe1, b)
+    }
+    let pieces = (m.icc.len() + 65_518) / 65_519
+    for i in 0..pieces {
+        let b: Vec<u8> = b"ICC_PROFILE\x00"
+        b.push((i + 1).to_u8())
+        b.push(pieces.to_u8())
+        b.push_bytes(m.icc[i * 65_519..std.num.min((i + 1) * 65_519, m.icc.len())])
+        segment(mut out, 0xe2, b)
+    }
+    for p in m.props {
+        if p.0 == "comment" && p.1.len() < 65_000 { segment(mut out, 0xfe, p.1) }
+    }
+}
+
+pub fn encode_jpeg(img: Image, o: JpegOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    if img.w > 65_500 || img.h > 65_500 { fail Stop.Say("image too large for JPEG") }
+    let gray = img.is_gray()
+    let hs: u64 = if gray { 1 } else if o.across > 0 { o.across } else if o.quality >= 90 { 1 } else { 2 }
+    let vs: u64 = if gray { 1 } else if o.down > 0 { o.down } else if o.quality >= 90 { 1 } else { 2 }
+    if hs > 2 || vs > 2 || (hs == 1 && vs == 2) { fail Stop.Say("unsupported JPEG sampling factor: use 1x1, 2x1 or 2x2") }
+    let pw = (img.w + hs * 8 - 1) / (hs * 8) * hs * 8
+    let ph = (img.h + vs * 8 - 1) / (vs * 8) * vs * 8
+    let lq = quant_table(LUMA_Q, o.quality)
+    let cq = quant_table(CHROMA_Q, o.quality)
+    let planes: Vec<Plane> = []
+    let full = Samples { w: pw, h: ph, pitch: if gray { pw } else { pw * 3 }, from: 0, data: colour_planes(img, pw, ph) }
+    planes.push(transform(full, lq, hs, vs, img.w, img.h))
+    if !gray {
+        for c in 1..3 {
+            full.from = pw * c
+            let cw = (img.w + hs - 1) / hs
+            let chroma_h = (img.h + vs - 1) / vs
+            planes.push(if hs == 1 && vs == 1 { transform(full, cq, 1, 1, cw, chroma_h) } else { transform(shrink(full, hs, vs), cq, 1, 1, cw, chroma_h) })
+        }
+    }
+    let out = Vec.with_capacity<u8>(img.w * img.h / 4 + 4096)
+    out.push_bytes(b"\xff\xd8")
+    write_metadata(mut out, img.meta)
+    let table_count: u64 = if gray { 1 } else { 2 }
+    for t in 0..table_count {
+        let b: Vec<u8> = [t.to_u8()]
+        for k in 0..64 { b.push((if t == 0 { lq[ZIGZAG[k].to_u64()] } else { cq[ZIGZAG[k].to_u64()] }).to_u8()) }
+        segment(mut out, 0xdb, b)
+    }
+    let f: Vec<u8> = [8]
+    f.push_u16_be(img.h.to_u16())
+    f.push_u16_be(img.w.to_u16())
+    f.push(planes.len().to_u8())
+    for p in 0..planes.len() {
+        f.push((p + 1).to_u8())
+        f.push((planes[p].h_samp * 16 + planes[p].v_samp).to_u8())
+        f.push(if p == 0 { 0 } else { 1 })
+    }
+    segment(mut out, if o.progressive { 0xc2 } else { 0xc0 }, f)
+    let scans: Vec<Scan> = []
+    if o.progressive {
+        scans.push(Scan { plane: 0, all: true, from: 0, to: 1 })
+        scans.push(Scan { plane: 0, all: false, from: 1, to: 6 })
+        for c in 1..planes.len() { scans.push(Scan { plane: c, all: false, from: 1, to: 64 }) }
+        scans.push(Scan { plane: 0, all: false, from: 6, to: 64 })
+    } else {
+        scans.push(Scan { plane: 0, all: true, from: 0, to: 64 })
+    }
+    for sc in scans {
+        let total = scan_rows(planes, sc)
+        let each = if img.data.len() < 200_000 { std.num.max(total, 1) } else { std.num.max(total / 32, 1) }
+        let ranges: Vec<(u64, u64)> = []
+        let r0: u64 = 0
+        while r0 < total { ranges.push((r0, std.num.min(r0 + each, total))); r0 += each }
+        let counts = std.tasks.par_map_dynamic<(u64, u64), [[u64; 257]; 4]>(ranges, 1) { r =>
+            let s = Sink { counting: true, freq: [[0; 257]; 4], codes: [[0; 256]; 4], acc: 0, n: 0, out: [] }
+            walk(planes, sc, r.0, r.1, mut s)
+            s.freq
+        }
+        let codes: [[u32; 256]; 4] = [[0; 256]; 4]
+        for t in 0..4 {
+            let sum: [u64; 257] = [0; 257]
+            for c in counts { for k in 0..257 { sum[k] += c[t][k] } }
+            let h = best_table(sum)
+            if h.symbols.len() > 0 {
+                let b: Vec<u8> = [((t / 2) * 16 + t % 2).to_u8()]
+                for k in 1..17 { b.push(h.counts[k]) }
+                b.push_bytes(h.symbols)
+                segment(mut out, 0xc4, b)
+            }
+            for k in 0..256 { codes[t][k] = h.code[k] * 256 + h.size[k].to_u32() }
+        }
+        let b: Vec<u8> = []
+        if sc.all {
+            b.push(planes.len().to_u8())
+            for p in 0..planes.len() {
+                b.push((p + 1).to_u8())
+                b.push(if p == 0 { 0 } else { 0x11 })
+            }
+        } else {
+            b.push(1)
+            b.push((sc.plane + 1).to_u8())
+            b.push(if sc.plane == 0 { 0 } else { 0x11 })
+        }
+        b.push(sc.from.to_u8())
+        b.push((sc.to - 1).to_u8())
+        b.push(0)
+        segment(mut out, 0xda, b)
+        let parts = std.tasks.par_map_dynamic<(u64, u64), Sink>(ranges, 1) { r =>
+            let s = Sink { counting: false, freq: [[0; 257]; 4], codes: codes, acc: 0, n: 0, out: [] }
+            walk(planes, sc, r.0, r.1, mut s)
+            s
+        }
+        join_parts(parts, mut out)
+    }
+    out.push_bytes(b"\xff\xd9")
+    out
+}
+
+pub const CODEC_CAPS: image.Caps = image.Caps { max_pixels: 134_217_728, max_chunks: 1_000_000 }
+
+pub fn codec_error(kind: str, e: image.Error) -> Stop {
+    match e {
+        .Malformed => Stop.Say("corrupt $kind image"),
+        .Unsupported => Stop.Say("this kind of $kind file isn't supported"),
+        .PixelLimit { w, h } => Stop.Say("${w}x$h exceeds the size limit for $kind files"),
+    }
+}
+
+@derive(Copy) priv struct Pick { gray: bool, alpha: bool }
+
+/// Turns packed RGBA bytes into an image, keeping only the channels that are used.
+pub fn from_rgba8(px: [u8], w: u64, h: u64, gray: bool, alpha: bool) -> Image needs { std.tasks.Tasks } {
+    let ch: u64 = (if gray { 1 } else { 3 }) + (if alpha { 1 } else { 0 })
+    let img = Image.blank(w, h, ch, alpha, 8)
+    let stride = w * ch
+    let rows = rows_per(img.data.len(), stride)
+    std.tasks.par_for_chunks_mut<f32>(mut img.data, rows * stride) { i: u64, mut part: [f32] =>
+        let n = part.len() / ch
+        let s = px[i * rows * w * 4..(i * rows * w + n) * 4]
+        if ch == 3 {
+            rgb_samples_of(s, mut part)
+        } else if ch == 4 {
+            samples_of(s, mut part)
+        } else {
+            for k in 0..n {
+                part[k * ch] = (s[k * 4].to_u32() * 257).to_f32()
+                if alpha { part[k * ch + 1] = (s[k * 4 + 3].to_u32() * 257).to_f32() }
+            }
+        }
+    }
+    img
+}
+
+/// Estimates the quality a JPEG was saved with from its luma quantiser, as the inverse of
+/// `quant_table`.
+priv fn guess_quality(steps: [u8]) -> u64 {
+    let best: u64 = 0
+    let least: u64 = 1_000_000
+    for q in 1..101 {
+        let t = quant_table(LUMA_Q, q)
+        let sum: u64 = 0
+        for k in 0..64 {
+            let d = steps[k].to_i32() - t[ZIGZAG[k].to_u64()]
+            sum += (if d < 0 { -d } else { d }).to_u64()
+        }
+        if sum <= least {
+            least = sum
+            best = q
+        }
+    }
+    best
+}
+
+/// Reads the segments before the image data for everything that isn't pixels.
+pub fn jpeg_metadata(d: [u8], mut m: Meta) {
+    let i: u64 = 2
+    while i + 4 <= d.len() && d[i] == 255 {
+        let marker = d[i + 1]
+        if marker == 255 {
+            i += 1
+            continue
+        }
+        if marker == 0xda || marker == 0xd9 { return }
+        let len = d[i + 2].to_u64() * 256 + d[i + 3].to_u64()
+        if len < 2 || i + 2 + len > d.len() { return }
+        let b = d[i + 4..i + 2 + len]
+        if marker == 0xe0 && b.len() >= 12 && std.bytes.starts_with(b, b"JFIF\x00") {
+            if b[7] > 0 {
+                m.units = b[7].to_u64()
+                m.density_x = (b[8].to_u32() * 256 + b[9].to_u32()).to_f64()
+                m.density_y = (b[10].to_u32() * 256 + b[11].to_u32()).to_f64()
+            }
+        } else if marker == 0xe1 && std.bytes.starts_with(b, b"Exif\x00\x00") {
+            m.exif = b[6..b.len()].to_vec()
+        } else if marker == 0xe1 && std.bytes.starts_with(b, b"http://ns.adobe.com/xap/1.0/\x00") {
+            m.xmp = b[29..b.len()].to_vec()
+        } else if marker == 0xe2 && b.len() > 14 && std.bytes.starts_with(b, b"ICC_PROFILE\x00") {
+            m.icc.push_bytes(b[14..b.len()])
+        } else if marker == 0xfe {
+            m.props.push(("comment", std.text.from_utf8_lossy(b)))
+        } else if marker == 0xdb && b.len() >= 65 && b[0] == 0 {
+            m.quality = guess_quality(b[1..65])
+        } else if marker >= 0xc0 && marker <= 0xc2 && b.len() >= 6 {
+            m.interlaced = marker == 0xc2
+            let n = b[5].to_u64()
+            let text = ""
+            for k in 0..n {
+                if 7 + k * 3 >= b.len() { break }
+                let f = b[7 + k * 3].to_u64()
+                text.push("${if k > 0 { "," } else { "" }}${f / 16}x${f % 16}")
+            }
+            if n == 1 { m.palette = 256 }
+            m.props.push(("jpeg:sampling-factor", text))
+        }
+        i += 2 + len
+    }
+}
+
+pub fn decode_jpeg(d: [u8], eighths: u32) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("JPEG", e) } }
+    let px = image.jpeg_decode_with(d, CODEC_CAPS, image.JpegOptions { scale: eighths }) catch { e => { fail codec_error("JPEG", e) } }
+    let img = from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), head.channels == 1, false)
+    jpeg_metadata(d, mut img.meta)
+    img
+}

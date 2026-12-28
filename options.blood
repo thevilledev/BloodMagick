@@ -1,0 +1,74 @@
+/// How many arguments each option takes, so that options this program doesn't act on can still be
+/// told apart from mistakes. Taken from the table in ImageMagick's MagickCore/option.c.
+namespace bloodmagick
+
+/// Arguments of an option, or nothing if ImageMagick doesn't have it either.
+pub fn arity(opt: str) -> Option<u64> {
+    match opt {
+        "+adjoin" | "+affine" | "+affinity" | "+annotate" | "+antialias" | "+append" | "+attenuate" | "+authenticate" | "+auto-gamma" | "+auto-level" | 
+        "+auto-orient" | "+average" | "+backdrop" | "+background" | "+bias" | "+black-point-compensation" | "+black-threshold" | "+blend" | "+blue-primary" | 
+        "+blur" | "+bordercolor" | "+borderwidth" | "+box" | "+brightness-contrast" | "+cache" | "+caption" | "+channel" | "+clamp" | "+clip" | 
+        "+clip-mask" | "+clone" | "+clut" | "+coalesce" | "+color-threshold" | "+colormap" | "+colorspace" | "+comment" | "+compare" | "+compose" | 
+        "+composite" | "+compress" | "+concurrent" | "+contrast" | "+debug" | "+deconstruct" | "+delay" | "+delete" | "+density" | "+depth" | "+descend" | 
+        "+deskew" | "+despeckle" | "+direction" | "+displace" | "+dispose" | "+dissimilarity-threshold" | "+dissolve" | "+dither" | "+draw" | "+duplicate" | 
+        "+encoding" | "+endian" | "+enhance" | "+equalize" | "+extract" | "+family" | "+features" | "+fft" | "+fill" | "+filter" | "+flatten" | "+flip" | 
+        "+flop" | "+font" | "+foreground" | "+format" | "+fuzz" | "+geometry" | "+gravity" | "+green-primary" | "+hald-clut" | "+highlight-color" | 
+        "+iconGeometry" | "+iconic" | "+identify" | "+ift" | "+immutable" | "+implode" | "+insert" | "+integral" | "+intensity" | "+intent" | "+interlace" | 
+        "+interline-spacing" | "+interpolate" | "+interword-spacing" | "+kerning" | "+kuwahara" | "+label" | "+limit" | "+list" | "+local-contrast" | 
+        "+log" | "+loop" | "+lowlight-color" | "+magnify" | "+map" | "+mask" | "+matte" | "+mattecolor" | "+maximum" | "+metric" | "+minimum" | "+moments" | 
+        "+monitor" | "+monochrome" | "+mosaic" | "+name" | "+negate" | "+normalize" | "+ordered-dither" | "+orient" | "+page" | "+paint" | "+path" | 
+        "+pause" | "+ping" | "+pointsize" | "+polaroid" | "+precision" | "+preview" | "+quality" | "+quantize" | "+quiet" | "+read-mask" | "+red-primary" | 
+        "+regard-warnings" | "+region" | "+remap" | "+remote" | "+render" | "+repage" | "+respect-parentheses" | "+respect-parenthesis" | "+reverse" | 
+        "+sampling-factor" | "+sans0" | "+scene" | "+scenes" | "+screen" | "+seed" | "+separate" | "+shade" | "+shared-memory" | "+silent" | 
+        "+similarity-threshold" | "+size" | "+snaps" | "+sort-pixels" | "+stegano" | "+stereo" | "+strip" | "+stroke" | "+style" | "+subimage-search" | 
+        "+swap" | "+synchronize" | "+taint" | "+text-font" | "+texture" | "+threshold" | "+tile" | "+tile-offset" | "+title" | "+transform" | 
+        "+transparent-color" | "+transpose" | "+transverse" | "+trim" | "+type" | "+undercolor" | "+unique" | "+unique-colors" | "+units" | "+update" | 
+        "+use-pixmap" | "+verbose" | "+version" | "+view" | "+virtual-pixel" | "+visual" | "+watermark" | "+wavelet-denoise" | "+white-balance" | 
+        "+white-point" | "+window" | "+window-group" | "+word-break" | "+write-mask" | "-adjoin" | "-antialias" | "-append" | "-auto-gamma" | "-auto-level" | 
+        "-auto-orient" | "-average" | "-black-point-compensation" | "-clamp" | "-clip" | "-clut" | "-coalesce" | "-combine" | "-compare" | "-composite" | 
+        "-concurrent" | "-contrast" | "-deconstruct" | "-despeckle" | "-enhance" | "-equalize" | "-exit" | "-fft" | "-flatten" | "-flip" | "-flop" | 
+        "-hald-clut" | "-iconic" | "-identify" | "-ift" | "-immutable" | "-integral" | "-magnify" | "-matte" | "-maximum" | "-minimum" | "-moments" | 
+        "-monitor" | "-monochrome" | "-mosaic" | "-negate" | "-noop" | "-normalize" | "-ping" | "-quiet" | "-regard-warnings" | "-render" | 
+        "-respect-parentheses" | "-respect-parenthesis" | "-reverse" | "-sans0" | "-separate" | "-sort-pixels" | "-strip" | "-subimage" | 
+        "-subimage-search" | "-synchronize" | "-taint" | "-transform" | "-transpose" | "-transverse" | "-trim" | "-unique" | "-unique-colors" | "-verbose" | 
+        "-version" | "-white-balance" => .Some(0),
+        "+adaptive-blur" | "+adaptive-resize" | "+adaptive-sharpen" | "+alpha" | "+auto-threshold" | "+bench" | "+bilateral-blur" | "+blue-shift" | 
+        "+border" | "+canny" | "+cdl" | "+charcoal" | "+chop" | "+clahe" | "+clip-path" | "+color-matrix" | "+colorize" | "+colors" | "+combine" | 
+        "+complex" | "+connected-components" | "+contrast-stretch" | "+convolve" | "+crop" | "+cycle" | "+decipher" | "+define" | "+display" | "+duration" | 
+        "+edge" | "+emboss" | "+encipher" | "+evaluate-sequence" | "+extent" | "+frame" | "+fx" | "+gamma" | "+gaussian" | "+gaussian-blur" | "+grayscale" | 
+        "+guided-filter" | "+hough-lines" | "+illuminant" | "+interpolative-resize" | "+lat" | "+layers" | "+level" | "+level-colors" | "+linear-stretch" | 
+        "+liquid-rescale" | "+mean-shift" | "+median" | "+mode" | "+modulate" | "+morph" | "+motion-blur" | "+noise" | "+opaque" | "+poly" | "+posterize" | 
+        "+print" | "+process" | "+profile" | "+raise" | "+random-threshold" | "+range-threshold" | "+recolor" | "+resample" | "+reshape" | "+resize" | 
+        "+retinex" | "+roll" | "+rotate" | "+sample" | "+sans" | "+sans1" | "+scale" | "+segment" | "+selective-blur" | "+sepia-tone" | "+set" | "+shadow" | 
+        "+sharpen" | "+shave" | "+shear" | "+shuffle" | "+sigmoidal-contrast" | "+sketch" | "+smush" | "+solarize" | "+sparse-color" | "+splice" | 
+        "+spread" | "+stretch" | "+strokewidth" | "+swirl" | "+thumbnail" | "+tint" | "+transparent" | "+treedepth" | "+unsharp" | "+vignette" | "+wave" | 
+        "+weight" | "+white-threshold" | "+write" | "--" | "-adaptive-blur" | "-adaptive-resize" | "-adaptive-sharpen" | "-affine" | "-affinity" | "-alpha" | 
+        "-attenuate" | "-authenticate" | "-auto-threshold" | "-backdrop" | "-background" | "-bench" | "-bias" | "-bilateral-blur" | "-black-threshold" | 
+        "-blend" | "-blue-primary" | "-blue-shift" | "-blur" | "-border" | "-bordercolor" | "-borderwidth" | "-box" | "-brightness-contrast" | "-cache" | 
+        "-canny" | "-caption" | "-cdl" | "-channel" | "-channel-fx" | "-charcoal" | "-chop" | "-clahe" | "-clip-mask" | "-clip-path" | "-clone" | 
+        "-color-matrix" | "-color-threshold" | "-colorize" | "-colormap" | "-colors" | "-colorspace" | "-comment" | "-complex" | "-compose" | "-compress" | 
+        "-connected-components" | "-contrast-stretch" | "-convolve" | "-crop" | "-cycle" | "-debug" | "-decipher" | "-define" | "-delay" | "-delete" | 
+        "-density" | "-depth" | "-descend" | "-deskew" | "-direction" | "-displace" | "-display" | "-dispose" | "-dissimilarity-threshold" | "-dissolve" | 
+        "-dither" | "-draw" | "-duplicate" | "-duration" | "-edge" | "-emboss" | "-encipher" | "-encoding" | "-endian" | "-evaluate-sequence" | "-extent" | 
+        "-extract" | "-family" | "-features" | "-fill" | "-filter" | "-font" | "-foreground" | "-format" | "-frame" | "-fuzz" | "-fx" | "-gamma" | 
+        "-gaussian" | "-gaussian-blur" | "-geometry" | "-gravity" | "-grayscale" | "-green-primary" | "-guided-filter" | "-highlight-color" | 
+        "-hough-lines" | "-iconGeometry" | "-illuminant" | "-implode" | "-insert" | "-intensity" | "-intent" | "-interlace" | "-interline-spacing" | 
+        "-interpolate" | "-interpolative-resize" | "-interword-spacing" | "-kerning" | "-kmeans" | "-kuwahara" | "-label" | "-lat" | "-layers" | "-level" | 
+        "-level-colors" | "-linear-stretch" | "-liquid-rescale" | "-list" | "-local-contrast" | "-log" | "-loop" | "-lowlight-color" | "-map" | "-mask" | 
+        "-mattecolor" | "-mean-shift" | "-median" | "-metric" | "-mode" | "-modulate" | "-morph" | "-motion-blur" | "-name" | "-noise" | "-opaque" | 
+        "-ordered-dither" | "-orient" | "-page" | "-paint" | "-path" | "-pause" | "-perceptible" | "-pointsize" | "-polaroid" | "-poly" | "-posterize" | 
+        "-precision" | "-preview" | "-print" | "-process" | "-profile" | "-quality" | "-quantize" | "-raise" | "-random-threshold" | "-range-threshold" | 
+        "-read" | "-read-mask" | "-recolor" | "-red-primary" | "-region" | "-remap" | "-remote" | "-repage" | "-resample" | "-reshape" | "-resize" | 
+        "-retinex" | "-roll" | "-rotate" | "-rotational-blur" | "-sample" | "-sampling-factor" | "-sans" | "-sans1" | "-scale" | "-scene" | "-scenes" | 
+        "-screen" | "-script" | "-seed" | "-segment" | "-selective-blur" | "-sepia-tone" | "-shade" | "-shadow" | "-shared-memory" | "-sharpen" | "-shave" | 
+        "-shear" | "-shuffle" | "-sigmoidal-contrast" | "-silent" | "-similarity-threshold" | "-size" | "-sketch" | "-smush" | "-snaps" | "-solarize" | 
+        "-splice" | "-spread" | "-stegano" | "-stereo" | "-stretch" | "-stroke" | "-strokewidth" | "-style" | "-swap" | "-swirl" | "-text-font" | 
+        "-texture" | "-threshold" | "-thumbnail" | "-tile" | "-tile-offset" | "-tint" | "-title" | "-transparent" | "-transparent-color" | "-treedepth" | 
+        "-type" | "-undercolor" | "-units" | "-unsharp" | "-update" | "-use-pixmap" | "-view" | "-vignette" | "-virtual-pixel" | "-visual" | "-watermark" | 
+        "-wave" | "-wavelet-denoise" | "-weight" | "-white-point" | "-white-threshold" | "-window" | "-window-group" | "-word-break" | "-write" | 
+        "-write-mask" => .Some(1),
+        "+copy" | "+distort" | "+evaluate" | "+floodfill" | "+function" | "+morphology" | "+sans2" | "+statistic" | "-annotate" | "-copy" | "-distort" | 
+        "-evaluate" | "-floodfill" | "-function" | "-limit" | "-morphology" | "-sans2" | "-set" | "-sparse-color" | "-statistic" => .Some(2),
+        _ => .None,
+    }
+}

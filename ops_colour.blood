@@ -1,0 +1,721 @@
+/// Operations that change colours one pixel at a time, and those that need the image's histogram.
+/// Formulas follow ImageMagick's MagickCore/enhance.c, statistic.c, threshold.c and
+/// visual-effects.c.
+namespace bloodmagick
+
+/// Which channels `-channel` selects. `named` is false for the default, all channels in step.
+@derive(Copy, Eq, Show) pub struct Channels { pub r: bool = true, pub g: bool = true, pub b: bool = true, pub a: bool = true, pub named: bool = false }
+
+pub fn parse_channels(text: str) -> Channels fails { Stop } {
+    let t = std.text.ascii_lower_str(text)
+    match t {
+        "all" | "default" | "sync" | "rgb,sync" | "all,sync" => { return Channels {} },
+        "alpha" | "a" | "opacity" | "matte" => { return Channels { r: false, g: false, b: false, a: true, named: true } },
+        "red" | "cyan" | "gray" => { return Channels { g: false, b: false, a: false, named: true } },
+        "green" | "magenta" => { return Channels { r: false, b: false, a: false, named: true } },
+        "blue" | "yellow" => { return Channels { r: false, g: false, a: false, named: true } },
+        _ => {},
+    }
+    let c = Channels { r: false, g: false, b: false, a: false, named: true }
+    for k in t.chars() {
+        match k {
+            'r' | 'c' => { c.r = true }, 'g' | 'm' => { c.g = true }, 'b' | 'y' => { c.b = true },
+            'a' | 'o' => { c.a = true }, ',' => {}, _ => { fail Stop.Say("unrecognized channel type '$text'") },
+        }
+    }
+    c
+}
+
+/// Whether channel `i` of an image with `n` colour channels is selected.
+@inline pub fn Channels.has(c: Channels, i: u64, colours: u64) -> bool {
+    if i >= colours { return c.a }
+    if colours == 1 { return c.r || c.g || c.b }
+    match i { 0 => c.r, 1 => c.g, _ => c.b }
+}
+
+pub enum Evaluate {
+    Abs, Add, AddModulus, And, Cosine, Divide, Exponential, InverseLog, LeftShift, Log, Max, Min, Multiply, Or, Pow,
+    RightShift, Set, Sine, Subtract, Threshold, ThresholdBlack, ThresholdWhite, Xor, Mean, Median, Sum, Rms, UniformNoise, GaussianNoise
+}
+
+pub fn evaluate_named(name: str) -> Option<Evaluate> {
+    match std.text.ascii_lower_str(name) {
+        "abs" => .Some(.Abs), "add" | "plus" => .Some(.Add), "addmodulus" => .Some(.AddModulus), "and" => .Some(.And),
+        "cos" | "cosine" => .Some(.Cosine), "divide" => .Some(.Divide), "exp" | "exponential" => .Some(.Exponential),
+        "inverselog" => .Some(.InverseLog), "leftshift" => .Some(.LeftShift), "log" => .Some(.Log), "max" => .Some(.Max),
+        "min" => .Some(.Min), "multiply" => .Some(.Multiply), "or" => .Some(.Or), "pow" => .Some(.Pow),
+        "rightshift" => .Some(.RightShift), "set" => .Some(.Set), "sin" | "sine" => .Some(.Sine),
+        "subtract" | "minus" => .Some(.Subtract), "threshold" => .Some(.Threshold), "thresholdblack" => .Some(.ThresholdBlack),
+        "thresholdwhite" => .Some(.ThresholdWhite), "xor" => .Some(.Xor), "mean" => .Some(.Mean), "median" => .Some(.Median),
+        "sum" => .Some(.Sum), "rms" | "rootmeansquare" => .Some(.Rms), "uniformnoise" => .Some(.UniformNoise),
+        "gaussiannoise" => .Some(.GaussianNoise), _ => .None,
+    }
+}
+
+priv const TWO_PI: f64 = 6.283185307179586
+pub const PI: f64 = 3.141592653589793
+
+/// A change to one sample that depends on nothing else.
+pub enum Tone {
+    Negate,
+    /// Moves `black`..`white` to the full range, then applies a gamma exponent.
+    Level { black: f64, scale: f64, gamma: f64 },
+    /// `+level`: moves the full range to `black`..`white`.
+    Unlevel { black: f64, white: f64, gamma: f64 },
+    Eval { op: Evaluate, v: f64 },
+    Linear { slope: f64, base: f64 },
+    Posterize { levels: f64 },
+    Solarize { at: f64 },
+    Through { curve: Curve },
+    Clamp,
+}
+
+@inline priv fn gamma_of(x: f64, g: f64) -> f64 { if x < 0.0 || g == 1.0 { x } else { std.f64.pow(x, g) } }
+
+@inline pub fn tone(t: Tone, q: f32) -> f32 {
+    match t {
+        .Negate => FULL - q,
+        .Level { black, scale, gamma } => {
+            let v = scale * (q.to_f64() - black)
+            (65535.0 * gamma_of(v, gamma)).to_f32()
+        },
+        .Unlevel { black, white, gamma } => (gamma_of(q.to_f64() / 65535.0, gamma) * (white - black) + black).to_f32(),
+        .Eval { op, v } => evaluate_one(op, q.to_f64(), v).to_f32(),
+        .Linear { slope, base } => clamp((65535.0 * (slope * (q.to_f64() / 65535.0) + base)).to_f32()),
+        .Posterize { levels } => {
+            let n = std.f64.floor(q.to_f64() / 65535.0 * (levels - 1.0) + 0.5)
+            clamp((65535.0 * n / std.num.max(levels - 1.0, 1.0)).to_f32())
+        },
+        .Solarize { at } => if q.to_f64() > at { FULL - q } else { q },
+        .Through { curve } => curve.get(q),
+        .Clamp => clamp(q),
+    }
+}
+
+@inline priv fn bits_of(x: f64) -> i64 { x.to_i64() }
+
+pub fn evaluate_one(op: Evaluate, p: f64, v: f64) -> f64 {
+    match op {
+        .Abs => (p + v).abs(),
+        .Add | .Mean | .Median | .Sum => p + v,
+        .AddModulus => { let r = p + v; r - 65536.0 * std.f64.floor(r / 65536.0) },
+        .And => (bits_of(p) & bits_of(v + 0.5)).to_f64(),
+        .Or => (bits_of(p) | bits_of(v + 0.5)).to_f64(),
+        .Xor => (bits_of(p) ^ bits_of(v + 0.5)).to_f64(),
+        .Cosine => 65535.0 * (0.5 * std.f64.cos(TWO_PI * p / 65535.0 * v) + 0.5),
+        .Sine => 65535.0 * (0.5 * std.f64.sin(TWO_PI * p / 65535.0 * v) + 0.5),
+        .Divide => p / (if v == 0.0 { 1.0 } else { v }),
+        .Exponential => 65535.0 * std.f64.exp(v * p / 65535.0),
+        .InverseLog => 65535.0 * std.f64.pow(v + 1.0, p / 65535.0 - 1.0) * reciprocal(v),
+        .LeftShift => p * std.f64.pow(2.0, std.f64.floor(v + 0.5)),
+        .RightShift => p / std.f64.pow(2.0, std.f64.floor(v + 0.5)),
+        .Log => if p / 65535.0 >= 0.000000000001 { 65535.0 * std.f64.ln(v * p / 65535.0 + 1.0) / std.f64.ln(v + 1.0) } else { 0.0 },
+        .Max => std.num.max(p, v),
+        .Min => std.num.min(p, v),
+        .Multiply => p * v,
+        .Pow => if p < 0.0 { -65535.0 * std.f64.pow(-p / 65535.0, v) } else { 65535.0 * std.f64.pow(p / 65535.0, v) },
+        .Rms => p * p + v,
+        .Set => v,
+        .Subtract => p - v,
+        .Threshold => if p <= v { 0.0 } else { 65535.0 },
+        .ThresholdBlack => if p <= v { 0.0 } else { p },
+        .ThresholdWhite => if p > v { 65535.0 } else { p },
+        .UniformNoise | .GaussianNoise => p,
+    }
+}
+
+priv struct ToneOp { t: Tone, channels: Channels, colours: u64 }
+impl Pixel for ToneOp {
+    @inline fn apply(k: Self, mut p: [f32]) {
+        for i in 0..p.len() { if k.channels.has(i, k.colours) { p[i] = tone(k.t, p[i]) } }
+    }
+}
+
+/// Applies a tone to every sample of `d`. The common ones choose their kind once, not per sample.
+@inline(never) priv fn tone_all(t: Tone, mut d: [f32]) {
+    match t {
+        .Negate => for i in 0..d.len() { d[i] = FULL - d[i] },
+        .Level { black, scale, gamma } => if gamma == 1.0 { for i in 0..d.len() { d[i] = (65535.0 * (scale * (d[i].to_f64() - black))).to_f32() } } else { for i in 0..d.len() { d[i] = tone(t, d[i]) } },
+        .Linear { slope, base } => for i in 0..d.len() { d[i] = clamp((65535.0 * (slope * (d[i].to_f64() / 65535.0) + base)).to_f32()) },
+        .Clamp => for i in 0..d.len() { d[i] = clamp(d[i]) },
+        .Through { curve } => for i in 0..d.len() { d[i] = curve.get(d[i]) },
+        _ => for i in 0..d.len() { d[i] = tone(t, d[i]) },
+    }
+}
+
+/// `apply_tone` for when every channel changes.
+priv fn tone_everywhere(mut img: Image, t: Tone) needs { std.tasks.Tasks } {
+    let step = if img.data.len() < 200_000 { img.data.len() + 1 } else { 65_536 }
+    std.tasks.par_for_chunks_mut<f32>(mut img.data, step) { _i: u64, mut part: [f32] => tone_all(t, mut part) }
+}
+
+/// Applies a tone change to the selected channels. `alpha_too` says whether the default selection
+/// reaches alpha, which varies between ImageMagick's operations.
+pub fn apply_tone(mut img: Image, move t0: Tone, c0: Channels, alpha_too: bool) needs { std.tasks.Tasks } {
+    let t = t0
+    let c = c0
+    if !c.named { c.a = alpha_too }
+    let costly = match t {
+        .Level { gamma, .. } => gamma != 1.0,
+        .Unlevel { gamma, .. } => gamma != 1.0,
+        .Eval { op, .. } => match op { .Cosine | .Sine | .Exponential | .InverseLog | .Log | .Pow => true, _ => false },
+        _ => false,
+    }
+    // A table beats calling `pow` for every sample once there are more samples than entries.
+    if costly && img.data.len() > 100_000 && in_range(img) {
+        let at = Vec.with_capacity<f32>(65537)
+        for i in 0..65536 { at.push(tone(t, i.to_f32())) }
+        let end = at[65535]
+        at.push(end)
+        t = .Through { curve: Curve { at: at } }
+    }
+    let every = true
+    for i in 0..img.channels { if !c.has(i, img.colours()) { every = false } }
+    if every { tone_everywhere(mut img, t); return }
+    par_pixels(mut img, ToneOp { t: t, channels: c, colours: img.colours() })
+}
+
+priv fn in_range(img: Image) -> bool {
+    for q in img.data { if !(q >= 0.0 && q <= 65535.0) { return false } }
+    true
+}
+
+/// `-level` for a black and white point on the 0 to 65535 scale.
+pub fn level_tone(black: f64, white: f64, gamma: f64) -> Tone {
+    Tone.Level { black: black, scale: reciprocal(white - black), gamma: reciprocal(gamma) }
+}
+
+pub fn contrast_tone(brightness: f64, contrast: f64) -> Tone {
+    let slope = if contrast < 0.0 { 0.01 * contrast + 1.0 } else { 100.0 * reciprocal(100.0 - contrast) }
+    Tone.Linear { slope: slope, base: (0.01 * brightness - 0.5) * slope + 0.5 }
+}
+
+priv fn sigmoid(a: f64, b: f64, x: f64) -> f64 { std.f64.tanh(0.5 * a * (x - b)) }
+
+/// `-sigmoidal-contrast` with the midpoint from 0 to 1. `undo` is `+sigmoidal-contrast`.
+pub fn sigmoidal_tone(contrast: f64, mid: f64, undo: bool) -> Tone {
+    if contrast.abs() < 0.000000000001 { return Tone.Clamp }
+    let lo = sigmoid(contrast, mid, 0.0)
+    let hi = sigmoid(contrast, mid, 1.0)
+    let at = Vec.with_capacity<f32>(65537)
+    for i in 0..65536 {
+        let x = i.to_f64() / 65535.0
+        let y = if undo {
+            let t = std.num.clamp((hi - lo) * x + lo, -1.0 + 0.000000000001, 1.0 - 0.000000000001)
+            mid + 0.5 * std.f64.ln((1.0 + t) / (1.0 - t)) * 2.0 / contrast
+        } else { (sigmoid(contrast, mid, x) - lo) * reciprocal(hi - lo) }
+        at.push((65535.0 * y).to_f32())
+    }
+    let end = at[65535]
+    at.push(end)
+    Tone.Through { curve: Curve { at: at } }
+}
+
+@derive(Copy) priv struct Modulate { bright: f64, sat: f64, hue: f64, hsb: bool }
+impl Pixel for Modulate {
+    fn apply(k: Self, mut p: [f32]) {
+        let c = if k.hsb {
+            let v = rgb_to_hsb(p[0], p[1], p[2])
+            hsb_to_rgb(v.0 + k.hue, v.1 * k.sat, v.2 * k.bright)
+        } else {
+            let v = rgb_to_hsl(p[0], p[1], p[2])
+            hsl_to_rgb(v.0 + k.hue, v.1 * k.sat, v.2 * k.bright)
+        }
+        p[0] = c.0
+        p[1] = c.1
+        p[2] = c.2
+    }
+}
+
+pub fn modulate(mut img: Image, bright: f64, sat: f64, hue: f64, hsb: bool) needs { std.tasks.Tasks } {
+    let gray = img.is_gray()
+    if gray { img.to_colour() }
+    let turn = (hue - 100.0) - 200.0 * std.f64.floor((hue - 100.0) / 200.0)
+    par_pixels(mut img, Modulate { bright: bright / 100.0, sat: sat / 100.0, hue: turn / 200.0, hsb: hsb })
+    if gray { img.to_space(.Gray) }
+}
+
+@derive(Copy) priv struct Contrast { sign: f64, gray: bool }
+impl Pixel for Contrast {
+    fn apply(k: Self, mut p: [f32]) {
+        let g = if k.gray { p[0] } else { p[1] }
+        let b = if k.gray { p[0] } else { p[2] }
+        let v = rgb_to_hsb(p[0], g, b)
+        let y = clamp_unit(v.2 + 0.5 * k.sign * (0.5 * (std.f64.sin(PI * (v.2 - 0.5)) + 1.0) - v.2))
+        let c = hsb_to_rgb(v.0, v.1, y)
+        p[0] = c.0
+        if !k.gray {
+            p[1] = c.1
+            p[2] = c.2
+        }
+    }
+}
+
+pub fn contrast(mut img: Image, more: bool) needs { std.tasks.Tasks } {
+    par_pixels(mut img, Contrast { sign: if more { 1.0 } else { -1.0 }, gray: img.is_gray() })
+}
+
+/// Counts of the intensity of every pixel, or of each channel, in 65536 levels.
+priv fn histogram(img: Image, channel: Option<u64>) -> Vec<u64> {
+    let out = Vec.filled<u64>(65536, 0u64)
+    let ch = img.channels
+    let gray = img.is_gray()
+    let i: u64 = 0
+    while i < img.data.len() {
+        let q = if channel is .Some(c) { img.data[i + c] } else if gray { img.data[i] } else { luma(img.data[i], img.data[i + 1], img.data[i + 2]).to_f32() }
+        out[(clamp(q) + 0.5).to_u64()] += 1
+        i += ch
+    }
+    out
+}
+
+/// `-contrast-stretch`: drops `black` pixels at the dark end and `white` at the light end.
+pub fn contrast_stretch(mut img: Image, black: f64, white: f64, c: Channels) needs { std.tasks.Tasks } {
+    let colours = img.colours()
+    let shared: Option<Vec<u64>> = if c.named { .None } else { .Some(histogram(img, .None)) }
+    for i in 0..colours {
+        if !c.has(i, colours) { continue }
+        let h = if shared is .Some(s) { s.clone() } else { histogram(img, .Some(i)) }
+        let r = stretch_range(h, black, white)
+        let lo = r.0
+        let hi = r.1
+        if lo == hi { continue }
+        let only = Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }
+        apply_tone(mut img, Tone.Level { black: lo.to_f64(), scale: reciprocal(hi.to_f64() - lo.to_f64()), gamma: 1.0 }, only, false)
+        apply_tone(mut img, Tone.Clamp, only, false)
+    }
+    // Alpha is stretched with the rest unless channels were named.
+    if img.alpha && shared is .Some(h) { stretch_alpha(mut img, h, black, white) }
+}
+
+priv fn stretch_alpha(mut img: Image, h: Vec<u64>, black: f64, white: f64) needs { std.tasks.Tasks } {
+    let r = stretch_range(h, black, white)
+    let only = Channels { r: false, g: false, b: false, a: true, named: true }
+    if r.0 != r.1 { apply_tone(mut img, Tone.Level { black: r.0.to_f64(), scale: reciprocal(r.1.to_f64() - r.0.to_f64()), gamma: 1.0 }, only, false) }
+    apply_tone(mut img, Tone.Clamp, only, false)
+}
+
+/// The levels left after dropping `black` pixels from the bottom and `white` from the top.
+priv fn stretch_range(h: Vec<u64>, black: f64, white: f64) -> (u64, u64) {
+    let sum: f64 = 0.0
+    let lo: u64 = 0
+    while lo < 65535 {
+        sum += h[lo].to_f64()
+        if sum > black { break }
+        lo += 1
+    }
+    sum = 0.0
+    let hi: u64 = 65535
+    while hi > 0 {
+        sum += h[hi].to_f64()
+        if sum > white { break }
+        hi -= 1
+    }
+    (lo, hi)
+}
+
+pub fn linear_stretch(mut img: Image, black: f64, white: f64) needs { std.tasks.Tasks } {
+    let h = histogram(img, .None)
+    let sum: f64 = 0.0
+    let lo: u64 = 0
+    while lo < 65535 {
+        sum += h[lo].to_f64()
+        if sum >= black { break }
+        lo += 1
+    }
+    sum = 0.0
+    let hi: u64 = 65535
+    while hi > 0 {
+        sum += h[hi].to_f64()
+        if sum >= white { break }
+        hi -= 1
+    }
+    apply_tone(mut img, level_tone(lo.to_f64(), hi.to_f64(), 1.0), Channels {}, true)
+}
+
+/// The lowest and highest sample of the selected colour channels.
+pub fn colour_range(img: Image, c: Channels) -> (f32, f32) {
+    let lo = std.f32.INFINITY
+    let hi = -std.f32.INFINITY
+    let colours = img.colours()
+    for i in 0..img.data.len() {
+        let k = i % img.channels
+        if k >= colours || !c.has(k, colours) { continue }
+        let q = img.data[i]
+        if q < lo { lo = q }
+        if q > hi { hi = q }
+    }
+    (lo, hi)
+}
+
+pub fn auto_level(mut img: Image, c: Channels) needs { std.tasks.Tasks } {
+    let colours = img.colours()
+    if !c.named {
+        let r = colour_range(img, c)
+        if r.1 > r.0 { apply_tone(mut img, level_tone(r.0.to_f64(), r.1.to_f64(), 1.0), c, false) }
+        return
+    }
+    for i in 0..colours {
+        if !c.has(i, colours) { continue }
+        let only = Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }
+        let r = colour_range(img, only)
+        if r.1 > r.0 { apply_tone(mut img, level_tone(r.0.to_f64(), r.1.to_f64(), 1.0), only, false) }
+    }
+}
+
+pub fn channel_mean(img: Image, c: u64) -> f64 {
+    let sum: f64 = 0.0
+    let i = c
+    while i < img.data.len() {
+        sum += img.data[i].to_f64()
+        i += img.channels
+    }
+    sum / std.num.max(img.w * img.h, 1).to_f64()
+}
+
+pub fn auto_gamma(mut img: Image, c: Channels) needs { std.tasks.Tasks } {
+    let colours = img.colours()
+    let half = std.f64.ln(0.5)
+    if !c.named {
+        let sum: f64 = 0.0
+        for i in 0..colours { sum += channel_mean(img, i) }
+        let g = std.f64.ln(sum / colours.to_f64() / 65535.0) / half
+        apply_tone(mut img, level_tone(0.0, 65535.0, g), c, true)
+        return
+    }
+    for i in 0..colours {
+        if !c.has(i, colours) { continue }
+        let g = std.f64.ln(channel_mean(img, i) / 65535.0) / half
+        apply_tone(mut img, level_tone(0.0, 65535.0, g), Channels { r: i == 0, g: i == 1, b: i == 2, a: false, named: true }, false)
+    }
+}
+
+/// Spreads the histogram evenly, over intensity and so equally for every channel.
+pub fn equalize(mut img: Image) needs { std.tasks.Tasks } {
+    let h = histogram(img, .None)
+    let run: u64 = 0
+    let map = Vec.with_capacity<f64>(65536)
+    for n in h {
+        run += n
+        map.push(run.to_f64())
+    }
+    let lo = map[0]
+    let hi = map[65535]
+    if lo == hi { return }
+    let at = Vec.with_capacity<f32>(65537)
+    for v in map { at.push((65535.0 * (v - lo) / (hi - lo)).to_f32()) }
+    at.push(FULL)
+    apply_tone(mut img, Tone.Through { curve: Curve { at: at } }, Channels {}, true)
+}
+
+@derive(Copy) priv struct Sepia { t: f64, gray: bool }
+impl Recast for Sepia {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        let i = if k.gray { s[0].to_f64() } else { luma(s[0], s[1], s[2]) }
+        let r = if i > k.t { 65535.0 } else { i + 65535.0 - k.t }
+        let g = if i > 7.0 * k.t / 6.0 { 65535.0 } else { i + 65535.0 - 7.0 * k.t / 6.0 }
+        let b = if i < k.t / 6.0 { 0.0 } else { i - k.t / 6.0 }
+        d[0] = r.to_f32()
+        d[1] = std.num.max(g, k.t / 7.0).to_f32()
+        d[2] = std.num.max(b, k.t / 7.0).to_f32()
+        if d.len() == 4 { d[3] = s[s.len() - 1] }
+    }
+}
+
+pub fn sepia(mut img: Image, threshold: f64) needs { std.tasks.Tasks } {
+    par_recast(mut img, if img.alpha { 4 } else { 3 }, Sepia { t: threshold, gray: img.is_gray() })
+    img.space = .Srgb
+    normalize(mut img, Channels {})
+    contrast(mut img, true)
+}
+
+pub fn normalize(mut img: Image, c: Channels) needs { std.tasks.Tasks } {
+    let n = (img.w * img.h).to_f64()
+    contrast_stretch(mut img, n * 0.02, n * 0.01, c)
+}
+
+@derive(Copy) priv struct Tint { v: [f64; 3] }
+impl Pixel for Tint {
+    fn apply(k: Self, mut p: [f32]) {
+        for c in 0..3 {
+            let q = p[c].to_f64()
+            let w = q / 65535.0 - 0.5
+            p[c] = (q + k.v[c] * (1.0 - 4.0 * w * w)).to_f32()
+        }
+    }
+}
+
+pub fn tint(mut img: Image, c: Colour, amount: [f64; 3]) needs { std.tasks.Tasks } {
+    img.to_colour()
+    let i = luma(c.r, c.g, c.b)
+    par_pixels(mut img, Tint { v: [amount[0] * c.r.to_f64() / 100.0 - i, amount[1] * c.g.to_f64() / 100.0 - i, amount[2] * c.b.to_f64() / 100.0 - i] })
+}
+
+@derive(Copy) priv struct Colorize { c: [f64; 3], share: [f64; 3] }
+impl Pixel for Colorize {
+    fn apply(k: Self, mut p: [f32]) {
+        for c in 0..3 { p[c] = ((p[c].to_f64() * (100.0 - k.share[c]) + k.c[c] * k.share[c]) / 100.0).to_f32() }
+    }
+}
+
+pub fn colorize(mut img: Image, c: Colour, share: [f64; 3]) needs { std.tasks.Tasks } {
+    img.to_colour()
+    par_pixels(mut img, Colorize { c: [c.r.to_f64(), c.g.to_f64(), c.b.to_f64()], share: share })
+}
+
+/// Whether two colours are within `fuzz`, a distance on the 0 to 65535 scale. Colours count for
+/// less as either gets more transparent, as in ImageMagick.
+@inline pub fn alike(p: [f32], colours: u64, alpha: bool, c: Colour, fuzz: f64) -> bool {
+    let limit = std.num.max(fuzz * fuzz, 0.5)
+    let a = if alpha { p[p.len() - 1].to_f64() } else { 65535.0 }
+    let da = a - c.a.to_f64()
+    let sum = da * da
+    if sum > limit { return false }
+    let scale = a / 65535.0 * (c.a.to_f64() / 65535.0)
+    if scale <= 0.000000000001 { return true }
+    // The limit and sum are divided by the shared opacity before colours are added.
+    let r = p[0].to_f64()
+    let g = if colours < 3 { r } else { p[1].to_f64() }
+    let b = if colours < 3 { r } else { p[2].to_f64() }
+    let dr = r - c.r.to_f64()
+    let dg = g - c.g.to_f64()
+    let db = b - c.b.to_f64()
+    sum * 3.0 + (dr * dr + dg * dg + db * db) * scale <= limit * 3.0
+}
+
+@derive(Copy) priv struct Opaque { from: Colour, to: Colour, fuzz: f64, invert: bool, alpha: bool, keep_alpha: bool }
+impl Pixel for Opaque {
+    fn apply(k: Self, mut p: [f32]) {
+        let n = if k.alpha { p.len() - 1 } else { p.len() }
+        if alike(p, n, k.alpha, k.from, k.fuzz) == k.invert { return }
+        if n < 3 { p[0] = k.to.r } else {
+            p[0] = k.to.r
+            p[1] = k.to.g
+            p[2] = k.to.b
+        }
+        if k.alpha && !k.keep_alpha { p[p.len() - 1] = k.to.a }
+    }
+}
+
+/// `-opaque`: paints pixels like `from` with `to`. `invert` paints the others.
+pub fn paint_opaque(mut img: Image, from: Colour, to: Colour, fuzz: f64, invert: bool) needs { std.tasks.Tasks } {
+    if !to.is_gray() { img.to_colour() }
+    if to.a < FULL { img.add_alpha() }
+    par_pixels(mut img, Opaque { from: from, to: to, fuzz: fuzz, invert: invert, alpha: img.alpha, keep_alpha: false })
+}
+
+@derive(Copy) priv struct SetAlpha { from: Colour, a: f32, fuzz: f64, invert: bool }
+impl Pixel for SetAlpha {
+    fn apply(k: Self, mut p: [f32]) {
+        if alike(p, p.len() - 1, true, k.from, k.fuzz) != k.invert { p[p.len() - 1] = k.a }
+    }
+}
+
+/// `-transparent`: gives pixels like `from` the opacity `a`.
+pub fn paint_transparent(mut img: Image, from: Colour, a: f32, fuzz: f64, invert: bool) needs { std.tasks.Tasks } {
+    img.add_alpha()
+    par_pixels(mut img, SetAlpha { from: from, a: a, fuzz: fuzz, invert: invert })
+}
+
+@derive(Copy) priv struct Threshold { at: f64, gray: bool, alpha: bool }
+impl Recast for Threshold {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        let i = if k.gray { s[0].to_f64() } else { luma(s[0], s[1], s[2]) }
+        d[0] = if i > k.at { FULL } else { 0.0 }
+        if k.alpha { d[1] = d[0] }
+    }
+}
+
+/// `-threshold`. By default every pixel becomes black or white by its
+/// intensity, and black ones transparent if there is an alpha channel, as ImageMagick 7 does.
+pub fn threshold(mut img: Image, at: f64, c: Channels) needs { std.tasks.Tasks } {
+    if c.named {
+        apply_tone(mut img, Tone.Eval { op: .Threshold, v: at }, c, false)
+        return
+    }
+    par_recast(mut img, if img.alpha { 2 } else { 1 }, Threshold { at: at, gray: img.is_gray(), alpha: img.alpha })
+    img.space = .Gray
+}
+
+/// How `-grayscale` and `-intensity` weigh the channels.
+@derive(Copy) priv struct Limit { at: [f64; 4], high: bool, gray: bool }
+impl Pixel for Limit {
+    fn apply(k: Self, mut p: [f32]) {
+        let i = if k.gray { p[0].to_f64() } else { luma(p[0], p[1], p[2]) }
+        let n: u64 = if k.gray { 1 } else { 3 }
+        for c in 0..n {
+            if k.high { if i > k.at[c] { p[c] = FULL } } else if i < k.at[c] { p[c] = 0.0 }
+        }
+        if p.len() > n {
+            if k.high { if i > k.at[3] { p[n] = FULL } } else if i < k.at[3] { p[n] = 0.0 }
+        }
+    }
+}
+
+/// `-black-threshold` and `-white-threshold`: pixels darker or lighter than the limit become black
+/// or white. `at` holds a limit for each colour and for alpha.
+pub fn limit(mut img: Image, at: [f64; 4], high: bool) needs { std.tasks.Tasks } { par_pixels(mut img, Limit { at: at, high: high, gray: img.is_gray() }) }
+
+pub fn gray_weights(name: str) -> Option<[f64; 3]> {
+    match std.text.ascii_lower_str(name) {
+        "rec709luma" | "rec709luminance" | "undefined" => .Some([0.212656, 0.715158, 0.072186]),
+        "rec601luma" | "rec601luminance" => .Some([0.298839, 0.586811, 0.114350]),
+        "average" => .Some([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]),
+        _ => .None,
+    }
+}
+
+@derive(Copy) priv struct Weigh { w: [f64; 3], mode: u64 }
+impl Recast for Weigh {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        let r = s[0].to_f64()
+        let g = s[1].to_f64()
+        let b = s[2].to_f64()
+        let hi = std.num.max(r, std.num.max(g, b))
+        let lo = std.num.min(r, std.num.min(g, b))
+        d[0] = (match k.mode {
+            1 => (hi + lo) / 2.0,
+            2 => hi,
+            3 => std.f64.sqrt((r * r + g * g + b * b) / 3.0),
+            4 => (r * r + g * g + b * b) / 3.0 / 65535.0,
+            _ => k.w[0] * r + k.w[1] * g + k.w[2] * b,
+        }).to_f32()
+        if d.len() == 2 { d[1] = s[3] }
+    }
+}
+
+pub fn grayscale(mut img: Image, method: str) needs { std.tasks.Tasks } fails { Stop } {
+    if img.is_gray() { return }
+    let mode: u64 = match std.text.ascii_lower_str(method) { "lightness" => 1, "brightness" => 2, "rms" => 3, "ms" => 4, _ => 0 }
+    let none: [f64; 3] = [0.0, 0.0, 0.0]
+    let w = if gray_weights(method) is .Some(v) { v } else if mode > 0 { none } else { fail Stop.Say("unrecognized intensity method '$method'") }
+    par_recast(mut img, if img.alpha { 2 } else { 1 }, Weigh { w: w, mode: mode })
+    img.space = .Gray
+}
+
+/// `-color-matrix`: rows of a square matrix up to 6x6, applied to red, green, blue, black, alpha
+/// and one.
+@derive(Copy) priv struct MatrixOp { m: [[f64; 6]; 4], alpha: bool }
+impl Pixel for MatrixOp {
+    fn apply(k: Self, mut p: [f32]) {
+        let a = if k.alpha { p[3].to_f64() } else { 65535.0 }
+        let r = p[0].to_f64()
+        let g = p[1].to_f64()
+        let b = p[2].to_f64()
+        for c in 0..p.len() {
+            let m = k.m[c]
+            p[c] = clamp((m[0] * r + m[1] * g + m[2] * b + m[4] * a + m[5] * 65535.0).to_f32())
+        }
+    }
+}
+
+pub fn colour_matrix(mut img: Image, v: Vec<Num>) needs { std.tasks.Tasks } fails { Stop } {
+    let n: u64 = match v.len() { 9 => 3, 16 => 4, 25 => 5, 36 => 6, _ => { fail Stop.Say("color matrix must have 3x3 to 6x6 numbers") } }
+    img.to_colour()
+    let m: [[f64; 6]; 4] = [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]]
+    for r in 0..n {
+        // The fourth row and column are for black, the fifth for alpha.
+        let row: u64 = if r < 3 { r } else if r == 4 { 3 } else { continue }
+        for c in 0..n { m[row][c] = v[r * n + c].v }
+    }
+    par_pixels(mut img, MatrixOp { m: m, alpha: img.alpha })
+}
+
+/// One image for each selected channel.
+pub fn separate(img: Image, c0: Channels) -> Vec<Image> {
+    let c = c0
+    if !c.named { c.a = img.alpha }
+    let out: Vec<Image> = []
+    let colours = img.colours()
+    for i in 0..img.channels {
+        if !c.has(i, colours) { continue }
+        let g = Image.blank(img.w, img.h, 1, false, img.depth)
+        for k in 0..g.data.len() { g.data[k] = img.data[k * img.channels + i] }
+        g.page = img.page
+        g.meta = img.meta.clone()
+        out.push(g)
+    }
+    out
+}
+
+/// `-combine`: one image from the intensities of up to four.
+pub fn combine(parts: Vec<Image>) -> Image fails { Stop } {
+    if parts.len() == 0 { fail Stop.Say("no images to combine") }
+    let n = std.num.min(parts.len(), 4)
+    let first = parts[0]
+    for p in parts { if p.w != first.w || p.h != first.h { fail Stop.Say("images to combine differ in size") } }
+    let ch: u64 = if n <= 2 { n } else { n }
+    let out = Image.blank(first.w, first.h, ch, ch == 2 || ch == 4, first.depth)
+    out.meta = first.meta.clone()
+    for c in 0..n {
+        let p = parts[c]
+        for k in 0..out.w * out.h {
+            let s = k * p.channels
+            out.data[k * ch + c] = if p.is_gray() { p.data[s] } else { luma(p.data[s], p.data[s + 1], p.data[s + 2]).to_f32() }
+        }
+    }
+    out
+}
+
+/// `-clut`: replaces each sample through a strip of colours, read along its longer side.
+priv struct Clut { at: Vec<Colour>, colours: u64, alpha: bool }
+impl Pixel for Clut {
+    fn apply(k: Self, mut p: [f32]) {
+        let n = k.at.len() - 1
+        for c in 0..p.len() {
+            let x = clamp(p[c]).to_f64() / 65535.0 * n.to_f64()
+            let i = std.num.min(x.to_u64(), n)
+            let j = std.num.min(i + 1, n)
+            let t = (x - i.to_f64()).to_f32()
+            let a = k.at[i]
+            let b = k.at[j]
+            if c < k.colours {
+                p[c] = match c { 0 => a.r + (b.r - a.r) * t, 1 => a.g + (b.g - a.g) * t, _ => a.b + (b.b - a.b) * t }
+            } else if k.alpha { p[c] = a.a + (b.a - a.a) * t }
+        }
+    }
+}
+
+pub fn clut(mut img: Image, table: Image) needs { std.tasks.Tasks } {
+    if !table.is_gray() { img.to_colour() }
+    let at: Vec<Colour> = []
+    let n = std.num.max(table.w, table.h)
+    for i in 0..n { at.push(table.colour_at(if table.w >= table.h { i } else { 0 }, if table.w >= table.h { 0 } else { i })) }
+    par_pixels(mut img, Clut { at: at, colours: img.colours(), alpha: table.alpha })
+}
+
+pub fn Image.colour_at(img: Image, x: u64, y: u64) -> Colour {
+    let p = img.data[(y * img.w + x) * img.channels..(y * img.w + x + 1) * img.channels]
+    let gray = img.is_gray()
+    Colour { r: p[0], g: if gray { p[0] } else { p[1] }, b: if gray { p[0] } else { p[2] }, a: if img.alpha { p[p.len() - 1] } else { FULL } }
+}
+
+/// Writes a colour, in the channels the image has.
+@inline pub fn put_colour(mut p: [f32], c: Colour, alpha: bool) {
+    let n = p.len()
+    p[0] = c.r
+    if n >= 3 {
+        p[1] = c.g
+        p[2] = c.b
+    }
+    if alpha { p[n - 1] = c.a }
+}
+
+/// An image filled with one colour.
+pub fn solid(w: u64, h: u64, c: Colour) -> Image {
+    let alpha = c.a < FULL
+    let ch: u64 = (if c.is_gray() { 1 } else { 3 }) + (if alpha { 1 } else { 0 })
+    let img = Image.blank(w, h, ch, alpha, 16)
+    let i: u64 = 0
+    while i < img.data.len() {
+        put_colour(mut img.data.slice_mut(i, i + ch), c, alpha)
+        i += ch
+    }
+    img
+}
+
+/// Gives a gray image colour channels and an opaque one alpha, if `c` needs them.
+pub fn Image.fit_colour(mut img: Image, c: Colour) needs { std.tasks.Tasks } {
+    if !c.is_gray() { img.to_colour() }
+    if c.a < FULL { img.add_alpha() }
+}

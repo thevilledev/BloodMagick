@@ -1,0 +1,308 @@
+/// BMP, ICO, WebP and PDF, and headerless pixels.
+namespace bloodmagick
+
+pub fn decode_bmp(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("BMP", e) } }
+    let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("BMP", e) } }
+    from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, head.has_alpha)
+}
+
+/// The BMP header and bottom-up rows, 24 bits a pixel, or 32 with alpha. `icon` leaves out the
+/// file header and adds the mask that icons need.
+priv fn bmp_body(img: Image, icon: bool) -> Vec<u8> {
+    let four = img.alpha || icon
+    let bytes: u64 = if four { 4 } else { 3 }
+    let row = (img.w * bytes + 3) / 4 * 4
+    let mask_row = (img.w + 31) / 32 * 4
+    let out: Vec<u8> = []
+    let v4 = four && !icon
+    out.push_u32_le(if v4 { 108 } else { 40 })
+    out.push_u32_le(img.w.to_u32())
+    out.push_u32_le((if icon { img.h * 2 } else { img.h }).to_u32())
+    out.push_u16_le(1)
+    out.push_u16_le((bytes * 8).to_u16())
+    out.push_u32_le(if v4 { 3 } else { 0 })
+    out.push_u32_le((row * img.h).to_u32())
+    let metre = match img.meta.units { 1 => 100.0 / 2.54, 2 => 100.0, _ => 0.0 }
+    out.push_u32_le((img.meta.density_x * metre + 0.5).to_u32())
+    out.push_u32_le((img.meta.density_y * metre + 0.5).to_u32())
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    if v4 {
+        out.push_u32_le(0x00ff0000)
+        out.push_u32_le(0x0000ff00)
+        out.push_u32_le(0x000000ff)
+        out.push_u32_le(0xff000000)
+        out.push_u32_le(0x73524742)
+        for _ in 0..48 { out.push(0) }
+    }
+    let ch = img.channels
+    let y = img.h
+    while y > 0 {
+        y -= 1
+        let from = out.len()
+        for x in 0..img.w {
+            let p = img.data[(y * img.w + x) * ch..(y * img.w + x + 1) * ch]
+            let r = byte_of(p[0])
+            out.push(if ch < 3 { r } else { byte_of(p[2]) })
+            out.push(if ch < 3 { r } else { byte_of(p[1]) })
+            out.push(r)
+            if four { out.push(if img.alpha { byte_of(p[ch - 1]) } else { 255 }) }
+        }
+        while out.len() - from < row { out.push(0) }
+    }
+    if icon { for _ in 0..mask_row * img.h { out.push(0) } }
+    out
+}
+
+pub fn encode_bmp(img: Image) -> Vec<u8> {
+    let body = bmp_body(img, false)
+    let head: u64 = if img.alpha { 108 } else { 40 }
+    let out: Vec<u8> = b"BM"
+    out.push_u32_le((body.len() + 14).to_u32())
+    out.push_u32_le(0)
+    out.push_u32_le((head + 14).to_u32())
+    out.push_bytes(body)
+    out
+}
+
+pub fn encode_ico(pages: Vec<Image>) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let parts: Vec<Vec<u8>> = []
+    for img in pages {
+        if img.w > 256 || img.h > 256 { fail Stop.Say("width or height exceeds limit for an icon (256)") }
+        parts.push(if img.w > 128 || img.h > 128 { encode_png(img, PngOptions { force: .Rgba, depth: 8 })? } else { bmp_body(img, true) })
+    }
+    let out: Vec<u8> = [0, 0, 1, 0]
+    out.push_u16_le(pages.len().to_u16())
+    let at = 6 + pages.len() * 16
+    for i in 0..pages.len() {
+        out.push((pages[i].w % 256).to_u8())
+        out.push((pages[i].h % 256).to_u8())
+        out.push(0)
+        out.push(0)
+        out.push_u16_le(1)
+        out.push_u16_le(32)
+        out.push_u32_le(parts[i].len().to_u32())
+        out.push_u32_le(at.to_u32())
+        at += parts[i].len()
+    }
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+pub fn decode_ico(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+    let n = if d.len() >= 6 { d[4].to_u64() + d[5].to_u64() * 256 } else { 0 }
+    if n == 0 || d.len() < 6 + n * 16 { fail Stop.Say("corrupt ICO image") }
+    let out: Vec<Image> = []
+    for i in 0..n {
+        let e = 6 + i * 16
+        let len = le32(d, e + 8)
+        let at = le32(d, e + 12)
+        if at + len > d.len() || len < 40 { fail Stop.Say("corrupt ICO image") }
+        let b = d[at..at + len]
+        let img = if b[0] == 0x89 { decode_png(b)? } else { decode_icon_bitmap(b)? }
+        img.meta.scene = i
+        out.push(img)
+    }
+    out
+}
+
+priv fn le32(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
+}
+
+priv fn decode_icon_bitmap(b: [u8]) -> Image fails { Stop } {
+    let head = le32(b, 0)
+    let w = le32(b, 4)
+    let h = le32(b, 8) / 2
+    let bits = b[14].to_u64()
+    if head < 40 || w == 0 || h == 0 || w > 1024 || h > 1024 || !(bits == 1 || bits == 4 || bits == 8 || bits == 24 || bits == 32) {
+        fail Stop.Say("this kind of ICO file isn't supported")
+    }
+    let used = le32(b, 32)
+    let colours: u64 = if bits > 8 { 0 } else if used > 0 && used <= 256 { used } else { 1u64 << bits }
+    let row = (w * bits + 31) / 32 * 4
+    let mask_row = (w + 31) / 32 * 4
+    let pixels = head + colours * 4
+    let mask = pixels + row * h
+    if mask > b.len() { fail Stop.Say("corrupt ICO image") }
+    let img = Image.blank(w, h, 4, true, 8)
+    let any_alpha = false
+    if bits == 32 { for i in 0..w * h { if b[pixels + i * 4 + 3] != 0 { any_alpha = true } } }
+    for y in 0..h {
+        for x in 0..w {
+            let r = pixels + (h - 1 - y) * row
+            let at = if bits > 8 { r + x * bits / 8 } else {
+                let v = (b[r + x * bits / 8] >> (8 - bits - x * bits % 8).to_u8()).to_u64() & ((1u64 << bits) - 1)
+                head + std.num.min(v, colours - 1) * 4
+            }
+            let o = (y * w + x) * 4
+            img.data[o] = b[at + 2].to_f32() * 257.0
+            img.data[o + 1] = b[at + 1].to_f32() * 257.0
+            img.data[o + 2] = b[at].to_f32() * 257.0
+            let m = mask + (h - 1 - y) * mask_row + x / 8
+            let hidden = m < b.len() && (b[m] >> (7 - x % 8).to_u8()) & 1 == 1
+            img.data[o + 3] = if any_alpha { b[at + 3].to_f32() * 257.0 } else if hidden { 0.0 } else { FULL }
+        }
+    }
+    img
+}
+
+pub fn to_rgba8(img: Image) -> image.Image {
+    let out = Vec.with_capacity<u8>(img.w * img.h * 4)
+    let ch = img.channels
+    let i: u64 = 0
+    while i < img.data.len() {
+        let r = byte_of(img.data[i])
+        out.push(r)
+        out.push(if ch < 3 { r } else { byte_of(img.data[i + 1]) })
+        out.push(if ch < 3 { r } else { byte_of(img.data[i + 2]) })
+        out.push(if img.alpha { byte_of(img.data[i + ch - 1]) } else { 255 })
+        i += ch
+    }
+    image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: out }
+}
+
+pub fn decode_webp(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("WebP", e) } }
+    let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("WebP", e) } }
+    let img = from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, head.has_alpha)
+    // Metadata lives in chunks after the image.
+    let at: u64 = 12
+    while at + 8 <= d.len() {
+        let len = le32(d, at + 4)
+        if at + 8 + len > d.len() { break }
+        let b = d[at + 8..at + 8 + len]
+        let kind = d[at..at + 4]
+        if std.bytes.eq(kind, b"EXIF") {
+            img.meta.exif = (if std.bytes.starts_with(b, b"Exif\x00\x00") { b[6..b.len()] } else { b }).to_vec()
+        }
+        if std.bytes.eq(kind, b"ICCP") { img.meta.icc = b.to_vec() }
+        if std.bytes.eq(kind, b"XMP ") { img.meta.xmp = b.to_vec() }
+        at += 8 + len + len % 2
+    }
+    img
+}
+
+/// A PDF with one image per page, sized by density (72 per inch if unknown).
+pub fn encode_pdf(pages: Vec<Image>, quality: u64, jpeg: bool) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let places: Vec<u64> = []
+    let kids = ""
+    for i in 0..pages.len() { kids.push("${3 + i * 4} 0 R ") }
+    places.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    places.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [ $kids] /Count ${pages.len()} >>\nendobj\n")
+    for i in 0..pages.len() {
+        let img = pages[i]
+        let id = 3 + i * 4
+        let per_inch = match img.meta.units { 2 => 2.54, _ => 1.0 }
+        let dx = if img.meta.density_x > 0.0 { img.meta.density_x * per_inch } else { 72.0 }
+        let dy = if img.meta.density_y > 0.0 { img.meta.density_y * per_inch } else { 72.0 }
+        let pw = decimal(img.w.to_f64() * 72.0 / dx, 3)
+        let ph = decimal(img.h.to_f64() * 72.0 / dy, 3)
+        let mask = if img.alpha { " /SMask ${id + 3} 0 R" } else { "" }
+        places.push(out.len())
+        out.push_str("$id 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pw $ph] /Contents ${id + 1} 0 R /Resources << /XObject << /Im0 ${id + 2} 0 R >> >> >>\nendobj\n")
+        let draw = "q $pw 0 0 $ph 0 0 cm /Im0 Do Q"
+        places.push(out.len())
+        out.push_str("${id + 1} 0 obj\n<< /Length ${draw.len()} >>\nstream\n$draw\nendstream\nendobj\n")
+        let flat = img.clone()
+        flat.drop_alpha()
+        let body: Vec<u8> = if jpeg { encode_jpeg(flat, JpegOptions { quality: quality })? } else {
+            let raw: Vec<u8> = []
+            for q in flat.data { raw.push(byte_of(q)) }
+            compress_parallel(raw, 6)
+        }
+        let space = if img.is_gray() { "DeviceGray" } else { "DeviceRGB" }
+        let filter = if jpeg { "DCTDecode" } else { "FlateDecode" }
+        places.push(out.len())
+        out.push_str("${id + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${img.w} /Height ${img.h} /ColorSpace /$space /BitsPerComponent 8 /Filter /$filter$mask /Length ${body.len()} >>\nstream\n")
+        out.push_bytes(body)
+        out.push_str("\nendstream\nendobj\n")
+        let shade: Vec<u8> = []
+        if img.alpha {
+            let k = img.channels - 1
+            while k < img.data.len() {
+                shade.push(byte_of(img.data[k]))
+                k += img.channels
+            }
+        }
+        let packed = compress_parallel(shade, 6)
+        places.push(out.len())
+        let size = if img.alpha { "/Width ${img.w} /Height ${img.h}" } else { "/Width 0 /Height 0" }
+        out.push_str("${id + 3} 0 obj\n<< /Type /XObject /Subtype /Image $size /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${packed.len()} >>\nstream\n")
+        out.push_bytes(packed)
+        out.push_str("\nendstream\nendobj\n")
+    }
+    let xref = out.len()
+    out.push_str("xref\n0 ${places.len() + 1}\n0000000000 65535 f \n")
+    for p in places {
+        let t = "$p"
+        for _ in t.len()..10 { out.push_byte('0') }
+        out.push_str("$t 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ${places.len() + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+    out.into_vec()
+}
+
+/// Headerless samples: `gray:`, `rgb:`, `rgba:`, `bgr:` and `bgra:`, 8 or 16 bits, big endian.
+pub fn decode_raw(d: [u8], kind: str, w: u64, h: u64, depth: u64) -> Image fails { Stop } {
+    let ch: u64 = match kind { "gray" => 1, "graya" => 2, "rgb" | "bgr" => 3, _ => 4 }
+    if !size_ok(w, h, ch) { fail Stop.Say("must specify image size") }
+    let each: u64 = if depth > 8 { 2 } else { 1 }
+    if d.len() < w * h * ch * each { fail Stop.Say("unexpected end of file") }
+    let img = Image.blank(w, h, ch, ch % 2 == 0, if depth > 8 { 16 } else { 8 })
+    let swap = kind.starts_with("bgr")
+    for i in 0..w * h * ch {
+        let c = i % ch
+        let t = if swap && c < 3 { i - c + 2 - c } else { i }
+        img.data[t] = if each == 2 { (d[i * 2].to_u32() * 256 + d[i * 2 + 1].to_u32()).to_f32() } else { (d[i].to_u32() * 257).to_f32() }
+    }
+    img
+}
+
+pub fn encode_raw(img: Image, kind: str, depth: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let ch = img.channels
+    let want: u64 = match kind { "gray" => 1, "graya" => 2, "rgb" | "bgr" => 3, _ => 4 }
+    let swap = kind.starts_with("bgr")
+    let i: u64 = 0
+    while i < img.data.len() {
+        for c in 0..want {
+            let q = if want % 2 == 0 && c == want - 1 { if img.alpha { img.data[i + ch - 1] } else { FULL } }
+                else if ch < 3 { img.data[i] }
+                else if want < 3 { luma(img.data[i], img.data[i + 1], img.data[i + 2]).to_f32() }
+                else { img.data[i + (if swap { 2 - c } else { c })] }
+            if depth > 8 { out.push_u16_be(short_of(q).to_u16()) } else { out.push(byte_of(q)) }
+        }
+        i += ch
+    }
+    out
+}
+
+/// `x` with up to `places` decimals and no trailing zeros.
+pub fn decimal(x: f64, places: u64) -> str {
+    if std.f64.is_nan(x) { return "nan" }
+    let scale: f64 = 1.0
+    for _ in 0..places { scale = scale * 10.0 }
+    let neg = x < 0.0
+    let v = std.f64.floor((if neg { -x } else { x }) * scale + 0.5)
+    if v >= 9.0e18 { return "$x" }
+    let whole = v.to_u64() / scale.to_u64()
+    let rest = v.to_u64() % scale.to_u64()
+    let out = if neg && v > 0.0 { "-$whole" } else { "$whole" }
+    if rest > 0 {
+        let digits = "$rest"
+        let pad = ""
+        for _ in digits.len()..places { pad.push("0") }
+        let all = "$pad$digits"
+        let end = all.len()
+        while end > 0 && all.byte(end - 1) == '0' { end -= 1 }
+        out.push(".")
+        out.push(all[0..end])
+    }
+    out
+}

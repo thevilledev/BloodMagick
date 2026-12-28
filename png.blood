@@ -1,0 +1,459 @@
+/// PNG files. 8-bit files are decoded by Blood's `image` package; 16-bit ones here, because that
+/// package keeps only 8 bits. The encoder picks the smallest layout that loses nothing.
+namespace bloodmagick
+
+pub enum PngForce { Auto, Gray, Rgb, Rgba, Palette }
+
+pub struct PngOptions {
+    /// 0 to 9. ImageMagick takes it from the tens digit of `-quality`.
+    pub level: u8 = 7
+    pub force: PngForce = .Auto
+    /// 0 keeps the image's own depth.
+    pub depth: u64 = 0
+}
+
+priv fn be32(d: [u8], at: u64) -> u64 {
+    (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64()
+}
+
+/// Calls for each chunk: its type and payload.
+priv struct Chunk { at: u64, len: u64 }
+
+priv fn next_chunk(d: [u8], at: u64) -> Option<Chunk> {
+    if at + 12 > d.len() { return .None }
+    let len = be32(d, at)
+    if len > d.len() || at + 12 + len > d.len() { return .None }
+    .Some(Chunk { at: at, len: len })
+}
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+pub fn png_metadata(d: [u8], mut m: Meta) {
+    let at: u64 = 8
+    while next_chunk(d, at) is .Some(c) {
+        let kind = d[c.at + 4..c.at + 8]
+        let b = d[c.at + 8..c.at + 8 + c.len]
+        if std.bytes.eq(kind, b"IHDR") && b.len() == 13 {
+            m.interlaced = b[12] == 1
+            if b[9] == 0 && b[8] <= 8 { m.palette = 1u64 << b[8].to_u64() }
+        } else if std.bytes.eq(kind, b"PLTE") {
+            m.palette = b.len() / 3
+        } else if std.bytes.eq(kind, b"pHYs") && b.len() == 9 {
+            let metre = b[8] == 1
+            let scale = if metre { 0.01 } else { 1.0 }
+            m.density_x = be32(b, 0).to_f64() * scale
+            m.density_y = be32(b, 4).to_f64() * scale
+            m.units = if metre { 2 } else { 0 }
+        } else if std.bytes.eq(kind, b"eXIf") {
+            m.exif = b.to_vec()
+        } else if std.bytes.eq(kind, b"iCCP") {
+            let z = std.bytes.find_byte(b, 0, b.len(), 0)
+            if z + 2 < b.len() {
+                m.icc = std.compress.deflate.inflate_zlib(b[z + 2..b.len()], .{ max_out: 16_000_000 }) catch { _ => [] }
+            }
+        } else if std.bytes.eq(kind, b"tEXt") {
+            let z = std.bytes.find_byte(b, 0, b.len(), 0)
+            if z > 0 && z < b.len() { m.props.push((text_of(b[0..z]), text_of(b[z + 1..b.len()]))) }
+        } else if std.bytes.eq(kind, b"iTXt") {
+            let z = std.bytes.find_byte(b, 0, b.len(), 0)
+            if z > 0 && z + 3 < b.len() && b[z + 1] == 0 {
+                let lang = std.bytes.find_byte(b, z + 3, b.len(), 0)
+                let word = if lang < b.len() { std.bytes.find_byte(b, lang + 1, b.len(), 0) } else { b.len() }
+                if word < b.len() {
+                    if std.bytes.eq(b[0..z], b"XML:com.adobe.xmp") { m.xmp = b[word + 1..b.len()].to_vec() }
+                    else { m.props.push((text_of(b[0..z]), text_of(b[word + 1..b.len()]))) }
+                }
+            }
+        } else if std.bytes.eq(kind, b"IEND") {
+            return
+        }
+        at += 12 + c.len
+    }
+}
+
+priv fn paeth(a: i32, b: i32, c: i32) -> i32 {
+    let p = a + b - c
+    let pa = (p - a).abs()
+    let pb = (p - b).abs()
+    let pc = (p - c).abs()
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// Undoes the row filters in place. Each row is a filter byte and `row` bytes.
+priv fn unfilter(mut d: [u8], from: u64, row: u64, rows: u64, bpp: u64) fails { Stop } {
+    for y in 0..rows {
+        let o = from + y * (row + 1)
+        let kind = d[o]
+        if kind > 4 { fail Stop.Say("corrupt PNG image") }
+        if kind == 0 { continue }
+        for x in 0..row {
+            let at = o + 1 + x
+            let a = if x >= bpp { d[at - bpp].to_i32() } else { 0 }
+            let b = if y > 0 { d[at - row - 1].to_i32() } else { 0 }
+            let c = if x >= bpp && y > 0 { d[at - row - 1 - bpp].to_i32() } else { 0 }
+            let add = match kind { 1 => a, 2 => b, 3 => (a + b) / 2, _ => paeth(a, b, c) }
+            d[at] = ((d[at].to_i32() + add) & 255).to_u8()
+        }
+    }
+}
+
+priv fn decode_png16(d: [u8], w: u64, h: u64, colour: u8, interlaced: bool) -> Image fails { Stop } {
+    let ch: u64 = match colour { 0 => 1, 2 => 3, 4 => 2, 6 => 4, _ => 0 }
+    if ch == 0 { fail Stop.Say("corrupt PNG image") }
+    if !size_ok(w, h, ch) { fail Stop.Say("${w}x$h exceeds the size limit") }
+    let packed: Vec<u8> = []
+    let key: Vec<u32> = []
+    let at: u64 = 8
+    while next_chunk(d, at) is .Some(c) {
+        let kind = d[c.at + 4..c.at + 8]
+        if std.bytes.eq(kind, b"IDAT") { packed.push_bytes(d[c.at + 8..c.at + 8 + c.len]) }
+        if std.bytes.eq(kind, b"tRNS") && c.len == ch * 2 {
+            for k in 0..ch { key.push(d[c.at + 8 + k * 2].to_u32() * 256 + d[c.at + 9 + k * 2].to_u32()) }
+        }
+        at += 12 + c.len
+    }
+    let bpp = ch * 2
+    let passes: Vec<(u64, u64, u64, u64)> = if interlaced {
+        [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+    } else { [(0, 0, 1, 1)] }
+    let need: u64 = 0
+    for p in passes {
+        let pw = if w > p.0 { (w - p.0 + p.2 - 1) / p.2 } else { 0 }
+        let ph = if h > p.1 { (h - p.1 + p.3 - 1) / p.3 } else { 0 }
+        if pw > 0 { need += (pw * bpp + 1) * ph }
+    }
+    let raw = std.compress.deflate.inflate_zlib(packed, .{ max_out: need + 65_536, max_blocks: 100_000_000 }) catch { _ => { fail Stop.Say("corrupt PNG image") } }
+    if raw.len() < need { fail Stop.Say("corrupt PNG image") }
+    let has_key = key.len() == ch
+    let out_ch = if has_key { ch + 1 } else { ch }
+    let img = Image.blank(w, h, out_ch, ch == 2 || ch == 4 || has_key, 16)
+    let from: u64 = 0
+    for p in passes {
+        let pw = if w > p.0 { (w - p.0 + p.2 - 1) / p.2 } else { 0 }
+        let ph = if h > p.1 { (h - p.1 + p.3 - 1) / p.3 } else { 0 }
+        if pw == 0 || ph == 0 { continue }
+        let row = pw * bpp
+        unfilter(mut raw, from, row, ph, bpp)?
+        for y in 0..ph {
+            let s = from + y * (row + 1) + 1
+            for x in 0..pw {
+                let t = ((p.1 + y * p.3) * w + p.0 + x * p.2) * out_ch
+                let hit = has_key
+                for c in 0..ch {
+                    let v = raw[s + x * bpp + c * 2].to_u32() * 256 + raw[s + x * bpp + c * 2 + 1].to_u32()
+                    img.data[t + c] = v.to_f32()
+                    if has_key && v != key[c] { hit = false }
+                }
+                if has_key { img.data[t + ch] = if hit { 0.0 } else { FULL } }
+            }
+        }
+        from += (row + 1) * ph
+    }
+    img
+}
+
+pub fn decode_png(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    if d.len() < 33 { fail Stop.Say("corrupt PNG image") }
+    let w = be32(d, 16)
+    let h = be32(d, 20)
+    let colour = d[25]
+    let img = if d[24] == 16 {
+        decode_png16(d, w, h, colour, d[28] == 1)?
+    } else {
+        let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("PNG", e) } }
+        let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("PNG", e) } }
+        from_rgba8(px.pixels, w, h, colour == 0 || colour == 4, head.has_alpha)
+    }
+    png_metadata(d, mut img.meta)
+    img.page = png_page(d)
+    img
+}
+
+/// The canvas that `oFFs` and ImageMagick's own `caNv` and `vpAg` chunks describe.
+priv fn png_page(d: [u8]) -> Page {
+    let p = Page {}
+    let at: u64 = 8
+    while next_chunk(d, at) is .Some(c) {
+        let kind = d[c.at + 4..c.at + 8]
+        let b = d[c.at + 8..c.at + 8 + c.len]
+        if std.bytes.eq(kind, b"IDAT") { break }
+        if std.bytes.eq(kind, b"oFFs") && b.len() == 9 && b[8] == 0 {
+            p.x = signed32(b, 0)
+            p.y = signed32(b, 4)
+        } else if std.bytes.eq(kind, b"vpAg") && b.len() == 9 && b[8] == 0 {
+            p.w = be32(b, 0)
+            p.h = be32(b, 4)
+        } else if std.bytes.eq(kind, b"caNv") && b.len() == 16 {
+            p = Page { w: be32(b, 0), h: be32(b, 4), x: signed32(b, 8), y: signed32(b, 12) }
+        }
+        at = c.at + 12 + c.len
+    }
+    p
+}
+
+priv fn signed32(b: [u8], at: u64) -> i64 { be32(b, at).to_u32().to_i32().to_i64() }
+
+priv fn chunk(mut out: Vec<u8>, kind: str, body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    let from = out.len()
+    out.push_bytes(kind)
+    out.push_bytes(body)
+    let crc = std.hash.crc32(out[from..out.len()])
+    out.push_u32_be(crc)
+}
+
+@inline priv fn short_of(q: f32) -> u32 {
+    if !(q > 0.0) { return 0 }
+    if q >= 65535.0 { 65535 } else { (q + 0.5).to_u32() }
+}
+
+/// What the pixels need: whether alpha and colour matter, and the palette if at most 256 colours.
+priv struct Survey { gray: bool, opaque: bool, binary_alpha: bool, palette: Vec<u32>, few: bool }
+
+priv fn survey(img: Image) -> Survey {
+    let out = Survey { gray: true, opaque: true, binary_alpha: true, palette: [], few: img.depth <= 8 }
+    let ch = img.channels
+    let gray = img.is_gray()
+    // A small open-addressed table of the colours seen so far.
+    let slots = Vec.filled<u32>(1024, 0u32)
+    let last: u32 = 0
+    let any = false
+    let i: u64 = 0
+    while i < img.data.len() {
+        let p = img.data[i..i + ch]
+        let r = byte_of(p[0]).to_u32()
+        let g = if gray { r } else { byte_of(p[1]).to_u32() }
+        let b = if gray { r } else { byte_of(p[2]).to_u32() }
+        let a: u32 = if img.alpha { byte_of(p[ch - 1]).to_u32() } else { 255 }
+        if !gray && out.gray && (short_of(p[0]) != short_of(p[1]) || short_of(p[1]) != short_of(p[2])) { out.gray = false }
+        if a != 255 { out.opaque = false; if a != 0 { out.binary_alpha = false } }
+        let v = (r << 24) | (g << 16) | (b << 8) | a
+        if out.few && !(any && v == last) {
+            any = true
+            last = v
+            let s = ((v.wrapping_mul(2654435761)) >> 22).to_u64()
+            loop {
+                if slots[s] == 0 {
+                    if out.palette.len() == 256 {
+                        out.few = false
+                        break
+                    }
+                    out.palette.push(v)
+                    slots[s] = out.palette.len().to_u32()
+                    break
+                }
+                if out.palette[(slots[s] - 1).to_u64()] == v { break }
+                s = (s + 1) % 1024
+            }
+        }
+        if !out.few && !out.opaque && !out.binary_alpha && (gray || !out.gray) { break }
+        i += ch
+    }
+    out
+}
+
+/// Filters one row with the filter that gives the smallest sum of absolute differences.
+priv fn filter_best(row: [u8], above: [u8], bpp: u64, mut out: [u8], mut scratch: [u8]) {
+    let n = row.len()
+    let best: u64 = std.u64.MAX
+    for kind in 0..5 {
+        let k = kind.to_u8()
+        filter_with(k, row, above, bpp, mut scratch)
+        let sum: u64 = 0
+        for x in 0..n {
+            let v = scratch[x].to_u32()
+            sum += (if v < 128 { v } else { 256 - v }).to_u64()
+        }
+        if sum < best {
+            best = sum
+            out[0] = k
+            for x in 0..n { out[x + 1] = scratch[x] }
+        }
+    }
+}
+
+@overflow(wrap) @inline(never) priv fn filter_with(kind: u8, row: [u8], above: [u8], bpp: u64, mut out: [u8])
+    requires row.len() == above.len() && row.len() == out.len() && bpp <= row.len()
+{
+    let n = row.len()
+    for x in 0..bpp {
+        let up = above[x]
+        out[x] = row[x] - (match kind { 0 | 1 => 0u8, 2 => up, 3 => up / 2, _ => up })
+    }
+    match kind {
+        0 => for x in bpp..n { out[x] = row[x] },
+        1 => for x in bpp..n { out[x] = row[x] - row[x - bpp] },
+        2 => for x in bpp..n { out[x] = row[x] - above[x] },
+        3 => for x in bpp..n { out[x] = row[x] - ((row[x - bpp].to_u16() + above[x].to_u16()) / 2).to_u8() },
+        _ => for x in bpp..n {
+            let a = row[x - bpp].to_i16()
+            let b = above[x].to_i16()
+            let c = above[x - bpp].to_i16()
+            let pa = (b - c).abs()
+            let pb = (a - c).abs()
+            let pc = (a + b - c - c).abs()
+            let p = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+            out[x] = row[x] - p.to_u8()
+        },
+    }
+}
+
+pub fn encode_png(img: Image, o: PngOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let s = survey(img)
+    let depth: u64 = if o.depth > 0 { o.depth } else { img.depth }
+    let deep = depth > 8 && !(o.force is .Palette)
+    let palette = !deep && s.few && s.binary_alpha && match o.force {
+        .Palette => true,
+        .Auto => !(s.gray && s.opaque && s.palette.len() > 16) && img.w * img.h > s.palette.len() * 4,
+        _ => false,
+    }
+    let alpha = match o.force { .Rgb | .Gray => false, .Rgba => true, _ => !s.opaque }
+    let gray = match o.force { .Rgb | .Rgba => false, .Gray => true, _ => s.gray }
+    let ch: u64 = if palette { 1 } else { (if gray { 1 } else { 3 }) + (if alpha { 1 } else { 0 }) }
+    let bits: u64 = if palette { if s.palette.len() <= 2 { 1 } else if s.palette.len() <= 4 { 2 } else if s.palette.len() <= 16 { 4 } else { 8 } }
+        else if deep { 16 } else { 8 }
+    let bpp = std.num.max(1, ch * bits / 8)
+    let row = (img.w * ch * bits + 7) / 8
+    let packed = Vec.zeroed_u8(row * img.h)
+    let src = img.data.view_of()
+    let from = img.channels
+    let w = img.w
+    let src_gray = img.is_gray()
+    let src_alpha = img.alpha
+    // Transparent entries first, so that tRNS stays short.
+    let order: Vec<u32> = []
+    for v in s.palette { if v & 255 == 0 { order.push(v) } }
+    for v in s.palette { if v & 255 != 0 { order.push(v) } }
+    let index: Map<u32, u32> = Map.new()
+    for k in 0..order.len() { index.insert(order[k], k.to_u32()) }
+    let rows = rows_per(img.data.len(), w * from)
+    std.tasks.par_for_chunks_mut<u8>(mut packed, rows * row) { i: u64, mut part: [u8] =>
+        let last: u32 = 0
+        let last_at: u32 = 0
+        let any = false
+        for k in 0..part.len() / row {
+            let y = i * rows + k
+            let d = k * row
+            for x in 0..w {
+                let p = src[(y * w + x) * from..(y * w + x + 1) * from]
+                if palette {
+                    let r = byte_of(p[0]).to_u32()
+                    let g = if src_gray { r } else { byte_of(p[1]).to_u32() }
+                    let b = if src_gray { r } else { byte_of(p[2]).to_u32() }
+                    let a: u32 = if src_alpha { byte_of(p[from - 1]).to_u32() } else { 255 }
+                    let v = (r << 24) | (g << 16) | (b << 8) | a
+                    if !any || v != last {
+                        last = v
+                        any = true
+                        last_at = index.get(v) ?? 0
+                    }
+                    let shift = (8 - bits - (x * bits) % 8).to_u32()
+                    part[d + x * bits / 8] = part[d + x * bits / 8] | (last_at << shift).to_u8()
+                    continue
+                }
+                for c in 0..ch {
+                    let q = if alpha && c == ch - 1 { if src_alpha { p[from - 1] } else { FULL } }
+                        else if src_gray { p[0] } else { p[c] }
+                    if deep {
+                        let v = short_of(q)
+                        part[d + (x * ch + c) * 2] = (v >> 8).to_u8()
+                        part[d + (x * ch + c) * 2 + 1] = (v & 255).to_u8()
+                    } else {
+                        part[d + x * ch + c] = byte_of(q)
+                    }
+                }
+            }
+        }
+    }
+    let raw = Vec.zeroed_u8((row + 1) * img.h)
+    let bytes = packed.view_of()
+    let filtered = !palette && o.level > 0
+    let zero = Vec.zeroed_u8(row)
+    let above_first = zero.view_of()
+    let frows = std.num.max(1, 65_536 / (row + 1))
+    std.tasks.par_for_chunks_mut<u8>(mut raw, frows * (row + 1)) { i: u64, mut part: [u8] =>
+        let scratch = Vec.zeroed_u8(row)
+        for k in 0..part.len() / (row + 1) {
+            let y = i * frows + k
+            let line = bytes[y * row..(y + 1) * row]
+            let at = k * (row + 1)
+            if filtered {
+                let above = if y > 0 { bytes[(y - 1) * row..y * row] } else { above_first }
+                filter_best(line, above, bpp, mut part[at..at + row + 1], mut scratch)
+            } else {
+                for x in 0..row { part[at + 1 + x] = line[x] }
+            }
+        }
+    }
+    let out: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+    let head: Vec<u8> = []
+    head.push_u32_be(img.w.to_u32())
+    head.push_u32_be(img.h.to_u32())
+    head.push(bits.to_u8())
+    head.push(if palette { 3 } else { (if gray { 0u8 } else { 2 }) + (if alpha { 4u8 } else { 0 }) })
+    head.push(0)
+    head.push(0)
+    head.push(0)
+    chunk(mut out, "IHDR", head)
+    let m = img.meta
+    if m.icc.len() > 0 {
+        let b: Vec<u8> = b"icc\x00\x00"
+        b.push_bytes(std.compress.deflate.deflate_zlib_level(m.icc, 6))
+        chunk(mut out, "iCCP", b)
+    }
+    if palette {
+        let plte: Vec<u8> = []
+        let trns: Vec<u8> = []
+        for v in order {
+            plte.push((v >> 24).to_u8())
+            plte.push(((v >> 16) & 255).to_u8())
+            plte.push(((v >> 8) & 255).to_u8())
+            if v & 255 != 255 { trns.push((v & 255).to_u8()) }
+        }
+        chunk(mut out, "PLTE", plte)
+        if trns.len() > 0 { chunk(mut out, "tRNS", trns) }
+    }
+    if m.density_x > 0.0 {
+        let scale = if m.units == 1 { 100.0 / 2.54 } else if m.units == 2 { 100.0 } else { 1.0 }
+        let b: Vec<u8> = []
+        b.push_u32_be((m.density_x * scale + 0.5).to_u32())
+        b.push_u32_be((std.num.max(m.density_y, 0.0) * scale + 0.5).to_u32())
+        b.push(if m.units > 0 { 1 } else { 0 })
+        chunk(mut out, "pHYs", b)
+    }
+    let p = img.page
+    if p.x != 0 || p.y != 0 || (p.w > 0 && p.h > 0 && (p.w != img.w || p.h != img.h)) {
+        let b: Vec<u8> = []
+        b.push_u32_be(p.x.to_i32().to_u32())
+        b.push_u32_be(p.y.to_i32().to_u32())
+        b.push(0)
+        chunk(mut out, "oFFs", b)
+        let v: Vec<u8> = []
+        v.push_u32_be(p.w.to_u32())
+        v.push_u32_be(p.h.to_u32())
+        v.push_u32_be(p.x.to_i32().to_u32())
+        v.push_u32_be(p.y.to_i32().to_u32())
+        chunk(mut out, "caNv", v)
+    }
+    if m.exif.len() > 0 { chunk(mut out, "eXIf", m.exif) }
+    if m.xmp.len() > 0 {
+        let b: Vec<u8> = b"XML:com.adobe.xmp\x00\x00\x00\x00\x00"
+        b.push_bytes(m.xmp)
+        chunk(mut out, "iTXt", b)
+    }
+    for p in m.props {
+        if p.0.len() == 0 || p.0.len() > 79 || p.0.starts_with("exif:") { continue }
+        let ascii = true
+        let v: [u8] = p.1
+        for b in v { if b >= 128 { ascii = false } }
+        let b: Vec<u8> = []
+        b.push_bytes(p.0)
+        b.push(0)
+        if !ascii { for _ in 0..4 { b.push(0) } }
+        b.push_bytes(p.1)
+        chunk(mut out, if ascii { "tEXt" } else { "iTXt" }, b)
+    }
+    chunk(mut out, "IDAT", compress_parallel(raw, o.level))
+    chunk(mut out, "IEND", b"")
+    out
+}

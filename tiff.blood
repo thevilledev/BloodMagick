@@ -1,0 +1,332 @@
+/// TIFF files: gray, RGB and palette, 1 to 16 bits or 32-bit float, in strips or tiles. Compression
+/// may be none, LZW, Deflate or PackBits. Fax and JPEG-in-TIFF aren't supported.
+namespace bloodmagick
+
+pub enum TiffCompress { None, Lzw, Zip }
+
+@inline priv fn t16(d: [u8], big: bool, at: u64) -> u64 fails { Stop } {
+    if at + 2 > d.len() { fail Stop.Say("corrupt TIFF image") }
+    if big { d[at].to_u64() * 256 + d[at + 1].to_u64() } else { d[at + 1].to_u64() * 256 + d[at].to_u64() }
+}
+
+@inline priv fn t32(d: [u8], big: bool, at: u64) -> u64 fails { Stop } {
+    if big { (t16(d, big, at)? << 16) | t16(d, big, at + 2)? } else { (t16(d, big, at + 2)? << 16) | t16(d, big, at)? }
+}
+
+priv struct Tag { kind: u64, count: u64, at: u64 }
+
+priv fn tag_size(kind: u64) -> u64 { match kind { 1 | 2 | 6 | 7 => 1, 3 | 8 => 2, 4 | 9 | 11 | 13 => 4, 5 | 10 | 12 => 8, _ => 0 } }
+
+priv fn values(d: [u8], big: bool, t: Tag) -> Vec<u64> fails { Stop } {
+    let out: Vec<u64> = []
+    if t.count > d.len() { fail Stop.Say("corrupt TIFF image") }
+    for i in 0..t.count {
+        out.push(match t.kind {
+            1 | 2 | 6 | 7 => if t.at + i < d.len() { d[t.at + i].to_u64() } else { 0 },
+            3 | 8 => t16(d, big, t.at + i * 2)?,
+            _ => t32(d, big, t.at + i * 4)?,
+        })
+    }
+    out
+}
+
+priv fn unpack_bits(s: [u8], limit: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() && out.len() < limit {
+        let n = s[i].to_u64()
+        i += 1
+        if n < 128 {
+            let end = std.num.min(i + n + 1, s.len())
+            out.push_bytes(s[i..end])
+            i = end
+        } else if n > 128 && i < s.len() {
+            for _ in 0..257 - n { out.push(s[i]) }
+            i += 1
+        }
+    }
+    out
+}
+
+/// TIFF's LZW: most significant bit first, widths growing one code early.
+priv fn unlzw(s: [u8], limit: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(limit)
+    // For each code, where its string starts in `out` and how long it is.
+    let starts = Vec.filled<u64>(4097, 0u64)
+    let lens = Vec.filled<u64>(4097, 0u64)
+    let next: u64 = 258
+    let bits: u32 = 9
+    let acc: u64 = 0
+    let n: u32 = 0
+    let i: u64 = 0
+    let prev_at: u64 = 0
+    let prev_len: u64 = 0
+    while out.len() < limit {
+        while n < bits && i < s.len() {
+            acc = ((acc & 0xffff_ffff) << 8) | s[i].to_u64()
+            n += 8
+            i += 1
+        }
+        if n < bits { break }
+        let code = (acc >> (n - bits)) & ((1u64 << bits) - 1)
+        n -= bits
+        if code == 257 { break }
+        if code == 256 {
+            next = 258
+            bits = 9
+            prev_len = 0
+            continue
+        }
+        let at = out.len()
+        if code < 256 {
+            out.push(code.to_u8())
+        } else if code < next {
+            for k in 0..lens[code] {
+                let b = out[starts[code] + k]
+                out.push(b)
+            }
+        } else {
+            if prev_len == 0 { break }
+            for k in 0..prev_len {
+                let b = out[prev_at + k]
+                out.push(b)
+            }
+            let b = out[prev_at]
+            out.push(b)
+        }
+        // The new string is the previous one plus the first byte of this one, already adjacent.
+        if prev_len > 0 && next < 4096 {
+            starts[next] = prev_at
+            lens[next] = prev_len + 1
+            next += 1
+            if next + 1 >= (1u64 << bits) && bits < 12 { bits += 1 }
+        }
+        prev_at = at
+        prev_len = out.len() - at
+    }
+    out
+}
+
+pub fn decode_tiff(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+    if d.len() < 8 { fail Stop.Say("corrupt TIFF image") }
+    let big = d[0] == 'M'
+    if t16(d, big, 2)? != 42 { fail Stop.Say("this kind of TIFF file isn't supported") }
+    let out: Vec<Image> = []
+    let at = t32(d, big, 4)?
+    while at != 0 && out.len() < 10_000 {
+        let n = t16(d, big, at)?
+        let tags: Map<u64, Vec<u64>> = Map.new()
+        for i in 0..n {
+            let e = at + 2 + i * 12
+            let id = t16(d, big, e)?
+            let kind = t16(d, big, e + 2)?
+            let count = t32(d, big, e + 4)?
+            let size = tag_size(kind)
+            if size == 0 || count > d.len() { continue }
+            let place = if size * count <= 4 { e + 8 } else { t32(d, big, e + 8)? }
+            // Rationals keep their two halves as separate values.
+            let halves: u64 = if size == 8 { 2 } else { 1 }
+            tags.insert(id, values(d, big, Tag { kind: if size == 8 { 4 } else { kind }, count: count * halves, at: place })?)
+        }
+        out.push(tiff_page(d, big, tags)?)
+        at = t32(d, big, at + 2 + n * 12)?
+    }
+    if out.len() == 0 { fail Stop.Say("TIFF file has no image") }
+    out
+}
+
+priv fn one(tags: Map<u64, Vec<u64>>, id: u64, other: u64) -> u64 {
+    if tags.get_view(id) is .Some(v) { if v.len() > 0 { return v[0] } }
+    other
+}
+
+priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let w = one(tags, 256, 0)
+    let h = one(tags, 257, 0)
+    let bits = one(tags, 258, 1)
+    let compress = one(tags, 259, 1)
+    let photo = one(tags, 262, 1)
+    let spp = one(tags, 277, 1)
+    let planar = one(tags, 284, 1) == 2 && spp > 1
+    let predictor = one(tags, 317, 1)
+    let float = one(tags, 339, 1) == 3
+    let extra = one(tags, 338, 0)
+    if spp == 0 || spp > 16 || !size_ok(w, h, spp) { fail Stop.Say("corrupt TIFF image") }
+    if !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16 || (bits == 32 && float)) || photo > 3 {
+        fail Stop.Say("this kind of TIFF file isn't supported")
+    }
+    let base: u64 = if photo == 2 { 3 } else { 1 }
+    if spp < base { fail Stop.Say("corrupt TIFF image") }
+    let alpha = spp > base
+    let palette = tags.get(320) ?? []
+    if photo == 3 && palette.len() < (3u64 << bits) { fail Stop.Say("corrupt TIFF image") }
+    let ch: u64 = (if photo >= 2 { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
+    let img = Image.blank(w, h, ch, alpha, if bits > 8 { 16 } else { 8 })
+    let tiled = tags.contains(322)
+    let tw = if tiled { one(tags, 322, w) } else { w }
+    let th = if tiled { one(tags, 323, h) } else { std.num.min(one(tags, 278, h), h) }
+    if tw == 0 || th == 0 || tw > MAX_SIDE || th > MAX_SIDE { fail Stop.Say("corrupt TIFF image") }
+    let offsets = tags.get(if tiled { 324 } else { 273 }) ?? []
+    let counts = tags.get(if tiled { 325 } else { 279 }) ?? []
+    let per_row = (w + tw - 1) / tw
+    let per_plane = per_row * ((h + th - 1) / th)
+    let planes: u64 = if planar { spp } else { 1 }
+    let each: u64 = if planar { 1 } else { spp }
+    if offsets.len() < per_plane * planes { fail Stop.Say("corrupt TIFF image") }
+    let row = (tw * each * bits + 7) / 8
+    for p in 0..per_plane * planes {
+        let plane = p / per_plane
+        let k = p % per_plane
+        let x0 = (k % per_row) * tw
+        let y0 = (k / per_row) * th
+        let from = offsets[p]
+        let len = if p < counts.len() { counts[p] } else { row * th }
+        if from > d.len() { fail Stop.Say("corrupt TIFF image") }
+        let s = d[from..std.num.min(from + len, d.len())]
+        let want = row * th
+        let raw = match compress {
+            1 => s.to_vec(),
+            5 => unlzw(s, want),
+            8 | 32946 => std.compress.deflate.inflate_zlib(s, .{ max_out: want + 65_536, max_blocks: 100_000_000 }) catch { _ => { fail Stop.Say("corrupt TIFF image") } },
+            32773 => unpack_bits(s, want),
+            _ => { fail Stop.Say("TIFF compression $compress isn't supported") },
+        }
+        let rows = std.num.min(th, h - y0)
+        for y in 0..rows {
+            if (y + 1) * row > raw.len() { break }
+            let r = raw.slice_mut(y * row, (y + 1) * row)
+            if predictor == 2 && bits == 8 { for x in each..row { r[x] = r[x].wrapping_add(r[x - each]) } }
+            if predictor == 2 && bits == 16 {
+                for x in each..tw * each {
+                    let hi: u64 = if big { 0 } else { 1 }
+                    let a = r[x * 2 + hi].to_u32() * 256 + r[x * 2 + 1 - hi].to_u32()
+                    let b = r[(x - each) * 2 + hi].to_u32() * 256 + r[(x - each) * 2 + 1 - hi].to_u32()
+                    let v = (a + b) & 65535
+                    r[x * 2 + hi] = (v >> 8).to_u8()
+                    r[x * 2 + 1 - hi] = (v & 255).to_u8()
+                }
+            }
+            for x in 0..std.num.min(tw, w - x0) {
+                let o = ((y0 + y) * w + x0 + x) * ch
+                for c in 0..each {
+                    let src_c = if planar { plane } else { c }
+                    if src_c > base { continue }
+                    let i = x * each + c
+                    let v: u64 = match bits {
+                        8 => r[i].to_u64(),
+                        16 => if big { r[i * 2].to_u64() * 256 + r[i * 2 + 1].to_u64() } else { r[i * 2 + 1].to_u64() * 256 + r[i * 2].to_u64() },
+                        32 => 0,
+                        _ => ((r[i * bits / 8] >> (8 - bits - i * bits % 8).to_u8()) & ((1u8 << bits.to_u8()) - 1)).to_u64(),
+                    }
+                    let q: f32 = if bits == 32 {
+                        let b0 = r[i * 4].to_u32()
+                        let b1 = r[i * 4 + 1].to_u32()
+                        let b2 = r[i * 4 + 2].to_u32()
+                        let b3 = r[i * 4 + 3].to_u32()
+                        let word = if big { b0 << 24 | b1 << 16 | b2 << 8 | b3 } else { b3 << 24 | b2 << 16 | b1 << 8 | b0 }
+                        std.f32.from_bits(word) * FULL
+                    } else { (v.to_f64() * 65535.0 / ((1u64 << bits) - 1).to_f64()).to_f32() }
+                    if photo == 3 && src_c == 0 {
+                        let n = 1u64 << bits
+                        for g in 0..3 { img.data[o + g] = palette[v + g * n].to_f32() }
+                    } else if src_c == base {
+                        img.data[o + ch - 1] = q
+                    } else {
+                        img.data[o + src_c] = if photo == 0 { FULL - q } else { q }
+                    }
+                }
+            }
+        }
+    }
+    if alpha && extra == 1 {
+        // Associated alpha: undo the multiplication.
+        let i: u64 = 0
+        while i < img.data.len() {
+            let a = img.data[i + ch - 1]
+            if a > 0.0 && a < FULL { for c in 0..ch - 1 { img.data[i + c] = std.num.min(img.data[i + c] * FULL / a, FULL) } }
+            i += ch
+        }
+    }
+    if tags.get_view(282) is .Some(v) {
+        if v.len() == 2 && v[1] > 0 {
+            img.meta.density_x = v[0].to_f64() / v[1].to_f64()
+            img.meta.density_y = img.meta.density_x
+        }
+    }
+    if tags.get_view(283) is .Some(v) { if v.len() == 2 && v[1] > 0 { img.meta.density_y = v[0].to_f64() / v[1].to_f64() } }
+    img.meta.units = match one(tags, 296, 2) { 2 => 1, 3 => 2, _ => 0 }
+    img.meta.orientation = one(tags, 274, 0)
+    if tags.get_view(34675) is .Some(v) { for b in v { img.meta.icc.push(b.to_u8()) } }
+    img
+}
+
+/// Writes one page per image, little endian, in a single strip each.
+pub fn encode_tiff(pages: Vec<Image>, compress: TiffCompress) -> Vec<u8> {
+    let out: Vec<u8> = b"II\x2a\x00\x00\x00\x00\x00"
+    let link: u64 = 4
+    for img in pages {
+        let deep = img.depth > 8
+        let ch = img.channels
+        let raw = Vec.with_capacity<u8>(img.data.len() * (if deep { 2 } else { 1 }))
+        for q in img.data { if deep { raw.push_u16_le(short_of(q).to_u16()) } else { raw.push(byte_of(q)) } }
+        let packed = !(compress is .None)
+        if packed && !deep {
+            // Differences between neighbours compress much better.
+            let row = img.w * ch
+            for y in 0..img.h {
+                let x = row
+                while x > ch {
+                    x -= 1
+                    let v = raw[y * row + x].wrapping_sub(raw[y * row + x - ch])
+                    raw[y * row + x] = v
+                }
+            }
+        }
+        let body: Vec<u8> = match compress {
+            .None => raw,
+            .Zip => std.compress.deflate.deflate_zlib_level(raw, 6),
+            .Lzw => {
+                let z: Vec<u8> = []
+                lzw(raw, 8, true, mut z)
+                z
+            },
+        }
+        let data_at = out.len()
+        out.push_bytes(body)
+        if out.len() % 2 == 1 { out.push(0) }
+        let bits_at = out.len()
+        for _ in 0..ch { out.push_u16_le(if deep { 16 } else { 8 }) }
+        let res_at = out.len()
+        let dense = img.meta.density_x > 0.0
+        out.push_u32_le(if dense { (img.meta.density_x * 1000.0 + 0.5).to_u32() } else { 72000 })
+        out.push_u32_le(1000)
+        out.push_u32_le(if dense { (std.num.max(img.meta.density_y, 0.001) * 1000.0 + 0.5).to_u32() } else { 72000 })
+        out.push_u32_le(1000)
+        let icc_at = out.len()
+        out.push_bytes(img.meta.icc)
+        if out.len() % 2 == 1 { out.push(0) }
+        let ifd = out.len()
+        out.put_u32_le(link, ifd.to_u32())
+        let e: Vec<(u32, u32, u64, u64)> = [
+            (256, 4, 1, img.w), (257, 4, 1, img.h),
+            (258, 3, ch, if ch <= 2 { if ch == 1 { if deep { 16 } else { 8 } } else if deep { 0x100010 } else { 0x80008 } } else { bits_at }),
+            (259, 3, 1, match compress { .None => 1, .Lzw => 5, .Zip => 8 }),
+            (262, 3, 1, if img.is_gray() { 1 } else { 2 }), (273, 4, 1, data_at),
+            (274, 3, 1, std.num.max(1, img.meta.orientation)), (277, 3, 1, ch), (278, 4, 1, img.h), (279, 4, 1, body.len()),
+            (282, 5, 1, res_at), (283, 5, 1, res_at + 8), (284, 3, 1, 1),
+            (296, 3, 1, match img.meta.units { 2 => 3, 1 => 2, _ => if dense { 1 } else { 2 } })]
+        if packed && !deep { e.push((317, 3, 1, 2)) }
+        if img.alpha { e.push((338, 3, 1, 2)) }
+        if img.meta.icc.len() > 0 { e.push((34675, 7, img.meta.icc.len(), icc_at)) }
+        out.push_u16_le(e.len().to_u16())
+        for t in e {
+            out.push_u16_le(t.0.to_u16())
+            out.push_u16_le(t.1.to_u16())
+            out.push_u32_le(t.2.to_u32())
+            out.push_u32_le(t.3.to_u32())
+        }
+        link = out.len()
+        out.push_u32_le(0)
+    }
+    out
+}

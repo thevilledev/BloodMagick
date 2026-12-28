@@ -1,0 +1,394 @@
+/// zlib compression on several threads.
+///
+/// The data is cut into parts that are compressed separately and joined, as `pigz` does. Each part
+/// may refer back to the 32 KB before it, and ends on a byte boundary with an empty stored block.
+/// The parts are cut by size alone, so the output doesn't depend on the number of threads.
+namespace bloodmagick
+
+/// Bytes of input in one part.
+priv const PART: u64 = 393_216
+priv const WINDOW: u64 = 32_768
+/// Tokens in one block, which share a Huffman table.
+priv const BLOCK: u64 = 32_768
+priv const HASH_BITS: u32 = 15
+
+/// Compresses `raw` into one zlib stream.
+pub fn compress_parallel(raw: [u8], level: u8) -> Vec<u8> needs { std.tasks.Tasks } {
+    if level == 0 || raw.len() < 4096 { return std.compress.deflate.deflate_zlib_level(raw, level) }
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < raw.len() { starts.push(at); at += PART }
+    let parts = std.tasks.par_map_dynamic<u64, Vec<u8>>(starts, 1) { s => deflate_part(raw, s, std.num.min(s + PART, raw.len()), level) }
+    let total: u64 = 11
+    for p in parts { total += p.len() }
+    let out = Vec.with_capacity<u8>(total)
+    out.push(0x78)
+    out.push(if level <= 1 { 0x01 } else if level <= 5 { 0x5e } else if level == 6 { 0x9c } else { 0xda })
+    for p in parts { out.push_bytes(p) }
+    // An empty final block.
+    out.push(3)
+    out.push(0)
+    out.push_u32_be(std.compress.deflate.adler32(raw))
+    out
+}
+
+/// Bits, least significant first.
+priv struct Packer { acc: u64, n: u32, out: Vec<u8> }
+
+@overflow(wrap) @inline priv fn Packer.put(mut p: Packer, v: u64, n: u32) {
+    p.acc = p.acc | (v << p.n)
+    p.n += n
+    if p.n >= 32 {
+        p.out.push_u32_le((p.acc & 0xffffffff).to_u32())
+        p.acc = p.acc >> 32
+        p.n -= 32
+    }
+}
+
+priv const LEN_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+priv const LEN_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+priv const DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+priv const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+priv const ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+@overflow(wrap) @inline priv fn length_code(len: u32) -> u32 {
+    if len == 258 { return 28 }
+    let v = len - 3
+    if v < 8 { return v }
+    let b = 31 - v.leading_zeros()
+    (b - 1) * 4 + ((v >> (b - 2)) & 3)
+}
+
+@overflow(wrap) @inline priv fn distance_code(d: u32) -> u32 {
+    let v = d - 1
+    if v < 4 { return v }
+    let b = 31 - v.leading_zeros()
+    b * 2 + ((v >> (b - 1)) & 1)
+}
+
+/// Huffman code lengths of at most `most` bits for these counts, by the method of zlib: the plain
+/// tree first, then codes that are too long are moved up.
+priv fn code_lengths(freq: [u32], most: u32, mut out: [u8]) {
+    let keys: Vec<u64> = []
+    for i in 0..freq.len() {
+        out[i] = 0
+        if freq[i] > 0 { keys.push(freq[i].to_u64() * 65536 + i) }
+    }
+    let n = keys.len()
+    if n == 0 { return }
+    if n == 1 {
+        out[keys[0] % 65536] = 1
+        return
+    }
+    keys.sort()
+    // Merge from two queues: leaves in order, and nodes in the order they were made.
+    let weight = Vec.with_capacity<u64>(n * 2)
+    for k in keys { weight.push(k / 65536) }
+    let parent = Vec.filled<u32>(n * 2, 0u32)
+    let leaf: u64 = 0
+    let node = n
+    for made in n..n * 2 - 1 {
+        let sum: u64 = 0
+        for _ in 0..2 {
+            let take = if leaf < n && (node >= made || weight[leaf] <= weight[node]) { leaf += 1; leaf - 1 } else { node += 1; node - 1 }
+            sum += weight[take]
+            parent[take] = made.to_u32()
+        }
+        weight.push(sum)
+    }
+    let depth = Vec.filled<u32>(n * 2, 0u32)
+    let count: [u32; 64] = [0; 64]
+    let i = n * 2 - 2
+    while i > 0 {
+        i -= 1
+        depth[i] = depth[parent[i].to_u64()] + 1
+        if i < n { count[std.num.min(depth[i], most).to_u64()] += 1 }
+    }
+    // Restore the balance if codes were cut to `most` bits.
+    let full = 1u64 << most.to_u64()
+    let used: u64 = 0
+    for b in 1..most.to_u64() + 1 { used += count[b].to_u64() << (most.to_u64() - b) }
+    while used > full {
+        let b = most.to_u64() - 1
+        while count[b] == 0 { b -= 1 }
+        count[b] -= 1
+        count[b + 1] += 2
+        count[most.to_u64()] -= 1
+        used -= 1
+    }
+    // The rarest symbols take the longest codes.
+    let at: u64 = 0
+    let b = most.to_u64()
+    while b > 0 {
+        for _ in 0..count[b] {
+            out[keys[at] % 65536] = b.to_u8()
+            at += 1
+        }
+        b -= 1
+    }
+}
+
+/// The codes for these lengths, with their bits in the order they are written.
+priv fn code_values(len: [u8], mut out: [u16]) {
+    let count: [u32; 16] = [0; 16]
+    for l in len { count[l.to_u64()] += 1 }
+    count[0] = 0
+    let next: [u32; 16] = [0; 16]
+    let code: u32 = 0
+    for b in 1..16 {
+        code = (code + count[b - 1]) << 1
+        next[b] = code
+    }
+    for i in 0..len.len() {
+        let l = len[i].to_u64()
+        if l == 0 { continue }
+        out[i] = (next[l].reverse_bits() >> (32 - l.to_u32())).to_u16()
+        next[l] += 1
+    }
+}
+
+/// Writes one block. A token is a literal, or a length and distance above bit 31.
+@overflow(wrap) priv fn write_block(mut p: Packer, toks: [u32], lit: [u32], dist: [u32], raw: [u8]) {
+    let ll: [u8; 288] = [0; 288]
+    let dl: [u8; 32] = [0; 32]
+    code_lengths(lit[0..286], 15, mut ll[0..286])
+    code_lengths(dist[0..30], 15, mut dl[0..30])
+    let nl: u64 = 286
+    while nl > 257 && ll[nl - 1] == 0 { nl -= 1 }
+    let nd: u64 = 30
+    while nd > 1 && dl[nd - 1] == 0 { nd -= 1 }
+    // The lengths themselves, with runs shortened.
+    let all: Vec<u8> = []
+    for i in 0..nl { all.push(ll[i]) }
+    for i in 0..nd { all.push(dl[i]) }
+    let runs: Vec<(u8, u8)> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let v = all[i]
+        let j = i
+        while j < all.len() && all[j] == v { j += 1 }
+        let n = j - i
+        i = j
+        if v == 0 {
+            while n >= 11 { let k = std.num.min(n, 138); runs.push((18, (k - 11).to_u8())); n -= k }
+            if n >= 3 { runs.push((17, (n - 3).to_u8())); n = 0 }
+        } else {
+            runs.push((v, 0))
+            n -= 1
+            while n >= 3 { let k = std.num.min(n, 6); runs.push((16, (k - 3).to_u8())); n -= k }
+        }
+        for _ in 0..n { runs.push((v, 0)) }
+    }
+    let cf: [u32; 19] = [0; 19]
+    for r in runs { cf[r.0.to_u64()] += 1 }
+    let cl: [u8; 19] = [0; 19]
+    code_lengths(cf, 7, mut cl)
+    let nc: u64 = 19
+    while nc > 4 && cl[ORDER[nc - 1].to_u64()] == 0 { nc -= 1 }
+    let size: u64 = 17 + nc * 3
+    for r in runs { size += cl[r.0.to_u64()].to_u64() + (match r.0 { 16 => 2, 17 => 3, 18 => 7, _ => 0 }) }
+    for k in 0..286 { size += lit[k].to_u64() * (ll[k].to_u64() + (if k > 256 { LEN_EXTRA[k - 257].to_u64() } else { 0 })) }
+    for k in 0..30 { size += dist[k].to_u64() * (dl[k] + DIST_EXTRA[k]).to_u64() }
+    if size / 8 > raw.len() + (raw.len() / 65535 + 1) * 5 {
+        // Noise is smaller as it is.
+        let at: u64 = 0
+        while at < raw.len() {
+            let n = std.num.min(raw.len() - at, 65535)
+            p.put(0, 3)
+            p.align()
+            p.out.push_u16_le(n.to_u16())
+            p.out.push_u16_le((65535 - n).to_u16())
+            p.out.push_bytes(raw[at..at + n])
+            at += n
+        }
+        return
+    }
+    let lc: [u16; 288] = [0; 288]
+    let dc: [u16; 32] = [0; 32]
+    let cc: [u16; 19] = [0; 19]
+    code_values(ll, mut lc)
+    code_values(dl, mut dc)
+    code_values(cl, mut cc)
+    p.put(4, 3)
+    p.put(nl - 257, 5)
+    p.put(nd - 1, 5)
+    p.put(nc - 4, 4)
+    for k in 0..nc { p.put(cl[ORDER[k].to_u64()].to_u64(), 3) }
+    for r in runs {
+        p.put(cc[r.0.to_u64()].to_u64(), cl[r.0.to_u64()].to_u32())
+        match r.0 { 16 => p.put(r.1.to_u64(), 2), 17 => p.put(r.1.to_u64(), 3), 18 => p.put(r.1.to_u64(), 7), _ => {} }
+    }
+    p.out.reserve_u8(size / 8 + 16)
+    for t in toks {
+        if t < 256 {
+            p.put(lc[t.to_u64()].to_u64(), ll[t.to_u64()].to_u32())
+            continue
+        }
+        let len = (t >> 16) & 511
+        let d = (t & 0xffff) + 1
+        let a = length_code(len)
+        let s = (a + 257).to_u64()
+        p.put(lc[s].to_u64() | ((len - LEN_BASE[a.to_u64()].to_u32()).to_u64() << ll[s].to_u64()), ll[s].to_u32() + LEN_EXTRA[a.to_u64()].to_u32())
+        let b = distance_code(d).to_u64()
+        p.put(dc[b].to_u64() | ((d - DIST_BASE[b].to_u32()).to_u64() << dl[b].to_u64()), dl[b].to_u32() + DIST_EXTRA[b].to_u32())
+    }
+    p.put(lc[256].to_u64(), ll[256].to_u32())
+}
+
+priv fn Packer.align(mut p: Packer) {
+    while p.n > 0 {
+        p.out.push((p.acc & 255).to_u8())
+        p.acc = p.acc >> 8
+        p.n = if p.n > 8 { p.n - 8 } else { 0 }
+    }
+}
+
+@inline priv fn word_at(d: [u8], i: u64) -> u32 { std.bytes.load_u32_le(d, i) }
+
+/// How many bytes from `a` and `b` on are the same, up to `most`.
+@overflow(wrap) @inline priv fn run_length(d: [u8], a: u64, b: u64, most: u64) -> u64 {
+    let n: u64 = 0
+    while n + 8 <= most {
+        let x = std.bytes.load_u64_le(d, a + n) ^ std.bytes.load_u64_le(d, b + n)
+        if x != 0 { return n + x.trailing_zeros() / 8 }
+        n += 8
+    }
+    while n < most && d[a + n] == d[b + n] { n += 1 }
+    n
+}
+
+@overflow(wrap) priv fn deflate_part(raw: [u8], from: u64, to: u64, level: u8) -> Vec<u8> {
+    let depth: u64 = match level { 1 => 1, 2 => 2, 3 => 4, 4 => 6, 5 => 8, 6 => 12, 7 => 16, 8 => 48, _ => 160 }
+    let lazy = level >= 4
+    // Positions are kept from the start of the window, plus one so that 0 means none.
+    let base = if from > WINDOW { from - WINDOW } else { 0 }
+    let d = raw[base..to]
+    let head = Vec.filled<u32>(1u64 << HASH_BITS.to_u64(), 0u32)
+    let prev = Vec.filled<u32>(WINDOW, 0u32)
+    let start = from - base
+    let end = to - base
+    // Matches need four bytes to hash, so the last three positions are literals.
+    let stop = if end >= 4 { end - 3 } else { 0 }
+    let i: u64 = 0
+    while i < start && i < stop {
+        let h = ((word_at(d, i).wrapping_mul(2654435761)) >> (32 - HASH_BITS)).to_u64()
+        prev[i % WINDOW] = head[h]
+        head[h] = (i + 1).to_u32()
+        i += 1
+    }
+    let p = Packer { acc: 0, n: 0, out: Vec.with_capacity<u8>((to - from) / 2 + 1024) }
+    let toks = Vec.with_capacity<u32>(BLOCK + 2)
+    let lit: [u32; 286] = [0; 286]
+    let dist: [u32; 30] = [0; 30]
+    let block_from = start
+    i = start
+    // The match found at the position before, when it may still give way to a better one.
+    let held_len: u64 = 0
+    let held_dist: u64 = 0
+    let holding = false
+    // Where nothing matches for a while, look less often.
+    let missed: u64 = 0
+    while i < end || holding {
+        let best: u64 = 0
+        let best_dist: u64 = 0
+        if i < stop {
+            let w = word_at(d, i)
+            let h = ((w.wrapping_mul(2654435761)) >> (32 - HASH_BITS)).to_u64()
+            let c = head[h].to_u64()
+            prev[i % WINDOW] = head[h]
+            head[h] = (i + 1).to_u32()
+            if !(holding && held_len >= 32) && (missed < 256 || i % 2 == 0) {
+                let most = std.num.min(end - i, 258)
+                let tries = if holding && held_len >= 8 { depth / 4 + 1 } else { depth }
+                while c > 0 && i + 1 - c <= WINDOW - 1 && tries > 0 {
+                    let at = c - 1
+                    if word_at(d, at) == w && (best == 0 || (at + best < end && d[at + best] == d[i + best])) {
+                        let n = run_length(d, at, i, most)
+                        // Four bytes from far away cost more than four literals.
+                        if n > best && !(n == 4 && i - at > 4096) {
+                            best = n
+                            best_dist = i - at
+                            if n == most { break }
+                        }
+                    }
+                    let q = prev[at % WINDOW].to_u64()
+                    if q >= c { break }
+                    c = q
+                    tries -= 1
+                }
+            }
+        }
+        if holding && held_len >= best {
+            // The held match, which began one byte back, stands.
+            toks.push((held_len.to_u32() << 16) | (held_dist - 1).to_u32() | 0x80000000)
+            lit[(length_code(held_len.to_u32()) + 257).to_u64()] += 1
+            dist[distance_code(held_dist.to_u32()).to_u64()] += 1
+            let next = i + held_len - 1
+            i += 1
+            while i < next {
+                if i < stop {
+                    let h = ((word_at(d, i).wrapping_mul(2654435761)) >> (32 - HASH_BITS)).to_u64()
+                    prev[i % WINDOW] = head[h]
+                    head[h] = (i + 1).to_u32()
+                }
+                i += 1
+            }
+            i = next
+            holding = false
+            missed = 0
+        } else {
+            if holding {
+                let b = d[i - 1].to_u64()
+                toks.push(b.to_u32())
+                lit[b] += 1
+                holding = false
+            }
+            if best >= 4 {
+                holding = true
+                held_len = best
+                held_dist = best_dist
+                if lazy { i += 1 } else {
+                    // Without looking ahead, take it at once.
+                    toks.push((best.to_u32() << 16) | (best_dist - 1).to_u32() | 0x80000000)
+                    lit[(length_code(best.to_u32()) + 257).to_u64()] += 1
+                    dist[distance_code(best_dist.to_u32()).to_u64()] += 1
+                    holding = false
+                    let next = i + best
+                    i += 1
+                    while i < next {
+                        if i < stop && best < 64 {
+                            let h = ((word_at(d, i).wrapping_mul(2654435761)) >> (32 - HASH_BITS)).to_u64()
+                            prev[i % WINDOW] = head[h]
+                            head[h] = (i + 1).to_u32()
+                        }
+                        i += 1
+                    }
+                }
+                missed = 0
+            } else if i < end {
+                let b = d[i].to_u64()
+                toks.push(b.to_u32())
+                lit[b] += 1
+                i += 1
+                missed += 1
+            }
+        }
+        if toks.len() >= BLOCK && !holding {
+            lit[256] = 1
+            write_block(mut p, toks, lit, dist, d[block_from..i])
+            toks.clear()
+            lit = [0; 286]
+            dist = [0; 30]
+            block_from = i
+        }
+    }
+    if toks.len() > 0 {
+        lit[256] = 1
+        write_block(mut p, toks, lit, dist, d[block_from..end])
+    }
+    // An empty stored block ends the part on a byte boundary.
+    p.put(0, 3)
+    p.align()
+    p.out.push_bytes(b"\x00\x00\xff\xff")
+    p.out
+}

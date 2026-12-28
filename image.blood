@@ -1,0 +1,179 @@
+/// The in-memory image. Samples are 32-bit floats on ImageMagick's Q16 HDRI scale, where 65535.0
+/// is full intensity, interleaved, top row first. Alpha, when present, is the last channel.
+namespace bloodmagick
+
+/// What the colour samples mean. Gray spaces have one colour channel, the others three.
+@derive(Copy, Eq, Show) pub enum Space { Srgb, Gray, Linear, LinearGray, Hsl, Hsb, Lab, Xyz, YCbCr }
+
+/// The virtual canvas an image sits on: `-page`, and what `-crop` leaves behind.
+@derive(Copy, Eq, Show) pub struct Page { pub w: u64 = 0, pub h: u64 = 0, pub x: i64 = 0, pub y: i64 = 0 }
+
+@derive(Copy, Eq, Show) pub enum Dispose { Undefined, None, Background, Previous }
+
+/// Everything about an image that isn't pixels.
+pub struct Meta {
+    pub file: str = ""
+    pub format: str = ""
+    /// Size of the file it came from, in bytes.
+    pub bytes: u64 = 0
+    pub scene: u64 = 0
+    pub density_x: f64 = 0.0
+    pub density_y: f64 = 0.0
+    /// 0 undefined, 1 per inch, 2 per centimetre.
+    pub units: u64 = 0
+    /// JPEG quality of the source, 0 when unknown.
+    pub quality: u64 = 0
+    /// Animation delay in hundredths of a second.
+    pub delay: u64 = 0
+    /// -1 when the file has no loop count.
+    pub loops: i64 = -1
+    pub dispose: Dispose = .Undefined
+    /// EXIF orientation, 0 when unknown.
+    pub orientation: u64 = 0
+    pub interlaced: bool = false
+    /// Size of the colour table of the file, 0 without one.
+    pub palette: u64 = 0
+    /// Raw blocks as stored in the file: EXIF without its `Exif\0\0` prefix, ICC, XMP, IPTC.
+    pub exif: Vec<u8> = []
+    pub icc: Vec<u8> = []
+    pub xmp: Vec<u8> = []
+    pub iptc: Vec<u8> = []
+    /// `-set`, `-comment`, `-label` and text chunks. Later entries win.
+    pub props: Vec<(str, str)> = []
+}
+
+pub struct Image {
+    pub w: u64
+    pub h: u64
+    /// 1 gray, 2 gray + alpha, 3 colour, 4 colour + alpha.
+    pub channels: u64
+    pub alpha: bool
+    /// Bits per sample of the file it came from (8 or 16), which is also what gets written.
+    pub depth: u64
+    pub data: Vec<f32>
+    pub space: Space = .Srgb
+    pub page: Page = .{}
+    pub meta: Meta = .{}
+}
+
+pub const FULL: f32 = 65535.0
+
+/// Largest side and sample count accepted, so that size arithmetic can't overflow and a small
+/// hostile header can't ask for unlimited memory.
+pub const MAX_SIDE: u64 = 1_000_000
+pub const MAX_SAMPLES: u64 = 2_000_000_000
+
+pub fn Image.blank(w: u64, h: u64, channels: u64, alpha: bool, depth: u64) -> Image {
+    Image {
+        w: w
+        h: h
+        channels: channels
+        alpha: alpha
+        depth: depth
+        data: Vec.filled<f32>(w * h * channels, 0.0)
+        space: if channels < 3 { .Gray } else { .Srgb }
+    }
+}
+
+/// A blank image of another size that keeps the channels, colour space, page and metadata.
+pub fn Image.like(src: Image, w: u64, h: u64) -> Image {
+    Image {
+        w: w
+        h: h
+        channels: src.channels
+        alpha: src.alpha
+        depth: src.depth
+        data: Vec.filled<f32>(w * h * src.channels, 0.0)
+        space: src.space
+        page: src.page
+        meta: src.meta.clone()
+    }
+}
+
+/// Whether an image of this size is within the limits above.
+pub fn size_ok(w: u64, h: u64, channels: u64) -> bool {
+    w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && w * h * channels <= MAX_SAMPLES
+}
+
+/// Colour channels, without alpha.
+@inline pub fn Image.colours(img: Image) -> u64 { if img.alpha { img.channels - 1 } else { img.channels } }
+
+pub fn Image.is_gray(img: Image) -> bool { img.channels < 3 }
+
+pub fn Image.prop(img: Image, key: str) -> Option<str> {
+    let i = img.meta.props.len()
+    while i > 0 {
+        i -= 1
+        if img.meta.props[i].0 == key { return .Some(img.meta.props[i].1.clone()) }
+    }
+    .None
+}
+
+pub fn Image.set_prop(mut img: Image, key: str, value: str) {
+    for i in 0..img.meta.props.len() {
+        if img.meta.props[i].0 == key {
+            img.meta.props[i].1 = value.clone()
+            return
+        }
+    }
+    img.meta.props.push((key.clone(), value.clone()))
+}
+
+pub fn Image.drop_prop(mut img: Image, key: str) {
+    let keep: Vec<(str, str)> = []
+    for p in img.meta.props { if p.0 != key { keep.push(p.clone()) } }
+    img.meta.props = keep
+}
+
+/// Everything that can go wrong with a command, as text for the user.
+pub enum Stop { Say { text: str } }
+
+/// Gray to colour: three equal channels.
+@derive(Copy) priv struct Triple { alpha: bool }
+impl Recast for Triple {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        d[0] = s[0]
+        d[1] = s[0]
+        d[2] = s[0]
+        if k.alpha { d[3] = s[1] }
+    }
+}
+
+/// Copies the first channels and fills any that are new with full intensity.
+@derive(Copy) priv struct Widen {}
+impl Recast for Widen {
+    fn recast(_k: Self, s: [f32], mut d: [f32]) {
+        for c in 0..d.len() { d[c] = if c < s.len() { s[c] } else { FULL } }
+    }
+}
+
+/// Gives a gray image three equal colour channels.
+pub fn Image.to_colour(mut img: Image) needs { std.tasks.Tasks } {
+    if img.channels >= 3 { return }
+    par_recast(mut img, if img.alpha { 4 } else { 3 }, Triple { alpha: img.alpha })
+    img.space = if img.space == .LinearGray { .Linear } else { .Srgb }
+}
+
+/// Adds an opaque alpha channel if there is none.
+pub fn Image.add_alpha(mut img: Image) needs { std.tasks.Tasks } {
+    if img.alpha { return }
+    par_recast(mut img, img.channels + 1, Widen {})
+    img.alpha = true
+}
+
+pub fn Image.drop_alpha(mut img: Image) needs { std.tasks.Tasks } {
+    if !img.alpha || img.channels < 2 { return }
+    par_recast(mut img, img.channels - 1, Widen {})
+    img.alpha = false
+}
+
+/// Whether every pixel is fully opaque.
+pub fn Image.opaque(img: Image) -> bool {
+    if !img.alpha { return true }
+    let i = img.channels - 1
+    while i < img.data.len() {
+        if img.data[i] < FULL { return false }
+        i += img.channels
+    }
+    true
+}

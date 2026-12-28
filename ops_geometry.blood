@@ -1,0 +1,638 @@
+/// Operations that move pixels around: crop, extent, flip, rotate, border, append and the like.
+namespace bloodmagick
+
+@derive(Copy, Eq, Show) pub enum Gravity { Undefined, NorthWest, North, NorthEast, West, Center, East, SouthWest, South, SouthEast }
+
+pub fn gravity_named(name: str) -> Option<Gravity> {
+    match std.text.ascii_lower_str(name) {
+        "northwest" => .Some(.NorthWest), "north" => .Some(.North), "northeast" => .Some(.NorthEast), "west" => .Some(.West),
+        "center" | "centre" => .Some(.Center), "east" => .Some(.East), "southwest" => .Some(.SouthWest), "south" => .Some(.South),
+        "southeast" => .Some(.SouthEast), "none" | "undefined" | "forget" => .Some(.Undefined), _ => .None,
+    }
+}
+
+/// A geometry such as `100x50+10-5%`, unresolved.
+@derive(Copy, Show) pub struct Geo {
+    pub w: Option<f64> = .None
+    pub h: Option<f64> = .None
+    pub x: Option<f64> = .None
+    pub y: Option<f64> = .None
+    pub percent: bool = false
+    pub exact: bool = false
+    pub fill: bool = false
+    pub shrink: bool = false
+    pub grow: bool = false
+    pub at: bool = false
+    pub ratio: bool = false
+}
+
+pub fn parse_geo(text: str) -> Geo fails { Stop } {
+    let g = Geo {}
+    let d: [u8] = text
+    let i: u64 = 0
+    // 0 width, 1 height, 2 x, 3 y.
+    let field: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        match b {
+            '%' => { g.percent = true }, '!' => { g.exact = true }, '^' => { g.fill = true }, '>' => { g.shrink = true },
+            '<' => { g.grow = true }, '@' => { g.at = true }, ' ' => {},
+            'x' | 'X' | ',' => { field = std.num.max(field, 1) },
+            ':' => { field = 1; g.ratio = true },
+            _ => {
+                let sign = b == '+' || b == '-'
+                let neg = b == '-'
+                if sign {
+                    field = if field < 2 { 2 } else { 3 }
+                    i += 1
+                    // `+-5` is a negative offset too.
+                    if i < d.len() && (d[i] == '-' || d[i] == '+') {
+                        if d[i] == '-' { neg = !neg }
+                        i += 1
+                    }
+                }
+                let from = i
+                while i < d.len() && ((d[i] >= '0' && d[i] <= '9') || d[i] == '.') { i += 1 }
+                if i == from { fail Stop.Say("invalid geometry '$text'") }
+                let v = std.num.parse_f64(text[from..i].clone()) catch { std.Malformed => { fail Stop.Say("invalid geometry '$text'") } }
+                if v > 1.0e9 { fail Stop.Say("invalid geometry '$text'") }
+                let s = if neg { -v } else { v }
+                match field { 0 => { g.w = .Some(s) }, 1 => { g.h = .Some(s) }, 2 => { g.x = .Some(s) }, _ => { g.y = .Some(s) } }
+                continue
+            },
+        }
+        i += 1
+    }
+    g
+}
+
+priv fn whole(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
+
+/// Moves an offset so that a `w`x`h` box sits in the canvas as `g` says.
+pub fn place(g: Gravity, canvas_w: u64, canvas_h: u64, w: u64, h: u64, x: i64, y: i64) -> (i64, i64) {
+    let cw = canvas_w.to_i64()
+    let ch = canvas_h.to_i64()
+    let bw = w.to_i64()
+    let bh = h.to_i64()
+    let px = match g {
+        .Undefined | .NorthWest | .West | .SouthWest => x,
+        .North | .Center | .South => (cw - bw) / 2 + x,
+        .NorthEast | .East | .SouthEast => cw - bw - x,
+    }
+    let py = match g {
+        .Undefined | .NorthWest | .North | .NorthEast => y,
+        .West | .Center | .East => (ch - bh) / 2 + y,
+        .SouthWest | .South | .SouthEast => ch - bh - y,
+    }
+    (px, py)
+}
+
+/// Copies the part of `src` that lies in the `w`x`h` box at (`x`, `y`). The rest stays as `fill`.
+pub fn cut(src: Image, x: i64, y: i64, w: u64, h: u64, fill: Option<Colour>) -> Image needs { std.tasks.Tasks } {
+    let out = src.like(w, h)
+    let ch = src.channels
+    let inside = x >= 0 && y >= 0 && x.to_u64() + w <= src.w && y.to_u64() + h <= src.h
+    let from = src.data.view_of()
+    let sw = src.w.to_i64()
+    let sh = src.h.to_i64()
+    let alpha = src.alpha
+    let stride = w * ch
+    let rows = rows_per(out.data.len(), stride)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        each_row(mut part, stride, i * rows) { r: u64, mut row: [f32] =>
+            if !inside && fill is .Some(c) {
+                let k: u64 = 0
+                while k < row.len() {
+                    put_colour(mut row[k..k + ch], c, alpha)
+                    k += ch
+                }
+            }
+            let sy = y + r.to_i64()
+            if sy >= 0 && sy < sh {
+                let a = std.num.max(x, 0)
+                let b = std.num.min(x + w.to_i64(), sw)
+                if a < b {
+                    let s = from[(sy * sw + a).to_u64() * ch..(sy * sw + b).to_u64() * ch]
+                    let at = (a - x).to_u64() * ch
+                    let _ = std.slice.copy_from(mut row[at..at + s.len()], s)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One `-crop`, which may give several tiles. Returns nothing for tiles outside the image.
+pub fn crop(src: Image, text: str, gravity: Gravity) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+    let g = parse_geo(text)?
+    let pw = if src.page.w > 0 { src.page.w } else { src.w }
+    let ph = if src.page.h > 0 { src.page.h } else { src.h }
+    let out: Vec<Image> = []
+    let gw = g.w ?? 0.0
+    let gh = g.h ?? 0.0
+    if g.ratio {
+        // The largest centred box of this shape.
+        if gw <= 0.0 || gh <= 0.0 { fail Stop.Say("invalid geometry '$text'") }
+        let want = gw / gh
+        let have = src.w.to_f64() / src.h.to_f64()
+        let w = if have > want { whole(src.h.to_f64() * want).to_u64() } else { src.w }
+        let h = if have > want { src.h } else { whole(src.w.to_f64() / want).to_u64() }
+        let p = place(if gravity == .Undefined { .Undefined } else { gravity }, src.w, src.h, w, h, whole(g.x ?? 0.0), whole(g.y ?? 0.0))
+        out.push(crop_box(src, p.0, p.1, w, h, pw, ph))
+        return out
+    }
+    if g.at {
+        // `2x3@`: that many roughly equal tiles.
+        let nx = std.num.max(gw, 1.0).to_u64()
+        let ny = std.num.max(g.h ?? gw, 1.0).to_u64()
+        for r in 0..ny {
+            for c in 0..nx {
+                let x0 = whole(c.to_f64() * src.w.to_f64() / nx.to_f64())
+                let x1 = whole((c + 1).to_f64() * src.w.to_f64() / nx.to_f64())
+                let y0 = whole(r.to_f64() * src.h.to_f64() / ny.to_f64())
+                let y1 = whole((r + 1).to_f64() * src.h.to_f64() / ny.to_f64())
+                if x1 > x0 && y1 > y0 { out.push(crop_box(src, x0, y0, (x1 - x0).to_u64(), (y1 - y0).to_u64(), pw, ph)) }
+            }
+        }
+        return out
+    }
+    let w = if g.percent { whole(gw * src.w.to_f64() / 100.0) } else { whole(gw) }
+    let h = if g.percent { whole((g.h ?? gw) * src.h.to_f64() / 100.0) } else if g.h.is_some() || g.w.is_none() { whole(gh) } else { whole(gw) }
+    if g.w.is_some() && g.h.is_none() && !g.percent && text.contains("x") { h = 0 }
+    let bw = if w <= 0 { pw } else { w.to_u64() }
+    let bh = if h <= 0 { ph } else { h.to_u64() }
+    if g.x.is_none() && g.y.is_none() && (w > 0 || h > 0) && gravity == .Undefined {
+        let y: u64 = 0
+        while y < ph {
+            let x: u64 = 0
+            while x < pw {
+                let t = crop_page(src, x.to_i64(), y.to_i64(), bw, bh, pw, ph)
+                if t is .Some(v) { out.push(v.clone()) }
+                x += bw
+            }
+            y += bh
+        }
+        return out
+    }
+    let p = place(gravity, pw, ph, bw, bh, whole(g.x ?? 0.0), whole(g.y ?? 0.0))
+    if crop_page(src, p.0, p.1, bw, bh, pw, ph) is .Some(v) { out.push(v.clone()) }
+    out
+}
+
+/// A crop given in canvas coordinates, clipped to the image.
+priv fn crop_page(src: Image, x: i64, y: i64, w: u64, h: u64, pw: u64, ph: u64) -> Option<Image> needs { std.tasks.Tasks } {
+    let x0 = std.num.max(x - src.page.x, 0)
+    let y0 = std.num.max(y - src.page.y, 0)
+    let x1 = std.num.min(x - src.page.x + w.to_i64(), src.w.to_i64())
+    let y1 = std.num.min(y - src.page.y + h.to_i64(), src.h.to_i64())
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some(crop_box(src, x0, y0, (x1 - x0).to_u64(), (y1 - y0).to_u64(), pw, ph))
+}
+
+priv fn crop_box(src: Image, x: i64, y: i64, w: u64, h: u64, pw: u64, ph: u64) -> Image needs { std.tasks.Tasks } {
+    let out = cut(src, x, y, w, h, .None)
+    out.page = Page { w: pw, h: ph, x: src.page.x + x, y: src.page.y + y }
+    out
+}
+
+/// `-extent`: a canvas of the given size with the image placed on the background.
+pub fn extent(src: Image, text: str, gravity: Gravity, back: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let g = parse_geo(text)?
+    let w = src.w
+    let h = src.h
+    if g.ratio {
+        let want = (g.w ?? 1.0) / std.num.max(g.h ?? 1.0, 0.000001)
+        if src.w.to_f64() / src.h.to_f64() > want { h = whole(src.w.to_f64() / want).to_u64() } else { w = whole(src.h.to_f64() * want).to_u64() }
+    } else if g.percent {
+        w = whole((g.w ?? 100.0) * w.to_f64() / 100.0).to_u64()
+        h = whole((g.h ?? g.w ?? 100.0) * h.to_f64() / 100.0).to_u64()
+    } else {
+        if g.w is .Some(v) { if v >= 1.0 { w = whole(v).to_u64() } }
+        if g.h is .Some(v) { if v >= 1.0 { h = whole(v).to_u64() } }
+    }
+    if g.shrink { w = std.num.min(w, src.w); h = std.num.min(h, src.h) }
+    if g.grow { w = std.num.max(w, src.w); h = std.num.max(h, src.h) }
+    if !size_ok(w, h, 4) { fail Stop.Say("invalid geometry '$text'") }
+    let p = place(gravity, src.w, src.h, w, h, whole(g.x ?? 0.0), whole(g.y ?? 0.0))
+    on_canvas(src, w, h, -p.0, -p.1, back)
+}
+
+/// `src` over a canvas of `back`, with its top left corner at (`x`, `y`).
+pub fn on_canvas(src: Image, w: u64, h: u64, x: i64, y: i64, back: Colour) -> Image needs { std.tasks.Tasks } {
+    let s = src.clone()
+    let covered = x <= 0 && y <= 0 && x + s.w.to_i64() >= w.to_i64() && y + s.h.to_i64() >= h.to_i64()
+    if !covered { s.fit_colour(back) }
+    if s.alpha { blend_over(mut s, back) }
+    let out = cut(s, -x, -y, w, h, .Some(back))
+    out.page = Page {}
+    out
+}
+
+@derive(Copy) priv struct Over { back: Colour }
+impl Pixel for Over {
+    fn apply(k: Self, mut p: [f32]) {
+        let n = p.len() - 1
+        let a = p[n].to_f64() / 65535.0
+        if a >= 1.0 { return }
+        let b = k.back.a.to_f64() / 65535.0
+        let total = a + b - a * b
+        if total <= 0.0 {
+            put_colour(mut p, k.back, true)
+            return
+        }
+        let share = b * (1.0 - a)
+        let c: [f32; 3] = [k.back.r, k.back.g, k.back.b]
+        for i in 0..n { p[i] = ((p[i].to_f64() * a + c[i].to_f64() * share) / total).to_f32() }
+        p[n] = (total * 65535.0).to_f32()
+    }
+}
+
+/// Composites an image with alpha over a plain colour, in place.
+pub fn blend_over(mut img: Image, back: Colour) needs { std.tasks.Tasks } {
+    if !img.alpha { return }
+    if !back.is_gray() { img.to_colour() }
+    par_pixels(mut img, Over { back: back })
+}
+
+@derive(Copy, Eq) pub enum Turn { Flip, Flop, Half, Right, Left, Transpose, Transverse }
+
+/// Mirrors and quarter turns.
+pub fn turn(src: Image, t: Turn) -> Image needs { std.tasks.Tasks } {
+    let swap = match t { .Right | .Left | .Transpose | .Transverse => true, _ => false }
+    let out = if swap { src.like(src.h, src.w) } else { src.like(src.w, src.h) }
+    let ch = src.channels
+    let from = src.data.view_of()
+    let sw = src.w
+    let sh = src.h
+    let w = out.w
+    let stride = w * ch
+    let rows = std.num.max(rows_per(out.data.len(), stride), 32)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        let first = i * rows
+        let count = part.len() / stride
+        if t == .Flip {
+            for k in 0..count {
+                let s = (sh - 1 - first - k) * sw * ch
+                let _ = std.slice.copy_from(mut part[k * stride..(k + 1) * stride], from[s..s + stride])
+            }
+            return
+        }
+        if swap {
+            // A strip of rows at a time, so that the source is read along its rows.
+            for x in 0..w {
+                let sy = match t { .Right | .Transverse => sh - 1 - x, _ => x }
+                for k in 0..count {
+                    let y = first + k
+                    let sx = match t { .Left | .Transverse => sw - 1 - y, _ => y }
+                    let s = (sy * sw + sx) * ch
+                    let d = k * stride + x * ch
+                    if ch == 3 {
+                        // Spelled out: a copy of twelve bytes isn't worth a call.
+                        part[d] = from[s]
+                        part[d + 1] = from[s + 1]
+                        part[d + 2] = from[s + 2]
+                    } else { for c in 0..ch { part[d + c] = from[s + c] } }
+                }
+            }
+            return
+        }
+        for k in 0..count {
+            let y = first + k
+            let s = (if t == .Flop { y * sw } else { (sh - 1 - y) * sw }) * ch
+            for x in 0..w { for c in 0..ch { part[k * stride + x * ch + c] = from[s + (sw - 1 - x) * ch + c] } }
+        }
+    }
+    // The canvas turns with the image.
+    let p = src.page
+    let pw = (if p.w > 0 { p.w } else { src.w }).to_i64()
+    let ph = (if p.h > 0 { p.h } else { src.h }).to_i64()
+    let iw = src.w.to_i64()
+    let ih = src.h.to_i64()
+    out.page = if p == (Page {}) { p } else {
+        match t {
+            .Flip => Page { y: ph - ih - p.y, ..p },
+            .Flop => Page { x: pw - iw - p.x, ..p },
+            .Half => Page { x: pw - iw - p.x, y: ph - ih - p.y, ..p },
+            .Right => Page { w: p.h, h: p.w, x: ph - ih - p.y, y: p.x },
+            .Left => Page { w: p.h, h: p.w, x: p.y, y: pw - iw - p.x },
+            .Transpose => Page { w: p.h, h: p.w, x: p.y, y: p.x },
+            .Transverse => Page { w: p.h, h: p.w, x: ph - ih - p.y, y: pw - iw - p.x },
+        }
+    }
+    out
+}
+
+/// `-auto-orient`: undoes the rotation a camera recorded.
+pub fn auto_orient(move img: Image) -> Image needs { std.tasks.Tasks } {
+    let t: Option<Turn> = match img.meta.orientation {
+        2 => .Some(.Flop), 3 => .Some(.Half), 4 => .Some(.Flip), 5 => .Some(.Transpose), 6 => .Some(.Right), 7 => .Some(.Transverse), 8 => .Some(.Left), _ => .None,
+    }
+    let out = if t is .Some(v) { turn(img, v) } else { img }
+    if out.meta.orientation > 0 { out.meta.orientation = 1 }
+    set_exif_orientation(mut out.meta.exif, 1)
+    out
+}
+
+/// `-roll`: moves pixels round the edges.
+pub fn roll(src: Image, x: i64, y: i64) -> Image {
+    let out = src.like(src.w, src.h)
+    let w = src.w.to_i64()
+    let h = src.h.to_i64()
+    let dx = ((x % w) + w) % w
+    let dy = ((y % h) + h) % h
+    let ch = src.channels
+    for r in 0..src.h {
+        let to = ((r.to_i64() + dy) % h).to_u64() * src.w * ch
+        let s = src.data[r * src.w * ch..(r + 1) * src.w * ch]
+        let k = dx.to_u64() * ch
+        let n = src.w * ch
+        for i in 0..n { out.data[to + (i + k) % n] = s[i] }
+    }
+    out
+}
+
+/// `-border`: the image on a larger canvas of the border colour.
+pub fn border(src: Image, bw: u64, bh: u64, c: Colour, over: bool) -> Image needs { std.tasks.Tasks } {
+    let s = src.clone()
+    s.fit_colour(c)
+    if over { blend_over(mut s, c) }
+    let out = cut(s, -bw.to_i64(), -bh.to_i64(), s.w + bw * 2, s.h + bh * 2, .Some(c))
+    if out.page.w > 0 {
+        out.page.w += bw * 2
+        out.page.h += bh * 2
+    }
+    out
+}
+
+@inline priv fn bevel(q: f32, side: u64) -> f32 {
+    let v = q.to_f64()
+    // Top edges catch most light, then left; bottom and right are in shade.
+    (match side {
+        0 => (65535.0 * 80.0 + v * 175.0) / 255.0,
+        1 => (65535.0 * 125.0 + v * 130.0) / 255.0,
+        2 => v * 135.0 / 255.0,
+        _ => v * 110.0 / 255.0,
+    }).to_f32()
+}
+
+/// `-frame`: a border of the matte colour with bevelled edges.
+pub fn frame(src: Image, w: u64, h: u64, outer: u64, inner: u64, matte: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    if outer + inner > std.num.min(w, h) { fail Stop.Say("frame is less than image size") }
+    let out = border(src, w, h, matte, true)
+    let ow = out.w
+    let oh = out.h
+    let n = out.colours()
+    for y in 0..oh {
+        for x in 0..ow {
+            let l = x
+            let t = y
+            let r = ow - 1 - x
+            let b = oh - 1 - y
+            let edge = std.num.min(std.num.min(l, t), std.num.min(r, b))
+            let side: Option<u64> = if edge < outer {
+                .Some(if t == edge { 0 } else if b == edge { 3 } else if l == edge { 1 } else { 2 })
+            } else if l >= w && r >= w && t >= h && b >= h {
+                .None
+            } else if l + inner >= w && r + inner >= w && t + inner >= h && b + inner >= h {
+                // The inner bevel is lit from the other side, as if sunken.
+                .Some(if t < h && t + w <= l + h && t + w <= r + h { 3 } else if b < h && b + w <= l + h && b + w <= r + h { 0 } else if l < w { 2 } else { 1 })
+            } else { .None }
+            if side is .Some(k) {
+                let o = (y * ow + x) * out.channels
+                for c in 0..n { out.data[o + c] = bevel(out.data[o + c], k) }
+            }
+        }
+    }
+    out
+}
+
+pub fn shave(src: Image, w: u64, h: u64) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    if w * 2 >= src.w || h * 2 >= src.h { fail Stop.Say("geometry does not contain image") }
+    let out = cut(src, w.to_i64(), h.to_i64(), src.w - w * 2, src.h - h * 2, .None)
+    if out.page.w > 0 {
+        out.page.w -= std.num.min(w * 2, out.page.w - 1)
+        out.page.h -= std.num.min(h * 2, out.page.h - 1)
+    }
+    out
+}
+
+/// `-splice`: inserts background rows and columns.
+pub fn splice(src: Image, text: str, gravity: Gravity, back: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let g = parse_geo(text)?
+    let w = whole(g.w ?? 0.0).to_u64()
+    let h = whole(g.h ?? 0.0).to_u64()
+    let x = whole(g.x ?? 0.0)
+    let y = whole(g.y ?? 0.0)
+    let half_w = src.w.to_i64() / 2
+    let half_h = src.h.to_i64() / 2
+    let px = match gravity { .North | .Center | .South => half_w + x, .NorthEast | .East | .SouthEast => src.w.to_i64() - x, _ => x }
+    let py = match gravity { .West | .Center | .East => half_h + y, .SouthWest | .South | .SouthEast => src.h.to_i64() - y, _ => y }
+    let cx = std.num.clamp(px, 0, src.w.to_i64()).to_u64()
+    let cy = std.num.clamp(py, 0, src.h.to_i64()).to_u64()
+    let s = src.clone()
+    s.fit_colour(back)
+    let ch = s.channels
+    let out = s.like(s.w + w, s.h + h)
+    for r in 0..out.h {
+        for c in 0..out.w {
+            let o = (r * out.w + c) * ch
+            if (c >= cx && c < cx + w) || (r >= cy && r < cy + h) {
+                put_colour(mut out.data.slice_mut(o, o + ch), back, s.alpha)
+                continue
+            }
+            let sx = if c < cx { c } else { c - w }
+            let sy = if r < cy { r } else { r - h }
+            for k in 0..ch { out.data[o + k] = s.data[(sy * s.w + sx) * ch + k] }
+        }
+    }
+    out
+}
+
+/// `-chop`: removes rows and columns.
+pub fn chop(src: Image, text: str, gravity: Gravity) -> Image fails { Stop } {
+    let g = parse_geo(text)?
+    let w = whole(g.w ?? 0.0).to_u64()
+    let h = whole(g.h ?? 0.0).to_u64()
+    let p = place(gravity, src.w, src.h, w, h, whole(g.x ?? 0.0), whole(g.y ?? 0.0))
+    let x0 = std.num.clamp(p.0, 0, src.w.to_i64()).to_u64()
+    let y0 = std.num.clamp(p.1, 0, src.h.to_i64()).to_u64()
+    let x1 = std.num.min(x0 + w, src.w)
+    let y1 = std.num.min(y0 + h, src.h)
+    if x1 - x0 == src.w || y1 - y0 == src.h { fail Stop.Say("geometry does not contain image") }
+    let out = src.like(src.w - (x1 - x0), src.h - (y1 - y0))
+    let ch = src.channels
+    for r in 0..out.h {
+        let sy = if r < y0 { r } else { r + y1 - y0 }
+        for c in 0..out.w {
+            let sx = if c < x0 { c } else { c + x1 - x0 }
+            for k in 0..ch { out.data[(r * out.w + c) * ch + k] = src.data[(sy * src.w + sx) * ch + k] }
+        }
+    }
+    out
+}
+
+/// Whether `n` pixels from sample `from`, `step` samples apart, all look like `c`.
+priv fn line_alike(img: Image, from: u64, step: u64, n: u64, c: Colour, fuzz: f64) -> bool {
+    let at = from
+    let ch = img.channels
+    for _ in 0..n {
+        if !alike(img.data[at..at + ch], img.colours(), img.alpha, c, fuzz) { return false }
+        at += step
+    }
+    true
+}
+
+/// The box that holds everything unlike the corners, or nothing when all of it is alike.
+pub fn content_box(img: Image, fuzz: f64) -> Option<(u64, u64, u64, u64)> {
+    let w = img.w
+    let h = img.h
+    let ch = img.channels
+    let nw = img.colour_at(0, 0)
+    let ne = img.colour_at(w - 1, 0)
+    let sw = img.colour_at(0, h - 1)
+    let se = img.colour_at(w - 1, h - 1)
+    let stride = w * ch
+    let top: u64 = 0
+    while top < h && (line_alike(img, top * stride, ch, w, nw, fuzz) || line_alike(img, top * stride, ch, w, ne, fuzz)) { top += 1 }
+    if top == h { return .None }
+    let bottom = h
+    while bottom > top && (line_alike(img, (bottom - 1) * stride, ch, w, sw, fuzz) || line_alike(img, (bottom - 1) * stride, ch, w, se, fuzz)) { bottom -= 1 }
+    if bottom <= top { return .None }
+    let n = bottom - top
+    let left: u64 = 0
+    while left < w && (line_alike(img, top * stride + left * ch, stride, n, nw, fuzz) || line_alike(img, top * stride + left * ch, stride, n, sw, fuzz)) { left += 1 }
+    let right = w
+    while right > left && (line_alike(img, top * stride + (right - 1) * ch, stride, n, ne, fuzz) || line_alike(img, top * stride + (right - 1) * ch, stride, n, se, fuzz)) { right -= 1 }
+    if right <= left { return .None }
+    .Some((left, top, right - left, bottom - top))
+}
+
+pub fn trim(src: Image, fuzz: f64) -> Image needs { std.tasks.Tasks } {
+    let pw = if src.page.w > 0 { src.page.w } else { src.w }
+    let ph = if src.page.h > 0 { src.page.h } else { src.h }
+    let .Some(b) = content_box(src, fuzz) else {
+        // Nothing but background: ImageMagick leaves one transparent pixel off the canvas.
+        let one_pixel = solid(1, 1, CLEAR)
+        one_pixel.page = Page { w: pw, h: ph, x: -1, y: -1 }
+        one_pixel.meta = src.meta.clone()
+        return one_pixel
+    }
+    crop_box(src, b.0.to_i64(), b.1.to_i64(), b.2, b.3, pw, ph)
+}
+
+/// `-append` and `+append`: images in a column or a row, aligned by gravity.
+pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> Image needs { std.tasks.Tasks } {
+    let w: u64 = 0
+    let h: u64 = 0
+    let colour = !back.is_gray()
+    let alpha = false
+    let uneven = false
+    for p in parts {
+        if down { w = std.num.max(w, p.w); h += p.h } else { h = std.num.max(h, p.h); w += p.w }
+        if !p.is_gray() { colour = true }
+        if p.alpha { alpha = true }
+        if (down && p.w != parts[0].w) || (!down && p.h != parts[0].h) { uneven = true }
+    }
+    if uneven && back.a < FULL { alpha = true }
+    let ch: u64 = (if colour { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
+    let out = Image.blank(w, h, ch, alpha, parts[0].depth)
+    out.meta = parts[0].meta.clone()
+    if uneven { fill_all(mut out, back) }
+    let at: u64 = 0
+    for p in parts {
+        let q = p.clone()
+        if colour { q.to_colour() }
+        if alpha { q.add_alpha() }
+        let o = if down { place(match gravity { .North | .Center | .South => .North, .NorthEast | .East | .SouthEast => .NorthEast, _ => .NorthWest }, w, q.h, q.w, q.h, 0, 0) }
+            else { place(match gravity { .West | .Center | .East => .West, .SouthWest | .South | .SouthEast => .SouthWest, _ => .NorthWest }, q.w, h, q.w, q.h, 0, 0) }
+        let x0 = if down { o.0.to_u64() } else { at }
+        let y0 = if down { at } else { o.1.to_u64() }
+        for y in 0..q.h {
+            let s = q.data[y * q.w * ch..(y + 1) * q.w * ch]
+            let d = ((y0 + y) * w + x0) * ch
+            let _ = std.slice.copy_from(mut out.data.slice_mut(d, d + s.len()), s)
+        }
+        at += if down { q.h } else { q.w }
+    }
+    out
+}
+
+pub fn fill_all(mut img: Image, c: Colour) {
+    let i: u64 = 0
+    let ch = img.channels
+    while i < img.data.len() {
+        put_colour(mut img.data.slice_mut(i, i + ch), c, img.alpha)
+        i += ch
+    }
+}
+
+/// `-sample`: picks source pixels without blending.
+pub fn sample(src: Image, w: u64, h: u64) -> Image {
+    let out = src.like(w, h)
+    let ch = src.channels
+    let from_x = Vec.with_capacity<u64>(w)
+    for x in 0..w { from_x.push(std.num.min(((x.to_f64() + 0.5 - 0.000000000001) * src.w.to_f64() / w.to_f64()).to_u64(), src.w - 1)) }
+    for y in 0..h {
+        let sy = std.num.min(((y.to_f64() + 0.5 - 0.000000000001) * src.h.to_f64() / h.to_f64()).to_u64(), src.h - 1)
+        for x in 0..w {
+            let s = (sy * src.w + from_x[x]) * ch
+            for c in 0..ch { out.data[(y * w + x) * ch + c] = src.data[s + c] }
+        }
+    }
+    out
+}
+
+/// `-scale`: averages the source area under each output pixel.
+pub fn scale(src: Image, w: u64, h: u64) -> Image {
+    let across = box_axis(src.w, w)
+    let down = box_axis(src.h, h)
+    let ch = src.channels
+    let mid = Vec.filled<f64>(w * src.h * ch, 0.0)
+    for y in 0..src.h {
+        for x in 0..w {
+            for t in across[x].from..across[x].to {
+                let k = across[x].share(t)
+                let s = (y * src.w + t) * ch
+                let a = if src.alpha { src.data[s + ch - 1].to_f64() / 65535.0 } else { 1.0 }
+                for c in 0..ch {
+                    let weight = if src.alpha && c < ch - 1 { a } else { 1.0 }
+                    mid[(y * w + x) * ch + c] = mid[(y * w + x) * ch + c] + k * weight * src.data[s + c].to_f64()
+                }
+            }
+        }
+    }
+    let out = src.like(w, h)
+    let line = Vec.filled<f64>(w * ch, 0.0)
+    for y in 0..h {
+        for i in 0..line.len() { line[i] = 0.0 }
+        for t in down[y].from..down[y].to {
+            let k = down[y].share(t)
+            for i in 0..line.len() { line[i] = line[i] + k * mid[t * w * ch + i] }
+        }
+        for x in 0..w {
+            let g = if src.alpha { reciprocal(line[x * ch + ch - 1] / 65535.0) } else { 1.0 }
+            for c in 0..ch { out.data[(y * w + x) * ch + c] = (line[x * ch + c] * (if src.alpha && c < ch - 1 { g } else { 1.0 })).to_f32() }
+        }
+    }
+    out
+}
+
+/// The source pixels under one output pixel, with the part of the first and last that counts.
+@derive(Copy) priv struct Span { from: u64, to: u64, lo: f64, hi: f64 }
+
+priv fn Span.share(s: Span, t: u64) -> f64 {
+    let a = std.num.max(s.lo, t.to_f64())
+    let b = std.num.min(s.hi, (t + 1).to_f64())
+    std.num.max(b - a, 0.0) / (s.hi - s.lo)
+}
+
+priv fn box_axis(from: u64, to: u64) -> Vec<Span> {
+    let out = Vec.with_capacity<Span>(to)
+    for i in 0..to {
+        let lo = i.to_f64() * from.to_f64() / to.to_f64()
+        let hi = (i + 1).to_f64() * from.to_f64() / to.to_f64()
+        let a = lo.to_u64()
+        out.push(Span { from: a, to: std.num.clamp(std.f64.ceil(hi).to_u64(), a + 1, from), lo: lo, hi: hi })
+    }
+    out
+}

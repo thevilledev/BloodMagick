@@ -1,0 +1,6 @@
+{
+ "reference": "Version: ImageMagick 7.1.2-40 (Beta) Q16-HDRI x86_64 c3c401152:20261225 https://imagemagick.org",
+ "total": 2966,
+ "refused_by_reference": 122,
+ "failures": []
+}

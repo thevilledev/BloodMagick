@@ -1,0 +1,49 @@
+/// Conversions between bytes and samples, written so that the compiler can use SIMD: no overflow
+/// checks and no early exits.
+namespace bloodmagick
+
+/// 1.5 * 2^23. Added to a small number, it leaves that number rounded in the low bits.
+priv const MAGIC: f32 = 12582912.0
+
+/// A sample as a byte, rounded to nearest with halves up. A plain conversion to an integer saturates,
+/// which has no SIMD form, so this rounds in floating point and reads the bits.
+@overflow(wrap) @inline(always) pub fn byte_bits(q: f32) -> u32 {
+    let v = q / 257.0
+    let low = if v > 0.0 { v } else { 0.0 }
+    let c = if low < 255.0 { low } else { 255.0 }
+    let r = (c + MAGIC) - MAGIC
+    let up = if c - r >= 0.5 { r + 1.0 } else { r }
+    (up + MAGIC).to_bits() & 255
+}
+
+/// The whole part of a number from 0 to 4 million.
+@overflow(wrap) @inline(always) pub fn whole_part(x: f32) -> i32 {
+    let r = (x + MAGIC) - MAGIC
+    let down = if r > x { r - 1.0 } else { r }
+    ((down + MAGIC).to_bits() & 0x3fffff).to_i32()
+}
+
+/// Samples to bytes, rounded to nearest.
+@overflow(wrap) @inline(never) pub fn bytes_of(src: [f32], mut dst: [u8]) {
+    let n = std.num.min(src.len(), dst.len())
+    let s = src[0..n]
+    for i in 0..n { dst[i] = byte_bits(s[i]).to_u8() }
+}
+
+/// Bytes to samples.
+@overflow(wrap) @inline(never) pub fn samples_of(src: [u8], mut dst: [f32]) {
+    let n = std.num.min(src.len(), dst.len())
+    let s = src[0..n]
+    for i in 0..n { dst[i] = (s[i].to_i32() * 257).to_f32() }
+}
+
+/// RGBA bytes to RGB samples.
+@overflow(wrap) @inline(never) pub fn rgb_samples_of(src: [u8], mut dst: [f32]) {
+    let n = std.num.min(src.len() / 4, dst.len() / 3)
+    let s = src[0..n * 4]
+    for i in 0..n {
+        dst[i * 3] = (s[i * 4].to_i32() * 257).to_f32()
+        dst[i * 3 + 1] = (s[i * 4 + 1].to_i32() * 257).to_f32()
+        dst[i * 3 + 2] = (s[i * 4 + 2].to_i32() * 257).to_f32()
+    }
+}
