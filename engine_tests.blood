@@ -68,3 +68,83 @@ test "expressions follow precedence" {
     let img = solid(4, 3, parse_colour("white")?)
     for t in [("1+2*3", "7"), ("(1+2)*3", "9"), ("w>h?1:0", "1"), ("2^3", "8"), ("w*h", "12"), ("-2+5", "3"), ("max(3,min(9,4))", "4")] { assert fx_text(t.0, img, false) == t.1 }
 }
+
+test "vision operators: clahe, local-contrast, selective-blur, canny, connected-components, mask, interpolate, subimage" {
+    provide { std.tasks.PoolTasks } {
+        // 16x16 image with a bright 6x6 square at (5,5) on dark background.
+        let img = Image.blank(16, 16, 3, false, 8)
+        for y in 0..16 {
+            for x in 0..16 {
+                let v: f32 = if x >= 5 && x < 11 && y >= 5 && y < 11 { 50000.0 } else { 5000.0 }
+                let o = (y * 16 + x) * 3
+                img.data[o] = v
+                img.data[o + 1] = v
+                img.data[o + 2] = v
+            }
+        }
+        // Canny detects square edges
+        let edges = canny(img, 0.0, 1.0, 0.1, 0.3)
+        assert edges.w == 16 && edges.h == 16 && edges.channels == 1
+        let edge_px: u64 = 0
+        for v in edges.data { if v > 32768.0 { edge_px += 1 } }
+        assert edge_px > 10 && edge_px < 100
+
+        // Connected components finds 2 distinct regions (background + square)
+        let cc = connected_components(img, 4, 0.0, 0, false)
+        assert cc.data[0] != cc.data[7 * 16 + 7]
+
+        // Selective blur preserves sharp step across threshold
+        let sb = selective_blur(img, 2.0, 1.0, 10000.0)
+        assert (sb.data[(7 * 16 + 7) * 3] - 50000.0).abs() < 1.0
+        assert (sb.data[0] - 5000.0).abs() < 1.0
+
+        // CLAHE and local-contrast preserve dimensions and produce finite pixels
+        let cl = clahe(img, 8, 8, 64, 2.0)
+        assert cl.w == 16 && cl.h == 16
+        let lc = local_contrast(img, 3.0, 20.0)
+        assert lc.w == 16 && lc.h == 16
+
+        // Write-mask protects white pixels and lets black pixels through
+        let mask = Image.blank(16, 16, 1, false, 8)
+        for y in 0..16 {
+            for x in 0..16 { mask.data[y * 16 + x] = if x < 8 { FULL } else { 0.0 } }
+        }
+        let after = solid(16, 16, WHITE)
+        after.to_colour()
+        after.drop_alpha()
+        apply_write_mask(mut after, img, make_write_mask(mask))
+        assert (after.data[0] - 5000.0).abs() < 1.0
+        assert (after.data[15 * 3] - FULL).abs() < 1.0
+
+        // Interpolative resize (nearest) preserves exact step values
+        let nr = interpolative_resize(img, 8, 8, .Nearest)
+        assert nr.w == 8 && nr.h == 8
+        assert (nr.data[0] - 5000.0).abs() < 1.0
+
+        // Subimage search finds the exact (5,5) 6x6 patch
+        let patches = crop(img, "6x6+5+5", .NorthWest)?
+        let found = subimage_search(img, patches[0])?
+        assert found.0 == 5 && found.1 == 5 && found.3 < 0.0001
+
+        // Subimage search distinguishes alpha differences even when RGB matches
+        let a_img = img.clone()
+        a_img.add_alpha()
+        for i in 0..16 * 16 { a_img.data[i * 4 + 3] = 0.0 }
+        let alpha_found = subimage_search(a_img, patches[0])?
+        assert alpha_found.3 > 0.4
+
+        // Write-mask protects pixels even when an operator adds an alpha channel
+        let trans = img.clone()
+        trans.add_alpha()
+        for i in 0..16 * 16 { trans.data[i * 4 + 3] = 0.0 }
+        apply_write_mask(mut trans, img, make_write_mask(mask))
+        assert (trans.data[3] - FULL).abs() < 1.0
+        assert trans.data[15 * 4 + 3].abs() < 1.0
+
+        // slice_patch ignores virtual page offset
+        let paged = img.clone()
+        paged.page = Page { w: 100, h: 100, x: 40, y: 40 }
+        let sp = slice_patch(paged, 5, 5, 6, 6)
+        assert (sp.data[0] - 50000.0).abs() < 1.0
+    }
+}

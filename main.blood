@@ -466,6 +466,7 @@ priv fn compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     let i: u64 = 0
     let high = parse_colour("#F1001ECC")?
     let lowlight = parse_colour("#FFFFFFCC")?
+    let subimage = false
     while i < last {
         let a = args[i]
         if a == "(" { e.open(); i += 1; continue }
@@ -474,11 +475,20 @@ priv fn compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
         let o = option_args(args, i, last)?
         match a {
             "-metric" => { e.st.metric = std.text.ascii_lower_str(o.0) }, "-highlight-color" => { high = parse_colour(o.0)? }, "-lowlight-color" => { lowlight = parse_colour(o.0)? },
-            "-dissimilarity-threshold" | "-similarity-threshold" | "-subimage-search" => {}, _ => step(mut e, a, o.0, o.1)?,
+            "-subimage-search" => { subimage = true }, "+subimage-search" => { subimage = false },
+            "-dissimilarity-threshold" | "-similarity-threshold" => {}, _ => step(mut e, a, o.0, o.1)?,
         }
         i += 1 + o.2
     }
     if e.images.len() < 2 { std.sys.Stdio.eprintln("compare: two images are needed"); return 2 }
+    if subimage {
+        let res = subimage_search(e.images[0], e.images[1])?
+        std.sys.Stdio.write_err_bytes("${six(res.2)} (${six(res.3)}) @ ${res.0},${res.1}") catch { std.sys.IoError { .. } => { fail Stop.Say("unable to write comparison metric") } }
+        let patch = slice_patch(e.images[0], res.0, res.1, e.images[1].w, e.images[1].h)
+        e.images = [marked_difference(patch, e.images[1], high, lowlight, e.st.fuzz)]
+        e.store(args[last])?
+        return if res.3 > 0.0000001 { 1 } else { 0 }
+    }
     let d = measure_difference(e.images[0], e.images[1], e.st.metric, e.st.fuzz)?
     std.sys.Stdio.write_err_bytes("${six(d.0)} (${six(d.1)})") catch { std.sys.IoError { .. } => { fail Stop.Say("unable to write comparison metric") } }
     let differs = if e.st.metric == "psnr" { d.1 < 1.0 - 0.0000001 } else { d.1.abs() > 0.0000001 }

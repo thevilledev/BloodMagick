@@ -46,6 +46,7 @@ pub struct Settings {
     pub path: str = ""
     pub quiet: bool = false
     pub intent: incantation.icc.Intent = .Perceptual
+    pub interpolate: Interpolate = .Bilinear
 }
 
 pub fn Settings.define(s: Settings, key: str) -> str {
