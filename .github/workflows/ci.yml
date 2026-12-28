@@ -30,9 +30,13 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build bloodmagick.main -o build/bloodmagick
+      - name: Install patchelf
+        run: sudo apt-get update && sudo apt-get install -y patchelf
       - name: Build and test C FFI library
         run: |
           ./scripts/build-shared.sh build
+          readelf -d build/libbloodmagick.so.1 | grep -F 'SONAME' | grep -F 'libbloodmagick.so.1'
+          readelf -d build/libbloodmagick.so.1 | grep -F 'FLAGS_1' | grep -F 'NOW' | grep -F 'NODELETE'
           cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test_shared
           ./build/ffi_test_shared
           cc -std=c11 -Wall -Wextra -Werror tests/ffi_dlclose_test.c -ldl -o build/ffi_dlclose_test

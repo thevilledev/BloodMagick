@@ -6,8 +6,11 @@ and other hosts.
 
 ## Building
 
-Shared library (recommended — sets the `libbloodmagick.so.1` SONAME, exports only `bm_*`, and links
-with `-Wl,-z,nodelete` on Linux so Blood's worker pool stays mapped after `dlclose()`):
+Shared library (recommended — on Linux, builds Blood's direct `--emit cdylib`, sets the
+`libbloodmagick.so.1` SONAME via `patchelf`, and sets `DF_1_NODELETE` in `DT_FLAGS_1` so Blood's
+worker pool stays mapped after `dlclose()`). Requires `patchelf` and `python3` on Linux.
+In addition to `bm_*`, Blood's cdylib exports five runtime symbols: `blood_cdylib_last_trap`,
+`blood_last_trap_code`, `blood_last_trap_msg`, `blood_thread_enter`, and `blood_thread_leave`.
 
 ```sh
 ./scripts/build-shared.sh build
