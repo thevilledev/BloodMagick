@@ -39,8 +39,7 @@ pub fn make_write_mask(src: Image) -> WriteMask {
 /// Blends `after` with `before` using `mask` (ImageMagick write-mask semantics: white protects `before`, black allows `after`).
 pub fn apply_write_mask(mut after: Image, before: Image, mask: WriteMask) needs { std.tasks.Tasks } {
     if after.w != before.w || after.h != before.h { return }
-    let any_protect = false
-    for v in mask.data { if v > 0.0 { any_protect = true; break } }
+    let any_protect = for v in mask.data { if v > 0.0 { break true } } else { false }
     if !any_protect { return }
     if before.alpha && !after.alpha {
         let need_alpha = false
