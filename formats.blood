@@ -118,6 +118,7 @@ priv fn sniff(d: [u8]) -> str {
     if std.bytes.starts_with(d, b"II\x2a\x00") || std.bytes.starts_with(d, b"MM\x00\x2a") { return "TIFF" }
     if std.bytes.starts_with(d, b"qoif") { return "QOI" }
     if std.bytes.starts_with(d, b"8BPS") { return "PSD" }
+    if std.bytes.starts_with(d, b"id=ImageMagick") { return "MIFF" }
     if d[0] == 'P' && d[1] == '5' { return "PGM" }
     if d[0] == 'P' && d[1] == '6' { return "PPM" }
     if d[0] == 'P' && d[1] == '7' { return "PAM" }
@@ -232,6 +233,7 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
         "TIFF" => decode_tiff(d)?,
         "ICO" => decode_ico(d)?,
         "PSD" => [decode_psd(d)?],
+        "MIFF" => decode_miff(d)?,
         "QOI" => {
             let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("QOI", e) } }
             [from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, true)]
@@ -278,7 +280,10 @@ priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std
     let h = if z.1 > 0 { z.1 } else { 1 }
     if !size_ok(w, h, 4) { fail Stop.Say("image size ${s.size} exceeds the size limit") }
     match n.prefix {
-        "rose" | "logo" | "wizard" | "granite" | "netscape" | "inline" | "text" | "mpc" | "miff" | "plasma" | "fractal" => { fail Stop.Say("'${n.prefix}:' isn't supported") },
+        "wizard" | "granite" | "netscape" | "inline" | "text" | "mpc" => { fail Stop.Say("'${n.prefix}:' isn't supported") },
+        "rose" => .Some(builtin_rose()),
+        "logo" => .Some(builtin_logo()),
+        "plasma" | "fractal" => .Some(builtin_plasma(n.path, if z.0 > 0 { w } else { 100 }, if z.1 > 0 { h } else { 100 }, s.seed)?),
         "xc" | "canvas" => {
             let img = solid(w, h, if n.path.len() > 0 { parse_colour(n.path)? } else { s.background })
             // Only colours given as gray make a gray image; `black` is an RGB colour.
@@ -496,7 +501,7 @@ pub fn page_from(text: str, img: Image) -> Page fails { Stop } {
 }
 
 /// Whether a format can hold several images in one file.
-priv fn holds_many(kind: str) -> bool { match kind { "gif" | "webp" | "tif" | "tiff" | "ptif" | "pdf" | "ico" | "icon" | "info" | "txt" | "json" | "null" | "histogram" | "samples" => true, _ => false } }
+priv fn holds_many(kind: str) -> bool { match kind { "gif" | "webp" | "tif" | "tiff" | "ptif" | "miff" | "pdf" | "ico" | "icon" | "info" | "txt" | "json" | "null" | "histogram" | "samples" => true, _ => false } }
 
 /// Puts a number into `name-%03d.png`, or before the extension.
 pub fn scene_name(path: str, n: u64, force: bool) -> str {
@@ -522,7 +527,7 @@ pub fn scene_name(path: str, n: u64, force: bool) -> str {
 /// The image as it can be stored: in sRGB, and as `-type`, `-colorspace` and `-depth` ask.
 /// Whether a format stores an image without a change of colour model, for which `ready` would copy it.
 priv fn keeps_cmyk(kind: str) -> bool {
-    kind == "tif" || kind == "tiff" || kind == "ptif"
+    kind == "tif" || kind == "tiff" || kind == "ptif" || kind == "miff"
 }
 
 priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
@@ -659,6 +664,7 @@ priv fn encode_ready(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs
         "webp" => encode_webp_anim(parts, if s.quality > 0 { s.quality } else if first.meta.quality > 0 { first.meta.quality } else { 75 }, (s.quality >= 100 && s.define("webp:lossless").len() == 0) || s.define("webp:lossless") == "true" || s.define("webp:lossless") == "1")?,
         "bmp" | "bmp2" | "bmp3" | "dib" => encode_bmp(first),
         "tif" | "tiff" | "ptif" => encode_tiff(parts, match std.text.ascii_lower_str(s.compress) { "lzw" => .Lzw, "zip" | "deflate" => .Zip, _ => .None }),
+        "miff" => encode_miff(parts),
         "ico" | "icon" => {
             let sizes = s.define("icon:auto-resize")
             if sizes.len() == 0 { return encode_ico(parts)? }
@@ -715,7 +721,7 @@ pub fn write_images(list: Vec<Image>, arg: str, s: Settings) needs { std.tasks.T
 /// given the contents of another; an ending nobody knows means "as the input was".
 priv fn foreign(ext: str) -> bool {
     match ext {
-        "avif" | "heic" | "heif" | "jxl" | "jp2" | "j2k" | "jpc" | "psd" | "psb" | "ps" | "eps" | "epsf" | "ai" | "svg" | "svgz" | "msvg" | "mvg" | "tga" | "miff" | "mpc" | "dds" | "exr" | "hdr" | "pcx" | "xpm" | "xbm" | "xwd" | "pict" | "sgi"
+        "avif" | "heic" | "heif" | "jxl" | "jp2" | "j2k" | "jpc" | "psd" | "psb" | "ps" | "eps" | "epsf" | "ai" | "svg" | "svgz" | "msvg" | "mvg" | "tga" | "mpc" | "dds" | "exr" | "hdr" | "pcx" | "xpm" | "xbm" | "xwd" | "pict" | "sgi"
         | "sun" | "ras" | "fits" | "dpx" | "cin" | "cmyk" | "yuv" | "uyvy" | "ycbcr" | "pbm" | "pfm" | "ff" | "farbfeld" | "jbig" | "jng" | "mng" | "apng" | "mp4" | "webm" | "mov" | "avi" | "html" | "shtml" | "uil" | "wbmp" | "emf" | "wmf" | "xcf"
         | "dng" | "cr2" | "nef" | "arw" | "cur" | "otb" | "palm" | "rgf" | "vips" | "viff" | "xv" => true,
         _ => false,
@@ -724,7 +730,7 @@ priv fn foreign(ext: str) -> bool {
 
 priv fn can_write(kind: str) -> bool {
     match kind {
-        "png" | "png8" | "png24" | "png32" | "png48" | "png64" | "png00" | "jpg" | "jpeg" | "jpe" | "jfif" | "pjpeg" | "gif" | "gif87" | "webp" | "bmp" | "bmp2" | "bmp3" | "dib" | "tif" | "tiff" | "ptif" | "ico" | "icon" | "pdf"
+        "png" | "png8" | "png24" | "png32" | "png48" | "png64" | "png00" | "jpg" | "jpeg" | "jpe" | "jfif" | "pjpeg" | "gif" | "gif87" | "webp" | "bmp" | "bmp2" | "bmp3" | "dib" | "tif" | "tiff" | "ptif" | "miff" | "ico" | "icon" | "pdf"
         | "qoi" | "ppm" | "pgm" | "pam" | "pnm" | "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" | "txt" | "samples" | "info" | "json" | "histogram" | "null" => true,
         _ => false,
     }

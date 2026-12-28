@@ -305,3 +305,68 @@ test "PSD raw RGB and PackBits CMYK decoding" {
     assert cimg.space == .Cmyk && cimg.channels == 4
     assert (cimg.data[0] - FULL).abs() < 1.0 && cimg.data[1] < 1.0 && cimg.data[2] < 1.0 && cimg.data[3] < 1.0
 }
+
+test "MIFF multi-image round-trip with alpha, 16-bit CMYK, and ICC profile" {
+    let f1 = Image.blank(4, 3, 4, true, 8)
+    f1.meta.delay = 12
+    f1.meta.loops = 2
+    f1.meta.dispose = .Background
+    f1.meta.icc = [1u8, 2, 3, 4]
+    f1.page = Page { w: 20, h: 15, x: 3, y: 4 }
+    for i in 0..12 {
+        f1.data[i * 4] = 200.0 * 257.0
+        f1.data[i * 4 + 1] = 100.0 * 257.0
+        f1.data[i * 4 + 2] = 50.0 * 257.0
+        f1.data[i * 4 + 3] = 180.0 * 257.0
+    }
+    let f2 = Image.blank(3, 2, 4, false, 16)
+    f2.space = .Cmyk
+    for i in 0..6 {
+        f2.data[i * 4] = 12345.0
+        f2.data[i * 4 + 1] = 23456.0
+        f2.data[i * 4 + 2] = 34567.0
+        f2.data[i * 4 + 3] = 45678.0
+    }
+    let bytes = encode_miff([f1, f2])
+    let got = decode_miff(bytes)?
+    assert got.len() == 2
+    assert got[0].w == 4 && got[0].h == 3 && got[0].alpha && got[0].meta.delay == 12 && got[0].meta.loops == 2
+    assert got[0].page.x == 3 && got[0].page.y == 4 && got[0].meta.icc.len() == 4
+    assert (got[0].data[0] - 200.0 * 257.0).abs() < 1.0 && (got[0].data[3] - 180.0 * 257.0).abs() < 1.0
+    assert got[1].space == .Cmyk && got[1].depth == 16
+    assert (got[1].data[0] - 12345.0).abs() < 1.0 && (got[1].data[3] - 45678.0).abs() < 1.0
+}
+
+test "built-in rose:, logo:, and plasma: images" {
+    let r = builtin_rose()
+    assert r.w == 70 && r.h == 46 && r.channels == 3
+    let l = builtin_logo()
+    assert l.w == 640 && l.h == 480 && l.channels == 3
+    let p = builtin_plasma("red-blue", 32, 24, 42)?
+    assert p.w == 32 && p.h == 24 && p.channels == 3
+}
+
+test "WebP lossy with filtered green-channel alpha round-trips alpha exactly" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(32, 32, 4, true, 8)
+        for y in 0..32 {
+            for x in 0..32 {
+                let o = (y * 32 + x) * 4
+                img.data[o] = (x * 8).to_f32() * 257.0
+                img.data[o + 1] = (y * 8).to_f32() * 257.0
+                img.data[o + 2] = 128.0 * 257.0
+                img.data[o + 3] = ((x * 4 + y * 4) % 256).to_f32() * 257.0
+            }
+        }
+        let encoded = encode_webp(img, 80, false)?
+        let dec = decode_webp(encoded)?
+        assert dec.w == 32 && dec.h == 32 && dec.alpha
+        for y in 0..32 {
+            for x in 0..32 {
+                let o = (y * 32 + x) * 4
+                let expected = ((x * 4 + y * 4) % 256).to_f32() * 257.0
+                assert (dec.data[o + 3] - expected).abs() < 1.0
+            }
+        }
+    }
+}

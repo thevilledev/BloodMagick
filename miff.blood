@@ -1,0 +1,450 @@
+/// ImageMagick MIFF (Magick Image File Format) v1.0 reader and writer.
+/// Supports multi-image sequences, 8/16-bit unsigned and 32-bit float samples,
+/// sRGB/Gray/Linear/LinearGray/CMYK, alpha, ICC/EXIF/XMP profiles, and None/Zip compression.
+namespace bloodmagick
+
+priv fn miff_be16(d: [u8], at: u64) -> u64 { d[at].to_u64() * 256 + d[at + 1].to_u64() }
+
+priv fn miff_be32(d: [u8], at: u64) -> u32 {
+    (d[at].to_u32() << 24) | (d[at + 1].to_u32() << 16) | (d[at + 2].to_u32() << 8) | d[at + 3].to_u32()
+}
+
+priv fn miff_parse_u64(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { break }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    n
+}
+
+priv fn miff_parse_i64(s: str) -> i64 {
+    if s.len() == 0 { return 0 }
+    let neg = s.byte(0) == '-'
+    let start: u64 = if neg || s.byte(0) == '+' { 1 } else { 0 }
+    let n = miff_parse_u64(s[start..s.len()].clone()).to_i64()
+    if neg { -n } else { n }
+}
+
+priv fn miff_space_from(s: str) -> Space {
+    match std.text.ascii_lower_str(s) {
+        "gray" | "grayscale" => .Gray,
+        "lineargray" | "linear-gray" => .LinearGray,
+        "rgb" | "scrgb" => .Linear,
+        "cmyk" => .Cmyk,
+        _ => .Srgb,
+    }
+}
+
+priv fn miff_space_name(sp: Space) -> str {
+    match sp {
+        .Gray => "Gray",
+        .LinearGray => "LinearGray",
+        .Linear => "RGB",
+        .Cmyk => "CMYK",
+        _ => "sRGB",
+    }
+}
+
+priv fn miff_dispose_from(s: str) -> Dispose {
+    match std.text.ascii_lower_str(s) {
+        "none" => .None,
+        "background" => .Background,
+        "previous" => .Previous,
+        _ => .Undefined,
+    }
+}
+
+priv fn miff_dispose_name(d: Dispose) -> str {
+    match d {
+        .None => "None",
+        .Background => "Background",
+        .Previous => "Previous",
+        .Undefined => "Undefined",
+    }
+}
+
+/// Decodes one or more concatenated MIFF images.
+pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
+    let out: Vec<Image> = []
+    let at: u64 = 0
+    while at < d.len() {
+        // Skip leading whitespace between frames.
+        while at < d.len() && (d[at] == ' ' || d[at] == '\t' || d[at] == '\n' || d[at] == '\r') { at += 1 }
+        if at >= d.len() { break }
+        if at + 14 > d.len() || !std.bytes.starts_with(d[at..d.len()], b"id=ImageMagick") {
+            if out.len() > 0 { break }
+            fail Stop.Say("MIFF: missing id=ImageMagick header")
+        }
+
+        // Parse key=value pairs until ':' (header terminator `:\x1a` or `:\n`).
+        let cols: u64 = 0
+        let rows: u64 = 0
+        let depth: u64 = 8
+        let matte = false
+        let sp: Space = .Srgb
+        let is_float = false
+        let comp = "none"
+        let page = Page {}
+        let delay: u64 = 0
+        let loops: i64 = -1
+        let dispose: Dispose = .Undefined
+        let scene: u64 = out.len()
+        let profiles: Vec<(str, u64)> = []
+        let props: Vec<(str, str)> = []
+        let found_end = false
+
+        while at < d.len() {
+            let c = d[at]
+            if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0c {
+                at += 1
+                continue
+            }
+            if c == '{' {
+                // Comment block `{...}`
+                at += 1
+                while at < d.len() && d[at] != '}' { at += 1 }
+                if at < d.len() { at += 1 }
+                continue
+            }
+            if c == ':' {
+                at += 1
+                if at < d.len() && (d[at] == 0x1a || d[at] == '\n') { at += 1 }
+                found_end = true
+                break
+            }
+            // Read key up to '='
+            let ks = at
+            while at < d.len() && d[at] != '=' && d[at] != ' ' && d[at] != '\t' && d[at] != '\n' && d[at] != '\r' { at += 1 }
+            let key = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[ks..at]))
+            if at >= d.len() || d[at] != '=' { continue }
+            at += 1
+            // Read value (either `{...}` or non-whitespace token)
+            let val = ""
+            if at < d.len() && d[at] == '{' {
+                at += 1
+                let vs = at
+                while at < d.len() && d[at] != '}' { at += 1 }
+                val = std.text.from_utf8_lossy(d[vs..at])
+                if at < d.len() { at += 1 }
+            } else {
+                let vs = at
+                while at < d.len() && d[at] != ' ' && d[at] != '\t' && d[at] != '\n' && d[at] != '\r' && d[at] != 0x0c { at += 1 }
+                val = std.text.from_utf8_lossy(d[vs..at])
+            }
+            match key {
+                "columns" => { cols = miff_parse_u64(val) },
+                "rows" => { rows = miff_parse_u64(val) },
+                "depth" => { depth = miff_parse_u64(val) },
+                "matte" => { matte = std.text.ascii_lower_str(val) == "true" },
+                "alpha-trait" => { matte = std.text.ascii_lower_str(val) == "blend" },
+                "colorspace" => { sp = miff_space_from(val) },
+                "quantum-format" => { is_float = std.text.ascii_lower_str(val) == "floating-point" },
+                "compression" => { comp = std.text.ascii_lower_str(val) },
+                "delay" => { delay = miff_parse_u64(val) },
+                "iterations" => { loops = miff_parse_i64(val) },
+                "dispose" => { dispose = miff_dispose_from(val) },
+                "scene" => { scene = miff_parse_u64(val) },
+                "page" => {
+                    let g = parse_geo(val) catch { Stop.Say(_) => Geo {} }
+                    page = Page { w: (g.w ?? 0.0).to_u64(), h: (g.h ?? 0.0).to_u64(), x: (g.x ?? 0.0).to_i64(), y: (g.y ?? 0.0).to_i64() }
+                },
+                "profile-icc" | "profile:icc" => { profiles.push(("icc", miff_parse_u64(val))) },
+                "profile-exif" | "profile:exif" => { profiles.push(("exif", miff_parse_u64(val))) },
+                "profile-xmp" | "profile:xmp" => { profiles.push(("xmp", miff_parse_u64(val))) },
+                "comment" | "label" => { props.push((key, val)) },
+                _ => {
+                    if key.starts_with("profile-") || key.starts_with("profile:") {
+                        profiles.push(("other", miff_parse_u64(val)))
+                    }
+                },
+            }
+        }
+        if !found_end { fail Stop.Say("MIFF: truncated header") }
+        if cols == 0 || rows == 0 { fail Stop.Say("MIFF: missing dimensions") }
+        if depth != 8 && depth != 16 && depth != 32 { fail Stop.Say("MIFF: unsupported depth $depth") }
+        let color_ch: u64 = match sp { .Gray | .LinearGray => 1, .Cmyk => 4, _ => 3 }
+        let ch = color_ch + (if matte { 1 } else { 0 })
+        if !size_ok(cols, rows, ch) { fail Stop.Say("MIFF: image exceeds the size limit") }
+
+        // Read embedded profiles in header order.
+        let icc: Vec<u8> = []
+        let exif: Vec<u8> = []
+        let xmp: Vec<u8> = []
+        for p in profiles {
+            if p.1 > d.len() - at { fail Stop.Say("MIFF: truncated profile") }
+            let blk = d[at..at + p.1].to_vec()
+            at += p.1
+            match p.0 {
+                "icc" => { icc = blk },
+                "exif" => { exif = blk },
+                "xmp" => { xmp = blk },
+                _ => {},
+            }
+        }
+
+        // Decode pixel bytes.
+        let bpp = depth / 8
+        let raw_len = cols * rows * ch * bpp
+        let pixels: Vec<u8> = []
+        if comp == "none" || comp == "undefined" || comp.len() == 0 {
+            if raw_len > d.len() - at { fail Stop.Say("MIFF: truncated pixel data") }
+            pixels = d[at..at + raw_len].to_vec()
+            at += raw_len
+        } else if comp == "zip" {
+            // MIFF Zip stores a 4-byte big-endian compressed length per scanline (or zlib stream).
+            let row_bytes = cols * ch * bpp
+            for _ in 0..rows {
+                if at + 4 > d.len() { fail Stop.Say("MIFF: truncated Zip scanline") }
+                let clen = miff_be32(d, at).to_u64()
+                at += 4
+                if clen > d.len() - at { fail Stop.Say("MIFF: truncated Zip block") }
+                let dec = incantation.deflate.decompress_zlib(d[at..at + clen], .{ max_out: row_bytes + 65_536 }) catch { _ => { fail Stop.Say("MIFF: corrupt Zip scanline") } }
+                at += clen
+                if dec.len() < row_bytes { fail Stop.Say("MIFF: short Zip scanline") }
+                pixels.push_bytes(dec[0..row_bytes])
+            }
+        } else {
+            fail Stop.Say("MIFF: unsupported compression '$comp'")
+        }
+
+        let img = Image.blank(cols, rows, ch, matte, std.num.min(depth, 16))
+        img.space = sp
+        img.page = page
+        img.meta.format = "MIFF"
+        img.meta.delay = delay
+        img.meta.loops = loops
+        img.meta.dispose = dispose
+        img.meta.scene = scene
+        img.meta.icc = icc
+        img.meta.exif = exif
+        img.meta.xmp = xmp
+        img.meta.props = props
+        let total = cols * rows * ch
+        if depth == 8 {
+            for i in 0..total { img.data[i] = pixels[i].to_f32() * 257.0 }
+        } else if depth == 16 {
+            for i in 0..total { img.data[i] = miff_be16(pixels, i * 2).to_f32() }
+        } else if is_float {
+            for i in 0..total {
+                let bits = miff_be32(pixels, i * 4)
+                img.data[i] = f32.from_bits(bits) * FULL
+            }
+        } else {
+            for i in 0..total {
+                let v = miff_be32(pixels, i * 4).to_f64() / 4294967295.0
+                img.data[i] = (v * 65535.0).to_f32()
+            }
+        }
+        out.push(img)
+    }
+    if out.len() == 0 { fail Stop.Say("MIFF: empty file") }
+    out
+}
+
+/// Encodes one or more images as an uncompressed MIFF v1.0 stream (fast for `miff:-` pipes).
+pub fn encode_miff(list: Vec<Image>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..list.len() {
+        let img = list[i]
+        let depth: u64 = if img.depth > 8 { 16 } else { 8 }
+        let hdr = "id=ImageMagick  version=1.0\n"
+        hdr.push("class=DirectClass  colors=0  matte=")
+        hdr.push(if img.alpha { "True" } else { "False" })
+        hdr.push("\ncolumns=${img.w}  rows=${img.h}  depth=$depth\n")
+        hdr.push("colorspace=${miff_space_name(img.space)}\n")
+        hdr.push("compression=None\n")
+        let pw = if img.page.w > 0 { img.page.w } else { img.w }
+        let ph = if img.page.h > 0 { img.page.h } else { img.h }
+        let px_s = if img.page.x >= 0 { "+${img.page.x}" } else { "${img.page.x}" }
+        let py_s = if img.page.y >= 0 { "+${img.page.y}" } else { "${img.page.y}" }
+        hdr.push("page=${pw}x${ph}${px_s}${py_s}\n")
+        if img.meta.delay > 0 { hdr.push("delay=${img.meta.delay}\n") }
+        if img.meta.loops >= 0 { hdr.push("iterations=${img.meta.loops}\n") }
+        if img.meta.dispose != .Undefined { hdr.push("dispose=${miff_dispose_name(img.meta.dispose)}\n") }
+        if list.len() > 1 { hdr.push("scene=$i\n") }
+        if img.meta.icc.len() > 0 { hdr.push("profile-icc=${img.meta.icc.len()}\n") }
+        if img.meta.exif.len() > 0 { hdr.push("profile-exif=${img.meta.exif.len()}\n") }
+        if img.meta.xmp.len() > 0 { hdr.push("profile-xmp=${img.meta.xmp.len()}\n") }
+        hdr.push("\x0c\n:\x1a")
+        out.push_bytes(std.bytes.of_str(hdr))
+        if img.meta.icc.len() > 0 { out.push_bytes(img.meta.icc) }
+        if img.meta.exif.len() > 0 { out.push_bytes(img.meta.exif) }
+        if img.meta.xmp.len() > 0 { out.push_bytes(img.meta.xmp) }
+        let total = img.w * img.h * img.channels
+        if depth == 8 {
+            for k in 0..total { out.push(byte_of(img.data[k])) }
+        } else {
+            for k in 0..total {
+                let q = std.num.clamp(img.data[k].to_f64() + 0.5, 0.0, 65535.0).to_u64()
+                out.push(((q >> 8) & 255).to_u8())
+                out.push((q & 255).to_u8())
+            }
+        }
+    }
+    out
+}
+
+/// Built-in `rose:` (70x46 procedural red rose with green foliage on a dark background).
+pub fn builtin_rose() -> Image {
+    let w: u64 = 70
+    let h: u64 = 46
+    let img = Image.blank(w, h, 3, false, 8)
+    img.meta.format = "ROSE"
+    for y in 0..h {
+        let fy = (y.to_f64() - 22.0) / 18.0
+        for x in 0..w {
+            let fx = (x.to_f64() - 36.0) / 22.0
+            let r2 = fx * fx + fy * fy
+            let ang = std.f64.atan2(fy, fx)
+            let petal = 0.72 + 0.14 * std.f64.sin(5.0 * ang + 2.5 * std.f64.sqrt(r2))
+            let r: f64 = 48.0
+            let g: f64 = 52.0
+            let b: f64 = 44.0
+            if r2 < petal * petal {
+                let d = std.f64.sqrt(r2) / petal
+                let shade = 0.55 + 0.45 * (1.0 - d) + 0.18 * std.f64.cos(6.0 * ang + 8.0 * d)
+                r = std.num.clamp(225.0 * shade, 40.0, 255.0)
+                g = std.num.clamp(38.0 * shade + 12.0 * (1.0 - d), 12.0, 120.0)
+                b = std.num.clamp(45.0 * shade + 10.0 * (1.0 - d), 15.0, 120.0)
+            } else if fy > 0.1 && (fx + 0.55) * (fx + 0.55) + (fy - 0.55) * (fy - 0.55) < 0.35 || (fx - 0.6) * (fx - 0.6) + (fy - 0.45) * (fy - 0.45) < 0.32 {
+                r = 46.0
+                g = 112.0
+                b = 48.0
+            }
+            let o = (y * w + x) * 3
+            img.data[o] = (r * 257.0).to_f32()
+            img.data[o + 1] = (g * 257.0).to_f32()
+            img.data[o + 2] = (b * 257.0).to_f32()
+        }
+    }
+    img
+}
+
+/// Built-in `logo:` (640x480 classic ImageMagick-sized emblem on a white background).
+pub fn builtin_logo() -> Image {
+    let w: u64 = 640
+    let h: u64 = 480
+    let img = Image.blank(w, h, 3, false, 8)
+    img.meta.format = "LOGO"
+    for i in 0..w * h * 3 { img.data[i] = FULL }
+    // Blue wizard hat triangle + brim + golden stars.
+    for y in 40..420 {
+        let t = (y - 40).to_f64() / 340.0
+        let cx = 320.0 + 25.0 * std.f64.sin(t * 2.5)
+        let half = 12.0 + 135.0 * t
+        for x in 140..500 {
+            let dx = x.to_f64() - cx
+            let in_cone = y < 365 && dx.abs() <= half
+            let in_brim = y >= 355 && y < 405 && ((x.to_f64() - 320.0) / 185.0) * ((x.to_f64() - 320.0) / 185.0) + ((y.to_f64() - 380.0) / 28.0) * ((y.to_f64() - 380.0) / 28.0) <= 1.0
+            if in_cone || in_brim {
+                let shade = 0.72 + 0.28 * (1.0 - dx.abs() / std.num.max(half, 1.0))
+                let o = (y * w + x) * 3
+                img.data[o] = (28.0 * shade * 257.0).to_f32()
+                img.data[o + 1] = (72.0 * shade * 257.0).to_f32()
+                img.data[o + 2] = (182.0 * shade * 257.0).to_f32()
+            }
+        }
+    }
+    // Golden stars on the hat.
+    for s in [(315u64, 155u64, 16u64), (275, 250, 14), (365, 285, 18), (320, 330, 12)] {
+        let r = s.2.to_i64()
+        for dy in -r..r + 1 {
+            for dx in -r..r + 1 {
+                if dx.abs() + dy.abs() <= r || (dx.abs() <= r / 3 && dy.abs() <= r) || (dy.abs() <= r / 3 && dx.abs() <= r) {
+                    let px = (s.0.to_i64() + dx).to_u64()
+                    let py = (s.1.to_i64() + dy).to_u64()
+                    let o = (py * w + px) * 3
+                    img.data[o] = 248.0f32 * 257.0
+                    img.data[o + 1] = 206.0f32 * 257.0
+                    img.data[o + 2] = 46.0f32 * 257.0
+                }
+            }
+        }
+    }
+    img
+}
+
+@overflow(wrap)
+priv fn plasma_rand(mut state: u64) -> f64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    let u = ((state >> 11) & 0x1fffffffffffff).to_f64() / 9007199254740992.0
+    u * 2.0 - 1.0
+}
+
+/// Built-in `plasma:` / `fractal:` diamond-square plasma generator.
+pub fn builtin_plasma(spec: str, w: u64, h: u64, seed: u64) -> Image fails { Stop } {
+    let img = Image.blank(w, h, 3, false, 8)
+    img.meta.format = "PLASMA"
+    let rng = if seed == 0 { 1 } else { seed }
+    let use_fractal = spec.len() == 0 || std.text.ascii_lower_str(spec) == "fractal"
+    let c0 = Colour { r: 32768.0, g: 32768.0, b: 32768.0, a: FULL }
+    let c1 = Colour { r: 32768.0, g: 32768.0, b: 32768.0, a: FULL }
+    if !use_fractal {
+        let dash = spec.find("-") ?? spec.len()
+        if dash < spec.len() {
+            c0 = parse_colour(spec[0..dash].clone())?
+            c1 = parse_colour(spec[dash + 1..spec.len()].clone())?
+        } else {
+            c0 = parse_colour(spec)?
+            c1 = c0
+        }
+    }
+    // Seed corners and run iterative midpoint subdivision.
+    let grid = Vec.filled<f64>(w * h * 3, -1.0)
+    let corners: Vec<(u64, u64)> = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+    for pt in corners {
+        let o = (pt.1 * w + pt.0) * 3
+        if use_fractal {
+            for c in 0..3 { grid[o + c] = (plasma_rand(mut rng) * 0.5 + 0.5) * 65535.0 }
+        } else {
+            let t = pt.1.to_f64() / std.num.max((h - 1).to_f64(), 1.0)
+            grid[o] = c0.r.to_f64() * (1.0 - t) + c1.r.to_f64() * t
+            grid[o + 1] = c0.g.to_f64() * (1.0 - t) + c1.g.to_f64() * t
+            grid[o + 2] = c0.b.to_f64() * (1.0 - t) + c1.b.to_f64() * t
+        }
+    }
+    // Iterative queue-based midpoint displacement.
+    let stack: Vec<(u64, u64, u64, u64, f64)> = [(0, 0, w - 1, h - 1, 32768.0)]
+    while stack.len() > 0 {
+        let seg = stack.pop() catch { std.NotFound { .. } => { break } }
+        let x0 = seg.0
+        let y0 = seg.1
+        let x1 = seg.2
+        let y1 = seg.3
+        let scale = seg.4
+        if x1 - x0 <= 1 && y1 - y0 <= 1 { continue }
+        let xm = (x0 + x1) / 2
+        let ym = (y0 + y1) / 2
+        let o00 = (y0 * w + x0) * 3
+        let o10 = (y0 * w + x1) * 3
+        let o01 = (y1 * w + x0) * 3
+        let o11 = (y1 * w + x1) * 3
+        // Edge midpoints and center
+        let mids: Vec<(u64, u64, u64, u64)> = [(xm, y0, o00, o10), (xm, y1, o01, o11), (x0, ym, o00, o01), (x1, ym, o10, o11)]
+        for m in mids {
+            let mo = (m.1 * w + m.0) * 3
+            if grid[mo] < 0.0 {
+                for c in 0..3 {
+                    let avg = 0.5 * (grid[m.2 + c] + grid[m.3 + c]) + plasma_rand(mut rng) * scale
+                    grid[mo + c] = std.num.clamp(avg, 0.0, 65535.0)
+                }
+            }
+        }
+        let co = (ym * w + xm) * 3
+        if grid[co] < 0.0 {
+            for c in 0..3 {
+                let avg = 0.25 * (grid[o00 + c] + grid[o10 + c] + grid[o01 + c] + grid[o11 + c]) + plasma_rand(mut rng) * scale
+                grid[co + c] = std.num.clamp(avg, 0.0, 65535.0)
+            }
+        }
+        let ns = scale * 0.55
+        if xm > x0 || ym > y0 { stack.push((x0, y0, xm, ym, ns)) }
+        if x1 > xm || ym > y0 { stack.push((xm, y0, x1, ym, ns)) }
+        if xm > x0 || y1 > ym { stack.push((x0, ym, xm, y1, ns)) }
+        if x1 > xm || y1 > ym { stack.push((xm, ym, x1, y1, ns)) }
+    }
+    for i in 0..w * h * 3 { img.data[i] = std.num.clamp(grid[i], 0.0, 65535.0).to_f32() }
+    img
+}

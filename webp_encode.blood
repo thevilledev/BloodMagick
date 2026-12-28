@@ -118,15 +118,48 @@ priv fn vp8l_chunk(px: image.Image) -> Vec<u8> fails { Stop } {
     fail Stop.Say("WebP: lossless data missing")
 }
 
-/// Alpha as a lossless picture in the green channel, without that picture's own header.
+/// Encodes a single-channel alpha plane into a WebP `ALPH` chunk, placing alpha solely in the
+/// VP8L green channel (`R=0, B=0, A=255`) and picking the smallest of None / Horizontal / Gradient
+/// filtering or raw storage.
 priv fn alpha_chunk(img: Image) -> Vec<u8> fails { Stop } {
-    let g = Image.blank(img.w, img.h, 1, false, 8)
+    let w = img.w
+    let h = img.h
+    let n = w * h
+    let raw = Vec.filled<u8>(n, 255)
     let k = img.channels - 1
-    for i in 0..g.data.len() { g.data[i] = img.data[i * img.channels + k] }
-    let d = vp8l_chunk(to_rgba8(g))?
-    let out: Vec<u8> = [1]
-    out.push_bytes(d[5..d.len()])
-    out
+    for i in 0..n { raw[i] = byte_of(img.data[i * img.channels + k]) }
+    // Raw uncompressed candidate: header 0x00 + raw bytes.
+    let best: Vec<u8> = [0u8]
+    best.push_bytes(raw)
+    // Try VP8L-compressed candidates with filter 0 (None), 1 (Horizontal), and 3 (Gradient).
+    let rgba = Vec.filled<u8>(n * 4, 0)
+    for i in 0..n { rgba[i * 4 + 3] = 255 }
+    for fmode in [0u8, 1u8, 3u8] {
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x
+                let a = raw[idx].to_i32()
+                let pred: i32 = match fmode {
+                    1u8 => if x > 0 { raw[idx - 1].to_i32() } else if y > 0 { raw[idx - w].to_i32() } else { 0 },
+                    3u8 => {
+                        if x == 0 && y == 0 { 0 }
+                        else if y == 0 { raw[idx - 1].to_i32() }
+                        else if x == 0 { raw[idx - w].to_i32() }
+                        else { std.num.clamp(raw[idx - 1].to_i32() + raw[idx - w].to_i32() - raw[idx - w - 1].to_i32(), 0, 255) }
+                    },
+                    _ => 0,
+                }
+                rgba[idx * 4 + 1] = ((a - pred) & 255).to_u8()
+            }
+        }
+        let d = vp8l_chunk(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: rgba.clone() })?
+        if d.len() > 5 && 1 + (d.len() - 5) < best.len() {
+            let cand: Vec<u8> = [(fmode << 2) | 1u8]
+            cand.push_bytes(d[5..d.len()])
+            best = cand
+        }
+    }
+    best
 }
 
 /// The arithmetic coder of VP8.
