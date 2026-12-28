@@ -765,6 +765,37 @@ priv fn from_packed8(px: [u8], w: u64, h: u64, ch: u64) -> Image needs { std.tas
     img
 }
 
+/// Checks whether a JPEG bitstream reaches an EOI (0xFF 0xD9) marker.
+priv fn jpeg_has_eoi(d: [u8]) -> bool {
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 { return false }
+    let i: u64 = 2
+    while i < d.len() {
+        if d[i] != 0xff { i += 1; continue }
+        while i < d.len() && d[i] == 0xff { i += 1 }
+        if i >= d.len() { return false }
+        let m = d[i]
+        i += 1
+        if m == 0xd9 { return true }
+        if m == 0x00 || m == 0x01 || (m >= 0xd0 && m <= 0xd8) { continue }
+        if i + 2 > d.len() { return false }
+        let len = (d[i].to_u64() << 8) | d[i + 1].to_u64()
+        if len < 2 || i + len > d.len() { return false }
+        i += len
+        if m == 0xda {
+            while i + 1 < d.len() {
+                if d[i] == 0xff {
+                    let next = d[i + 1]
+                    if next == 0x00 || (next >= 0xd0 && next <= 0xd7) { i += 2; continue }
+                    if next == 0xff { i += 1; continue }
+                    break
+                }
+                i += 1
+            }
+        }
+    }
+    false
+}
+
 pub fn decode_jpeg(d: [u8], eighths: u32) -> Image needs { std.tasks.Tasks } fails { Stop } {
     let head = incantation.jpeg.inspect(d, JPEG_LIMITS) catch { e => { fail jpeg_error(e) } }
     let scale = if eighths == 0 { 8 } else { eighths }
@@ -782,7 +813,7 @@ pub fn decode_jpeg(d: [u8], eighths: u32) -> Image needs { std.tasks.Tasks } fai
     }
     let img = from_packed8(px.pixels, px.width.to_u64(), px.height.to_u64(), if gray { 1 } else if four { 4 } else { 3 })
     if four { img.space = .Cmyk }
-    if recovered { img.meta.incomplete = true }
+    if recovered || !jpeg_has_eoi(d) { img.meta.incomplete = true }
     jpeg_metadata(d, mut img.meta)
     img
 }
