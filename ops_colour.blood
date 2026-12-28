@@ -260,15 +260,48 @@ pub fn contrast(mut img: Image, more: bool) needs { std.tasks.Tasks } {
 }
 
 /// Counts of the intensity of every pixel, or of each channel, in 65536 levels.
-priv fn histogram(img: Image, channel: Option<u64>) -> Vec<u64> {
+priv fn histogram_slice(s: [f32], ch: u64, gray: bool, channel: Option<u64>) -> Vec<u64> {
     let out = Vec.filled<u64>(65536, 0u64)
+    let i: u64 = 0
+    if channel is .Some(c) {
+        while i < s.len() {
+            out[(clamp(s[i + c]) + 0.5).to_u64()] += 1
+            i += ch
+        }
+    } else if gray {
+        while i < s.len() {
+            out[(clamp(s[i]) + 0.5).to_u64()] += 1
+            i += ch
+        }
+    } else {
+        while i < s.len() {
+            let q = luma(s[i], s[i + 1], s[i + 2]).to_f32()
+            out[(clamp(q) + 0.5).to_u64()] += 1
+            i += ch
+        }
+    }
+    out
+}
+
+priv fn histogram(img: Image, channel: Option<u64>) -> Vec<u64> needs { std.tasks.Tasks } {
     let ch = img.channels
     let gray = img.is_gray()
-    let i: u64 = 0
-    while i < img.data.len() {
-        let q = if channel is .Some(c) { img.data[i + c] } else if gray { img.data[i] } else { luma(img.data[i], img.data[i + 1], img.data[i + 2]).to_f32() }
-        out[(clamp(q) + 0.5).to_u64()] += 1
-        i += ch
+    let s = img.data.view_of()
+    let pixels = img.w * img.h
+    if pixels < 262_144 { return histogram_slice(s, ch, gray, channel) }
+    let parts: u64 = 4
+    let per = (pixels + parts - 1) / parts
+    let ranges: Vec<(u64, u64)> = []
+    for p in 0..parts {
+        let a = p * per * ch
+        let b = std.num.min((p + 1) * per * ch, s.len())
+        if a < b { ranges.push((a, b)) }
+    }
+    let hists = std.tasks.par_map<(u64, u64), Vec<u64>>(ranges) { r => histogram_slice(s[r.0..r.1], ch, gray, channel) }
+    let out = hists[0].clone()
+    for k in 1..hists.len() {
+        let h = hists[k].view_of()
+        for b in 0..65536 { out[b] += h[b] }
     }
     out
 }
