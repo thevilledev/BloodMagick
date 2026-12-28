@@ -202,9 +202,22 @@ priv fn from_hcl(hue: f64, c: f64, luma: f64) -> (f64, f64, f64) {
     (std.num.clamp(v.0 + m, 0.0, 1.0), std.num.clamp(v.1 + m, 0.0, 1.0), std.num.clamp(v.2 + m, 0.0, 1.0))
 }
 
+/// Modes whose blend formulas clamp their inputs to 0..=1 in ImageMagick.
+priv fn clamps_inputs(m: Compose) -> bool {
+    match m {
+        .Screen | .Difference | .Exclusion | .LinearDodge | .LinearBurn | .LinearLight | .HardLight | .SoftLight => true,
+        _ => false,
+    }
+}
+
 @inline priv fn load_pixel(p: [f32], n: u64, alpha: bool) -> [f64; 4] {
     let r = p[0].to_f64() / 65535.0
     [r, if n < 3 { r } else { p[1].to_f64() / 65535.0 }, if n < 3 { r } else { p[2].to_f64() / 65535.0 }, if alpha { p[n].to_f64() / 65535.0 } else { 1.0 }]
+}
+
+@inline priv fn load_pixel_clamped(p: [f32], n: u64, alpha: bool) -> [f64; 4] {
+    let r = clamp(p[0]).to_f64() / 65535.0
+    [r, if n < 3 { r } else { clamp(p[1]).to_f64() / 65535.0 }, if n < 3 { r } else { clamp(p[2]).to_f64() / 65535.0 }, if alpha { clamp(p[n]).to_f64() / 65535.0 } else { 1.0 }]
 }
 
 /// Draws `src` onto `dst` with its top left corner at (`x`, `y`). `arg` holds the numbers that
@@ -230,6 +243,7 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
     let alpha = dst.alpha
     let n = dst.colours()
     let outside = reaches_outside(m)
+    let clamp_in = clamps_inputs(m)
     let s = src.data.view_of()
     let sch = src.channels
     let sn = src.colours()
@@ -249,17 +263,39 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
             let in_y = sy >= 0 && sy < sh
             let a = if outside { 0 } else { std.num.clamp(x, 0, w.to_i64()).to_u64() }
             let b = if outside { w } else { std.num.clamp(x + sw, 0, w.to_i64()).to_u64() }
+            if quick {
+                for c in a..b {
+                    let sx = c.to_i64() - x
+                    let inside = in_y && sx >= 0 && sx < sw
+                    let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
+                    let o = c * ch
+                    let k = if salpha { clamp(s[at + sn]) / FULL } else { 1.0 }
+                    if k >= 1.0 { for j in 0..n { row[o + j] = clamp(s[at + j]) } }
+                    else if k > 0.0 { for j in 0..n { row[o + j] = clamp(s[at + j] * k + row[o + j] * (1.0 - k)) } }
+                    else { for j in 0..n { row[o + j] = clamp(row[o + j]) } }
+                }
+                return
+            }
+            if clamp_in {
+                for c in a..b {
+                    let sx = c.to_i64() - x
+                    let inside = in_y && sx >= 0 && sx < sw
+                    let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
+                    let o = c * ch
+                    let none: [f64; 4] = [0.0; 4]
+                    let p = if inside { load_pixel_clamped(s[at..at + sch], sn, salpha) } else { none }
+                    let q = load_pixel_clamped(row[o..o + ch], n, alpha)
+                    let v = blend_pixel(m, p, q, arg)
+                    for j in 0..n { row[o + j] = clamp((v[j] * 65535.0).to_f32()) }
+                    if alpha { row[o + n] = clamp((v[3] * 65535.0).to_f32()) }
+                }
+                return
+            }
             for c in a..b {
                 let sx = c.to_i64() - x
                 let inside = in_y && sx >= 0 && sx < sw
                 let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
                 let o = c * ch
-                if quick {
-                    let k = if salpha { s[at + sn] / FULL } else { 1.0 }
-                    if k >= 1.0 { for j in 0..n { row[o + j] = s[at + j] } }
-                    else if k > 0.0 { for j in 0..n { row[o + j] = s[at + j] * k + row[o + j] * (1.0 - k) } }
-                    continue
-                }
                 if !inside && m != .Src {
                     // Outside the overlay these modes clear alpha, and `Clear` colours too.
                     if m == .Clear { for j in 0..n { row[o + j] = 0.0 } }
@@ -270,8 +306,8 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
                 let p = if inside { load_pixel(s[at..at + sch], sn, salpha) } else { none }
                 let q = load_pixel(row[o..o + ch], n, alpha)
                 let v = blend_pixel(m, p, q, arg)
-                for j in 0..n { row[o + j] = (v[j] * 65535.0).to_f32() }
-                if alpha { row[o + n] = (v[3] * 65535.0).to_f32() }
+                for j in 0..n { row[o + j] = clamp((v[j] * 65535.0).to_f32()) }
+                if alpha { row[o + n] = clamp((v[3] * 65535.0).to_f32()) }
             }
         }
     }

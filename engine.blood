@@ -822,6 +822,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
             let x0 = std.f64.ceil((iw - w) / 2.0 - 0.5).to_i64() - big.page.x
             let y0 = std.f64.ceil((ih - h) / 2.0 - 0.5).to_i64() - big.page.y
             let out = cut(big, x0, y0, (w + 0.5).to_u64(), (h + 0.5).to_u64(), .None)
+            apply_tone(mut out, Tone.Clamp, Channels {}, true)
             out.page = Page {}
             img = out
         },
@@ -872,19 +873,13 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
             let b = if v.len() > 1 { if pct { v[1].v * 655.35 } else { v[1].v } } else { 65535.0 - a }
             if pct { a = nth(v, 0, 0.0) * 655.35; if v.len() < 2 { b = 65535.0 - a } }
             let g = nth(v, 2, 1.0)
-            apply_tone(mut img, if on { level_tone(a, b, g) } else { Tone.Unlevel { black: a, white: b, gamma: g } }, c, true)
+            apply_tone(mut img, if on { level_clamp_tone(a, b, g) } else { Tone.Unlevel { black: a, white: b, gamma: g } }, c, true)
         },
         "level-colors" => {
             let i = value.find(",") ?? value.len()
             let a = parse_colour(value[0..i].clone())?
             let b = if i < value.len() { parse_colour(value[i + 1..value.len()].clone())? } else { a }
-            if !a.is_gray() || !b.is_gray() { img.to_colour() }
-            let lo: [f32; 3] = [a.r, a.g, a.b]
-            let hi: [f32; 3] = [b.r, b.g, b.b]
-            for k in 0..img.colours() {
-                let only = Channels { r: k == 0, g: k == 1, b: k == 2, a: false, named: true }
-                apply_tone(mut img, if on { level_tone(lo[k].to_f64(), hi[k].to_f64(), 1.0) } else { Tone.Unlevel { black: lo[k].to_f64(), white: hi[k].to_f64(), gamma: 1.0 } }, only, false)
-            }
+            level_colours(mut img, a, b, on)
         },
         "gamma" => {
             let g = nth(v, 0, 1.0)
@@ -1256,7 +1251,7 @@ priv fn function_tone(name: str, a: Vec<f64>) -> Tone fails { Stop } {
             "arctan" => p2 / PI * std.f64.atan(PI * p0 * (x - p1)) + p3,
             _ => { fail Stop.Say("unrecognized function '$name'") },
         }
-        at.push(clamp((y * 65535.0).to_f32()))
+        at.push((y * 65535.0).to_f32())
     }
     Tone.Through { curve: Curve { at: at } }
 }
@@ -1320,7 +1315,7 @@ priv fn posterize_dithered(mut img: Image, levels: f64) {
             for c in 0..n {
                 let o = (y * img.w + x) * img.channels + c
                 let e = (x + 1) * n + c
-                let want = img.data[o].to_f64() + err[e]
+                let want = clamp(img.data[o]).to_f64() + err[e]
                 let got = std.num.clamp(std.f64.floor(want / step + 0.5) * step, 0.0, 65535.0)
                 img.data[o] = got.to_f32()
                 let left = want - got

@@ -202,7 +202,7 @@ pub fn local_contrast(src: Image, radius: f64, strength_pct: f64) -> Image needs
         for c in 0..cols {
             let v = out.data[o + c].to_f64()
             let b = bv[o + c].to_f64()
-            out.data[o + c] = clamp((v + gain * (v - b)).to_f32())
+            out.data[o + c] = (v + gain * (v - b)).to_f32()
         }
     }
     out
