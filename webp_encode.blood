@@ -45,7 +45,7 @@ pub fn encode_webp_anim(frames: Vec<Image>, quality: u64, lossless: bool) -> Vec
         let fx = if f.page.x > 0 { f.page.x.to_u64() / 2 } else { 0 }
         let fy = if f.page.y > 0 { f.page.y.to_u64() / 2 } else { 0 }
         let dur_ms = f.meta.delay * 10
-        let f_flags: u8 = if f.meta.dispose == .Background { 1 } else { 0 }
+        let f_flags: u8 = (if f.meta.dispose == .Background { 1u8 } else { 0 }) + (if f.meta.replace { 2u8 } else { 0 })
         let payload: Vec<u8> = []
         push_u24_le(mut payload, fx)
         push_u24_le(mut payload, fy)
