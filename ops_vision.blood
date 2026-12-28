@@ -1,0 +1,620 @@
+/// Computer-vision and advanced image operators:
+/// -clahe, -local-contrast, -selective-blur, -canny, -connected-components,
+/// -write-mask / -mask, -interpolate / -interpolative-resize, and compare -subimage-search.
+namespace bloodmagick
+
+@derive(Copy, Eq, Show)
+pub enum Interpolate {
+    Bilinear,
+    Nearest,
+    Average,
+    Bicubic,
+}
+
+pub fn interpolate_named(name: str) -> Option<Interpolate> {
+    match std.text.ascii_lower_str(name) {
+        "bilinear" | "undefined" | "background" | "mesh" => .Some(.Bilinear),
+        "nearest" | "nearest-neighbor" | "integer" | "point" => .Some(.Nearest),
+        "average" | "average4" | "average9" | "average16" => .Some(.Average),
+        "bicubic" | "catrom" | "spline" => .Some(.Bicubic),
+        _ => .None,
+    }
+}
+
+/// Blends `after` with `before` using `mask` (ImageMagick write-mask semantics: white protects `before`, black allows `after`).
+pub fn apply_write_mask(mut after: Image, before: Image, mask: Image) needs { std.tasks.Tasks } {
+    if after.w != before.w || after.h != before.h || after.channels != before.channels { return }
+    let ch = after.channels
+    let w = after.w
+    let mw = mask.w
+    let mh = mask.h
+    let mch = mask.channels
+    let mgray = mask.is_gray()
+    let bview = before.data.view_of()
+    let mview = mask.data.view_of()
+    let stride = w * ch
+    let rows = rows_per(after.data.len(), stride)
+    std.tasks.par_for_chunks_mut<f32>(mut after.data, rows * stride) { chunk_idx: u64, mut part: [f32] =>
+        let r_count = part.len() / stride
+        let y0 = chunk_idx * rows
+        for ry in 0..r_count {
+            let y = y0 + ry
+            let my = std.num.min(y, mh - 1)
+            for x in 0..w {
+                let mx = std.num.min(x, mw - 1)
+                let mo = (my * mw + mx) * mch
+                let mval: f64 = if mgray { mview[mo].to_f64() } else { luma(mview[mo], mview[mo + 1], mview[mo + 2]) }
+                let protect = clamp_unit(mval / 65535.0)
+                let keep = 1.0 - protect
+                let po = (ry * w + x) * ch
+                let bo = (y * w + x) * ch
+                for c in 0..ch {
+                    part[po + c] = (bview[bo + c].to_f64() * protect + part[po + c].to_f64() * keep).to_f32()
+                }
+            }
+        }
+    }
+}
+
+priv fn cubic_w(t: f64) -> [f64; 4] {
+    let t2 = t * t
+    let t3 = t2 * t
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+/// Resizes `src` using the active `-interpolate` method (`-interpolative-resize`).
+pub fn interpolative_resize(src: Image, nw: u64, nh: u64, mode: Interpolate) -> Image needs { std.tasks.Tasks } {
+    if nw == 0 || nh == 0 { return src.clone() }
+    let out = src.like(nw, nh)
+    let ch = src.channels
+    let sw = src.w
+    let sh = src.h
+    let sv = src.data.view_of()
+    let stride = nw * ch
+    let rows = rows_per(out.data.len(), stride)
+    let sx_scale = sw.to_f64() / nw.to_f64()
+    let sy_scale = sh.to_f64() / nh.to_f64()
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { chunk_idx: u64, mut part: [f32] =>
+        let r_count = part.len() / stride
+        let y0 = chunk_idx * rows
+        for ry in 0..r_count {
+            let y = y0 + ry
+            let fy = (y.to_f64() + 0.5) * sy_scale - 0.5
+            for x in 0..nw {
+                let fx = (x.to_f64() + 0.5) * sx_scale - 0.5
+                let dst_o = (ry * nw + x) * ch
+                match mode {
+                    .Nearest => {
+                        let ix = std.num.clamp(std.f64.floor(fx + 0.5).to_i64(), 0, (sw - 1).to_i64()).to_u64()
+                        let iy = std.num.clamp(std.f64.floor(fy + 0.5).to_i64(), 0, (sh - 1).to_i64()).to_u64()
+                        let so = (iy * sw + ix) * ch
+                        for c in 0..ch { part[dst_o + c] = sv[so + c] }
+                    },
+                    .Bilinear | .Average => {
+                        let x0i = std.f64.floor(fx).to_i64()
+                        let y0i = std.f64.floor(fy).to_i64()
+                        let tx = if mode == .Average { 0.5 } else { fx - x0i.to_f64() }
+                        let ty = if mode == .Average { 0.5 } else { fy - y0i.to_f64() }
+                        let x0 = std.num.clamp(x0i, 0, (sw - 1).to_i64()).to_u64()
+                        let x1 = std.num.clamp(x0i + 1, 0, (sw - 1).to_i64()).to_u64()
+                        let y0c = std.num.clamp(y0i, 0, (sh - 1).to_i64()).to_u64()
+                        let y1c = std.num.clamp(y0i + 1, 0, (sh - 1).to_i64()).to_u64()
+                        let w00 = (1.0 - tx) * (1.0 - ty)
+                        let w10 = tx * (1.0 - ty)
+                        let w01 = (1.0 - tx) * ty
+                        let w11 = tx * ty
+                        let o00 = (y0c * sw + x0) * ch
+                        let o10 = (y0c * sw + x1) * ch
+                        let o01 = (y1c * sw + x0) * ch
+                        let o11 = (y1c * sw + x1) * ch
+                        for c in 0..ch {
+                            part[dst_o + c] = (sv[o00 + c].to_f64() * w00 + sv[o10 + c].to_f64() * w10 + sv[o01 + c].to_f64() * w01 + sv[o11 + c].to_f64() * w11).to_f32()
+                        }
+                    },
+                    .Bicubic => {
+                        let x0i = std.f64.floor(fx).to_i64()
+                        let y0i = std.f64.floor(fy).to_i64()
+                        let wx = cubic_w(fx - x0i.to_f64())
+                        let wy = cubic_w(fy - y0i.to_f64())
+                        for c in 0..ch {
+                            let acc: f64 = 0.0
+                            for ky in 0..4 {
+                                let iy = std.num.clamp(y0i + ky.to_i64() - 1, 0, (sh - 1).to_i64()).to_u64()
+                                let row_acc: f64 = 0.0
+                                for kx in 0..4 {
+                                    let ix = std.num.clamp(x0i + kx.to_i64() - 1, 0, (sw - 1).to_i64()).to_u64()
+                                    row_acc += sv[(iy * sw + ix) * ch + c].to_f64() * wx[kx]
+                                }
+                                acc += row_acc * wy[ky]
+                            }
+                            part[dst_o + c] = clamp(acc.to_f32())
+                        }
+                    },
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `-local-contrast <radius>x<strength>`: boosts local contrast around a Gaussian mean.
+pub fn local_contrast(src: Image, radius: f64, strength_pct: f64) -> Image needs { std.tasks.Tasks } {
+    let rad = std.num.max(radius, 1.0)
+    let sigma = std.num.max(rad * 0.5, 0.5)
+    let blurred = blur(src, rad, sigma)
+    let gain = strength_pct / 100.0
+    let out = src.clone()
+    let cols = src.colours()
+    let ch = src.channels
+    let bv = blurred.data.view_of()
+    let n = src.w * src.h
+    for i in 0..n {
+        let o = i * ch
+        for c in 0..cols {
+            let v = out.data[o + c].to_f64()
+            let b = bv[o + c].to_f64()
+            out.data[o + c] = clamp((v + gain * (v - b)).to_f32())
+        }
+    }
+    out
+}
+
+/// `-selective-blur <radius>x<sigma>+<threshold>`: edge-preserving Gaussian blur.
+pub fn selective_blur(src: Image, radius_arg: f64, sigma_arg: f64, threshold: f64) -> Image needs { std.tasks.Tasks } {
+    let sigma = std.num.max(sigma_arg, 0.1)
+    let r = if radius_arg > 0.0 { radius_arg.to_u64() } else { std.f64.ceil(3.0 * sigma).to_u64() }
+    let rad = std.num.clamp(r, 1, 32)
+    let ksize = 2 * rad + 1
+    let kernel = Vec.filled<f64>(ksize * ksize, 0.0)
+    let inv2s2 = 1.0 / (2.0 * sigma * sigma)
+    for dy in 0..ksize {
+        let fy = dy.to_i64() - rad.to_i64()
+        for dx in 0..ksize {
+            let fx = dx.to_i64() - rad.to_i64()
+            kernel[dy * ksize + dx] = std.f64.exp(-(fx * fx + fy * fy).to_f64() * inv2s2)
+        }
+    }
+    let out = src.like(src.w, src.h)
+    let w = src.w
+    let h = src.h
+    let ch = src.channels
+    let cols = src.colours()
+    let sv = src.data.view_of()
+    let kv = kernel.view_of()
+    let stride = w * ch
+    let rows = rows_per(out.data.len(), stride)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { chunk_idx: u64, mut part: [f32] =>
+        let r_count = part.len() / stride
+        let y0 = chunk_idx * rows
+        for ry in 0..r_count {
+            let y = y0 + ry
+            for x in 0..w {
+                let co = (y * w + x) * ch
+                let dst_o = (ry * w + x) * ch
+                for c in 0..cols {
+                    let center = sv[co + c].to_f64()
+                    let sum: f64 = 0.0
+                    let wsum: f64 = 0.0
+                    for ky in 0..ksize {
+                        let sy = std.num.clamp(y.to_i64() + ky.to_i64() - rad.to_i64(), 0, (h - 1).to_i64()).to_u64()
+                        for kx in 0..ksize {
+                            let sx = std.num.clamp(x.to_i64() + kx.to_i64() - rad.to_i64(), 0, (w - 1).to_i64()).to_u64()
+                            let v = sv[(sy * w + sx) * ch + c].to_f64()
+                            if (v - center).abs() <= threshold {
+                                let kw = kv[ky * ksize + kx]
+                                sum += v * kw
+                                wsum += kw
+                            }
+                        }
+                    }
+                    part[dst_o + c] = if wsum > 0.0 { (sum / wsum).to_f32() } else { center.to_f32() }
+                }
+                if src.alpha { part[dst_o + ch - 1] = sv[co + ch - 1] }
+            }
+        }
+    }
+    out
+}
+
+/// `-clahe <width>x<height>{%}+<bins>+<clip>`: Contrast Limited Adaptive Histogram Equalization.
+pub fn clahe(src: Image, tile_w_arg: u64, tile_h_arg: u64, bins_arg: u64, clip_limit: f64) -> Image {
+    let w = src.w
+    let h = src.h
+    let tw = std.num.clamp(if tile_w_arg > 0 { tile_w_arg } else { std.num.max(w / 8, 8) }, 2, w)
+    let th = std.num.clamp(if tile_h_arg > 0 { tile_h_arg } else { std.num.max(h / 8, 8) }, 2, h)
+    let bins = std.num.clamp(if bins_arg > 0 { bins_arg } else { 128 }, 2, 256)
+    let nx = std.num.max((w + tw - 1) / tw, 1)
+    let ny = std.num.max((h + th - 1) / th, 1)
+
+    // Extract normalized luminance [0, 1] for each pixel.
+    let n = w * h
+    let lum = Vec.filled<f64>(n, 0.0)
+    let ch = src.channels
+    let is_gray = src.is_gray()
+    for i in 0..n {
+        let o = i * ch
+        let l = if is_gray { src.data[o].to_f64() } else { luma(src.data[o], src.data[o + 1], src.data[o + 2]) }
+        lum[i] = clamp_unit(l / 65535.0)
+    }
+
+    // Build clipped, redistributed CDFs per tile.
+    let cdfs = Vec.filled<f64>(nx * ny * bins, 0.0)
+    let bmax = (bins - 1).to_f64()
+    for ty in 0..ny {
+        let y0 = ty * th
+        let y1 = std.num.min(y0 + th, h)
+        for tx in 0..nx {
+            let x0 = tx * tw
+            let x1 = std.num.min(x0 + tw, w)
+            let hist = Vec.filled<u64>(bins, 0)
+            let count: u64 = 0
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let b = std.num.min((lum[y * w + x] * bmax + 0.5).to_u64(), bins - 1)
+                    hist[b] += 1
+                    count += 1
+                }
+            }
+            if count == 0 { continue }
+            let clip = if clip_limit > 0.0 {
+                std.num.max((clip_limit * count.to_f64() / bins.to_f64()).to_u64(), 1)
+            } else {
+                count
+            }
+            let excess: u64 = 0
+            for b in 0..bins {
+                if hist[b] > clip {
+                    excess += hist[b] - clip
+                    hist[b] = clip
+                }
+            }
+            let bonus = excess / bins
+            let rem = excess % bins
+            for b in 0..bins { hist[b] += bonus + (if b < rem { 1 } else { 0 }) }
+            let acc: u64 = 0
+            let base = (ty * nx + tx) * bins
+            let inv_c = 1.0 / count.to_f64()
+            for b in 0..bins {
+                acc += hist[b]
+                cdfs[base + b] = acc.to_f64() * inv_c
+            }
+        }
+    }
+
+    // Bilinearly interpolate tile CDFs for every pixel and rescale colour channels.
+    let out = src.clone()
+    let cv = cdfs.view_of()
+    for y in 0..h {
+        let fy = (y.to_f64() + 0.5) / th.to_f64() - 0.5
+        let ty0 = std.num.clamp(std.f64.floor(fy).to_i64(), 0, (ny - 1).to_i64()).to_u64()
+        let ty1 = std.num.min(ty0 + 1, ny - 1)
+        let wy = clamp_unit(fy - ty0.to_f64())
+        for x in 0..w {
+            let fx = (x.to_f64() + 0.5) / tw.to_f64() - 0.5
+            let tx0 = std.num.clamp(std.f64.floor(fx).to_i64(), 0, (nx - 1).to_i64()).to_u64()
+            let tx1 = std.num.min(tx0 + 1, nx - 1)
+            let wx = clamp_unit(fx - tx0.to_f64())
+            let idx = y * w + x
+            let old_l = lum[idx]
+            let b = std.num.min((old_l * bmax + 0.5).to_u64(), bins - 1)
+            let c00 = cv[(ty0 * nx + tx0) * bins + b]
+            let c10 = cv[(ty0 * nx + tx1) * bins + b]
+            let c01 = cv[(ty1 * nx + tx0) * bins + b]
+            let c11 = cv[(ty1 * nx + tx1) * bins + b]
+            let new_l = (c00 * (1.0 - wx) + c10 * wx) * (1.0 - wy) + (c01 * (1.0 - wx) + c11 * wx) * wy
+            let o = idx * ch
+            if is_gray {
+                out.data[o] = clamp((new_l * 65535.0).to_f32())
+            } else if old_l > 1e-6 {
+                let scale = new_l / old_l
+                for c in 0..3 { out.data[o + c] = clamp((out.data[o + c].to_f64() * scale).to_f32()) }
+            } else {
+                let v = clamp((new_l * 65535.0).to_f32())
+                for c in 0..3 { out.data[o + c] = v }
+            }
+        }
+    }
+    out
+}
+
+/// `-canny <radius>x<sigma>+<lower>%+<upper>%`: 5-stage Canny edge detector.
+pub fn canny(src: Image, radius: f64, sigma: f64, lower_frac: f64, upper_frac: f64) -> Image needs { std.tasks.Tasks } {
+    let g = src.clone()
+    g.to_space(.Gray)
+    g.drop_alpha()
+    let s = if sigma > 0.0 { sigma } else { 1.0 }
+    let r = if radius > 0.0 { radius } else { 0.0 }
+    let smooth = blur(g, r, s)
+    let w = smooth.w
+    let h = smooth.h
+    let n = w * h
+    let mag = Vec.filled<f64>(n, 0.0)
+    let dir = Vec.filled<u8>(n, 0)
+    let max_mag: f64 = 0.0
+    let sv = smooth.data.view_of()
+
+    for y in 0..h {
+        let ym = if y > 0 { y - 1 } else { 0 }
+        let yp = if y + 1 < h { y + 1 } else { h - 1 }
+        for x in 0..w {
+            let xm = if x > 0 { x - 1 } else { 0 }
+            let xp = if x + 1 < w { x + 1 } else { w - 1 }
+            let tl = sv[ym * w + xm].to_f64()
+            let tc = sv[ym * w + x].to_f64()
+            let tr = sv[ym * w + xp].to_f64()
+            let ml = sv[y * w + xm].to_f64()
+            let mr = sv[y * w + xp].to_f64()
+            let bl = sv[yp * w + xm].to_f64()
+            let bc = sv[yp * w + x].to_f64()
+            let br = sv[yp * w + xp].to_f64()
+            let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br
+            let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br
+            let m = std.f64.sqrt(gx * gx + gy * gy)
+            mag[y * w + x] = m
+            if m > max_mag { max_mag = m }
+            let ang = std.f64.atan2(gy, gx) * 180.0 / 3.141592653589793
+            let a = if ang < 0.0 { ang + 180.0 } else { ang }
+            dir[y * w + x] = if a < 22.5 || a >= 157.5 { 0 } else if a < 67.5 { 1 } else if a < 112.5 { 2 } else { 3 }
+        }
+    }
+
+    // Non-maximum suppression + double thresholding.
+    let lo_t = lower_frac * max_mag
+    let hi_t = upper_frac * max_mag
+    let state = Vec.filled<u8>(n, 0) // 0=none, 1=weak, 2=strong
+    let stack: Vec<u64> = []
+    for y in 1..std.num.max(h, 1) - 1 {
+        for x in 1..std.num.max(w, 1) - 1 {
+            let idx = y * w + x
+            let m = mag[idx]
+            if m < lo_t || m <= 0.0 { continue }
+            let n1: f64 = 0.0
+            let n2: f64 = 0.0
+            match dir[idx] {
+                0 => { n1 = mag[idx - 1]; n2 = mag[idx + 1] },
+                1 => { n1 = mag[(y - 1) * w + x - 1]; n2 = mag[(y + 1) * w + x + 1] },
+                2 => { n1 = mag[(y - 1) * w + x]; n2 = mag[(y + 1) * w + x] },
+                _ => { n1 = mag[(y - 1) * w + x + 1]; n2 = mag[(y + 1) * w + x - 1] },
+            }
+            if m >= n1 && m >= n2 {
+                if m >= hi_t {
+                    state[idx] = 2
+                    stack.push(idx)
+                } else {
+                    state[idx] = 1
+                }
+            }
+        }
+    }
+
+    // Hysteresis edge tracking.
+    while stack.len() > 0 {
+        let cur = stack.pop() ?? 0
+        let cx = cur % w
+        let cy = cur / w
+        for dy in 0..3 {
+            let ny = cy.to_i64() + dy.to_i64() - 1
+            if ny < 0 || ny >= h.to_i64() { continue }
+            for dx in 0..3 {
+                let nx = cx.to_i64() + dx.to_i64() - 1
+                if nx < 0 || nx >= w.to_i64() { continue }
+                let ni = ny.to_u64() * w + nx.to_u64()
+                if state[ni] == 1 {
+                    state[ni] = 2
+                    stack.push(ni)
+                }
+            }
+        }
+    }
+
+    let out = Image.blank(w, h, 1, false, 8)
+    for i in 0..n { out.data[i] = if state[i] == 2 { FULL } else { 0.0 } }
+    out
+}
+
+priv fn uf_find(mut parent: Vec<u64>, x0: u64) -> u64 {
+    let x = x0
+    while parent[x] != x {
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    }
+    x
+}
+
+/// `-connected-components <connectivity>`: labels connected regions (4- or 8-connected) with optional area threshold and mean-color output.
+pub fn connected_components(src: Image, conn: u64, fuzz: f64, area_threshold: u64, mean_color: bool) -> Image {
+    let w = src.w
+    let h = src.h
+    let n = w * h
+    let ch = src.channels
+    let cols = src.colours()
+    let sv = src.data.view_of()
+    let eight = conn >= 8
+    let parent = Vec.filled<u64>(n, 0)
+    for i in 0..n { parent[i] = i }
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x
+            let o = idx * ch
+            if x > 0 {
+                let lo = (idx - 1) * ch
+                if alike(sv[o..o + ch], cols, src.alpha, pixel_colour(sv[lo..lo + ch], src.alpha), fuzz) {
+                    let ra = uf_find(mut parent, idx)
+                    let rb = uf_find(mut parent, idx - 1)
+                    if ra != rb { parent[ra] = rb }
+                }
+            }
+            if y > 0 {
+                let uo = (idx - w) * ch
+                if alike(sv[o..o + ch], cols, src.alpha, pixel_colour(sv[uo..uo + ch], src.alpha), fuzz) {
+                    let ra = uf_find(mut parent, idx)
+                    let rb = uf_find(mut parent, idx - w)
+                    if ra != rb { parent[ra] = rb }
+                }
+                if eight && x > 0 {
+                    let ulo = (idx - w - 1) * ch
+                    if alike(sv[o..o + ch], cols, src.alpha, pixel_colour(sv[ulo..ulo + ch], src.alpha), fuzz) {
+                        let ra = uf_find(mut parent, idx)
+                        let rb = uf_find(mut parent, idx - w - 1)
+                        if ra != rb { parent[ra] = rb }
+                    }
+                }
+                if eight && x + 1 < w {
+                    let uro = (idx - w + 1) * ch
+                    if alike(sv[o..o + ch], cols, src.alpha, pixel_colour(sv[uro..uro + ch], src.alpha), fuzz) {
+                        let ra = uf_find(mut parent, idx)
+                        let rb = uf_find(mut parent, idx - w + 1)
+                        if ra != rb { parent[ra] = rb }
+                    }
+                }
+            }
+        }
+    }
+
+    // Compact roots to dense labels 0..num_labels.
+    let root_map = Map.new<u64, u64>()
+    let labels = Vec.filled<u64>(n, 0)
+    let areas: Vec<u64> = []
+    for i in 0..n {
+        let r = uf_find(mut parent, i)
+        let lbl = root_map.get(r) catch { std.NotFound { .. } => {
+            let id = areas.len()
+            root_map.insert(r, id)
+            areas.push(0)
+            id
+        } }
+        labels[i] = lbl
+        areas[lbl] += 1
+    }
+
+    // Merge components smaller than area_threshold into their largest adjacent component.
+    if area_threshold > 0 && areas.len() > 1 {
+        let remap = Vec.filled<u64>(areas.len(), 0)
+        for i in 0..areas.len() { remap[i] = i }
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x
+                let lbl = labels[idx]
+                if areas[lbl] >= area_threshold || remap[lbl] != lbl { continue }
+                let best = lbl
+                let best_area = areas[lbl]
+                if x > 0 && areas[labels[idx - 1]] > best_area { best = labels[idx - 1]; best_area = areas[best] }
+                if x + 1 < w && areas[labels[idx + 1]] > best_area { best = labels[idx + 1]; best_area = areas[best] }
+                if y > 0 && areas[labels[idx - w]] > best_area { best = labels[idx - w]; best_area = areas[best] }
+                if y + 1 < h && areas[labels[idx + w]] > best_area { best = labels[idx + w]; best_area = areas[best] }
+                remap[lbl] = best
+            }
+        }
+        for i in 0..n {
+            let l = labels[i]
+            while remap[l] != l { l = remap[l] }
+            labels[i] = l
+        }
+    }
+
+    let num_labels = areas.len()
+    if mean_color {
+        let sums = Vec.filled<f64>(num_labels * ch, 0.0)
+        let counts = Vec.filled<u64>(num_labels, 0)
+        for i in 0..n {
+            let l = labels[i]
+            counts[l] += 1
+            for c in 0..ch { sums[l * ch + c] += sv[i * ch + c].to_f64() }
+        }
+        let out = src.clone()
+        for i in 0..n {
+            let l = labels[i]
+            let inv = if counts[l] > 0 { 1.0 / counts[l].to_f64() } else { 1.0 }
+            for c in 0..ch { out.data[i * ch + c] = (sums[l * ch + c] * inv).to_f32() }
+        }
+        return out
+    }
+
+    let out = Image.blank(w, h, 1, false, 16)
+    for i in 0..n { out.data[i] = std.num.min(labels[i].to_f64(), 65535.0).to_f32() }
+    out
+}
+
+/// `compare -subimage-search`: slides `needle` across `haystack` and returns `(best_x, best_y, abs_rmse, norm_rmse)`.
+pub fn subimage_search(haystack: Image, needle: Image) -> (u64, u64, f64, f64) needs { std.tasks.Tasks } fails { Stop } {
+    if needle.w > haystack.w || needle.h > haystack.h {
+        fail Stop.Say("subimage must be no larger than the main image")
+    }
+    let a = haystack.clone()
+    let b = needle.clone()
+    a.to_space(.Srgb)
+    b.to_space(.Srgb)
+    a.to_colour()
+    b.to_colour()
+    a.drop_alpha()
+    b.drop_alpha()
+    let sw = a.w - b.w + 1
+    let sh = a.h - b.h + 1
+    let av = a.data.view_of()
+    let bv = b.data.view_of()
+    let aw = a.w
+    let bw = b.w
+    let bh = b.h
+    let row_best_err = Vec.filled<f64>(sh, 1.0e30)
+    let row_best_x = Vec.filled<u64>(sh, 0)
+    std.tasks.par_for_chunks_mut<f64>(mut row_best_err, 1) { sy: u64, mut part: [f64] =>
+        let best_e = 1.0e30
+        let best_x: u64 = 0
+        for sx in 0..sw {
+            let sse: f64 = 0.0
+            for ny in 0..bh {
+                let ao = ((sy + ny) * aw + sx) * 3
+                let bo = ny * bw * 3
+                for k in 0..bw * 3 {
+                    let d = av[ao + k].to_f64() - bv[bo + k].to_f64()
+                    sse += d * d
+                }
+                if sse >= best_e { break }
+            }
+            if sse < best_e {
+                best_e = sse
+                best_x = sx
+            }
+        }
+        part[0] = best_e
+        // Store best_x in a separate pass below if needed; wait — we compute it cleanly below.
+        let _ = best_x
+    }
+    let best_y: u64 = 0
+    let best_sse = row_best_err[0]
+    for sy in 1..sh {
+        if row_best_err[sy] < best_sse {
+            best_sse = row_best_err[sy]
+            best_y = sy
+        }
+    }
+    // Recover best_x on best_y.
+    let best_x: u64 = 0
+    let check_best = 1.0e30
+    for sx in 0..sw {
+        let sse: f64 = 0.0
+        for ny in 0..bh {
+            let ao = ((best_y + ny) * aw + sx) * 3
+            let bo = ny * bw * 3
+            for k in 0..bw * 3 {
+                let d = av[ao + k].to_f64() - bv[bo + k].to_f64()
+                sse += d * d
+            }
+            if sse >= check_best { break }
+        }
+        if sse < check_best {
+            check_best = sse
+            best_x = sx
+        }
+    }
+    let _ = row_best_x
+    let abs_rmse = std.f64.sqrt(best_sse / (bw * bh * 3).to_f64())
+    let norm_rmse = abs_rmse / 65535.0
+    (best_x, best_y, abs_rmse, norm_rmse)
+}

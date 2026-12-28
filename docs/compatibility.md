@@ -25,12 +25,10 @@ example in what `compare -metric AE` counts. Everything here ran on x86-64.
 These stop with an error:
 
 - **Formats:** reading PDF, PostScript, HEIC, AVIF, JPEG XL, camera raw and MIFF.
-- **Rarer operators:** `-liquid-rescale`, `-canny`, `-clahe`, `-connected-components`, `-fft`,
-  `-kuwahara`, `-local-contrast`, `-mask`, `-paint`, `-polaroid`, `-selective-blur`, `-shade`,
-  `-sketch`, `-spread`, and `compare -subimage-search`.
+- **Rarer operators:** `-liquid-rescale`, `-fft`, `-kuwahara`, `-paint`, `-polaroid`, `-shade`, `-sketch`, and `-spread`.
 - **Built-in pictures:** `rose:`, `logo:` and `plasma:`.
 
-These are accepted but do nothing: options about displays, logging and limits, and `-interpolate`,
+These are accepted but do nothing: options about displays, logging and limits, and
 `-quantize`, `-endian`, `-attenuate`, `-style`, `-weight` and `-stretch`. For a bold font,
 name it with `-font`.
 
