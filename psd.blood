@@ -102,7 +102,7 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
     psd_parse_resources(d, at, at + res_len, mut meta)
     at += res_len
 
-    // Layer and mask information section: a negative layer_count signals that the first extra channel is merged transparency.
+    // Layer and mask information section: a negative layer_count or Mtrn/Mt16/Mt32 block signals merged transparency.
     if at + 4 > d.len() { fail Stop.Say("truncated PSD layer section") }
     let lm_len = psd_u32(d, at)
     at += 4
@@ -113,6 +113,12 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
         if layer_info_len >= 2 && 4 + 2 <= lm_len {
             let raw_count = psd_u16(d, at + 4)
             if raw_count >= 0x8000 { merged_has_alpha = true }
+        }
+    }
+    if !merged_has_alpha && lm_len >= 8 {
+        let lm_end = at + lm_len
+        for tag in [b"8BIMMtrn", b"8BIMMt16", b"8BIMMt32", b"8B64Mtrn", b"8B64Mt16", b"8B64Mt32"] {
+            if std.bytes.find(d, at, lm_end, tag) < lm_end { merged_has_alpha = true }
         }
     }
     at += lm_len
