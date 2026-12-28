@@ -1,0 +1,132 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            archive: blood-0.0.25-linux-x86_64.tar.gz
+            sha256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            archive: blood-0.0.25-linux-arm64.tar.gz
+            sha256: 68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
+          - target: macos-arm64
+            os: macos-15
+            archive: blood-0.0.25-macos-arm64.tar.gz
+            sha256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Verify and install Blood 0.0.25
+        working-directory: ${{ runner.temp }}
+        env:
+          BLOOD_ARCHIVE: ${{ matrix.archive }}
+          BLOOD_SHA256: ${{ matrix.sha256 }}
+        run: |
+          check_sha() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c "$1"
+            else
+              shasum -a 256 -c "$1"
+            fi
+          }
+          curl --retry 3 -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.sh
+          printf '%s  %s\n' '274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3' 'install.sh' > install.sha256
+          check_sha install.sha256
+          curl --retry 3 -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.25/$BLOOD_ARCHIVE"
+          printf '%s  %s\n' "$BLOOD_SHA256" "$BLOOD_ARCHIVE" > SHA256SUMS.txt
+          check_sha SHA256SUMS.txt
+          sh install.sh --version 0.0.25 --archive "$BLOOD_ARCHIVE" --checksums SHA256SUMS.txt
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch dependencies and verify
+        run: |
+          blood pkg fetch
+          blood check
+          blood test
+
+      - name: Build release binary
+        run: |
+          mkdir -p dist
+          blood build --release bloodmagick.main -o dist/bloodmagick
+          ./dist/bloodmagick --version
+
+      - name: Package release archive
+        env:
+          TARGET: ${{ matrix.target }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          version="$REF_NAME"
+          if [ "$REF_TYPE" != "tag" ]; then
+            version="dev-$(printf '%.7s' "$GITHUB_SHA")"
+          fi
+          safe_version="${version//\//-}"
+          name="bloodmagick-${safe_version}-${TARGET}"
+          stage="dist/${name}"
+          mkdir -p "$stage"
+          cp dist/bloodmagick README.md LICENSE "$stage/"
+          cp -R LICENSES "$stage/"
+          tar -C dist -czf "dist/${name}.tar.gz" "$name"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bloodmagick-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            args=(--repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --generate-notes)
+            case "$RELEASE_TAG" in
+              *-*) args+=(--prerelease) ;;
+            esac
+            gh release create "$RELEASE_TAG" release-assets/* "${args[@]}"
+          fi
