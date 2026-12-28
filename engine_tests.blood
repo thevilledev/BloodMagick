@@ -159,3 +159,28 @@ test "vision operators: clahe, local-contrast, selective-blur, canny, connected-
         assert !tr.meta.pseudo_class && tr.meta.palette == 0
     }
 }
+
+test "composite and separate clear pseudo_class and palette" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let e = Engine {}
+        let base = solid(20, 20, parse_colour("red")?)
+        base.meta.pseudo_class = true
+        base.meta.palette = 32
+        let over = solid(8, 8, BLACK)
+        e.images.push(base.clone())
+        e.images.push(over)
+        assert e.operator("-composite", "", "")?
+        assert e.images.len() == 1
+        assert !e.images[0].meta.pseudo_class && e.images[0].meta.palette == 0
+        assert default_filter(e.images[0], Size { w: 10, h: 10 }) == .Lanczos
+
+        let e2 = Engine {}
+        e2.images.push(base)
+        assert e2.operator("-separate", "", "")?
+        assert e2.images.len() == 3
+        for img in e2.images {
+            assert !img.meta.pseudo_class && img.meta.palette == 0
+            assert default_filter(img, Size { w: 10, h: 10 }) == .Lanczos
+        }
+    }
+}

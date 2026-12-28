@@ -674,6 +674,8 @@ pub fn separate(img: Image, c0: Channels) -> Vec<Image> {
         for k in 0..g.data.len() { g.data[k] = img.data[k * img.channels + i] }
         g.page = img.page
         g.meta = img.meta.clone()
+        g.meta.pseudo_class = false
+        g.meta.palette = 0
         out.push(g)
     }
     out

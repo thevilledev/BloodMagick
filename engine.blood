@@ -205,6 +205,8 @@ priv fn lay_in_place(mut dst: Image, src0: Image, mask: Option<Image>, s: Settin
     let p = place(s.style.gravity, dst.w, dst.h, box_w, box_h, (g.x ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.x } else { 0 }), (g.y ?? 0.0).to_i64() + (if s.geometry.len() == 0 { src0.page.y } else { 0 }))
     let m = s.compose ?? .Over
     composite(mut dst, src, p.0, p.1, m, compose_args(m, s))
+    dst.meta.pseudo_class = false
+    dst.meta.palette = 0
     if mask is .Some(k) {
         // Where the mask is dark, the destination stays.
         let shade = k.clone()
