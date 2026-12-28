@@ -8,8 +8,8 @@ example in what `compare -metric AE` counts. Everything here ran on x86-64.
 
 | Part | What works |
 |---|---|
-| Read and write | PNG, JPEG, WebP, GIF (animated), TIFF, BMP, ICO, QOI, PNM, raw `rgb:` and `gray:`, `txt:` |
-| Read only | SVG |
+| Read and write | PNG, JPEG, WebP (animated), GIF (animated), TIFF, BMP, ICO, QOI, PNM, raw `rgb:` and `gray:`, `txt:` |
+| Read only | SVG, PSD |
 | Write only | PDF (one image a page), `info:`, `json:`, `histogram:` |
 | Made images | `xc:`, `gradient:`, `radial-gradient:`, `label:`, `caption:`, `pattern:checkerboard`, `hald:` |
 | Image lists | Parentheses, `-clone`, `-delete`, `-swap`, `-insert`, `mpr:`, `-write`, `file[0-3]`, `file[200x200]`, wildcards, stdin and stdout |
@@ -24,7 +24,7 @@ example in what `compare -metric AE` counts. Everything here ran on x86-64.
 
 These stop with an error:
 
-- **Formats:** reading PDF, PostScript, PSD, HEIC, AVIF, JPEG XL, camera raw and MIFF; animated WebP.
+- **Formats:** reading PDF, PostScript, HEIC, AVIF, JPEG XL, camera raw and MIFF.
 - **Rarer operators:** `-liquid-rescale`, `-canny`, `-clahe`, `-connected-components`, `-fft`,
   `-kuwahara`, `-local-contrast`, `-mask`, `-paint`, `-polaroid`, `-selective-blur`, `-shade`,
   `-sketch`, `-spread`, and `compare -subimage-search`.

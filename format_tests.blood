@@ -224,3 +224,84 @@ test "CMYK resize preserves black channel and alpha" {
         assert (out.data[4] - 40000.0).abs() < 5.0
     }
 }
+
+test "animated WebP lossless and lossy round-trip" {
+    provide { std.tasks.PoolTasks } {
+        let f1 = Image.blank(16, 16, 4, true, 8)
+        f1.meta.delay = 10
+        f1.meta.loops = 3
+        f1.meta.dispose = .Background
+        for i in 0..256 {
+            f1.data[i * 4] = FULL
+            f1.data[i * 4 + 1] = 0.0
+            f1.data[i * 4 + 2] = 0.0
+            f1.data[i * 4 + 3] = 156.0 * 257.0
+        }
+        let f2 = Image.blank(16, 16, 4, true, 8)
+        f2.meta.delay = 25
+        f2.meta.dispose = .None
+        for i in 0..256 {
+            f2.data[i * 4] = 0.0
+            f2.data[i * 4 + 1] = FULL
+            f2.data[i * 4 + 2] = 0.0
+            f2.data[i * 4 + 3] = FULL
+        }
+        let raw_ll = encode_webp_anim([f1.clone(), f2.clone()], 90, true)?
+        let dec_ll = decode_webp_all(raw_ll)?
+        assert dec_ll.len() == 2
+        assert dec_ll[0].meta.delay == 10
+        assert dec_ll[0].meta.loops == 3
+        assert dec_ll[0].meta.dispose == .Background
+        assert dec_ll[1].meta.delay == 25
+        assert worst(dec_ll[0], f1) == 0.0
+        assert worst(dec_ll[1], f2) == 0.0
+
+        let raw_lossy = encode_webp_anim([f1.clone(), f2.clone()], 85, false)?
+        let dec_lossy = decode_webp_all(raw_lossy)?
+        assert dec_lossy.len() == 2
+        assert dec_lossy[0].meta.delay == 10
+        assert worst(dec_lossy[0], f1) < 16.0
+        assert worst(dec_lossy[1], f2) < 16.0
+    }
+}
+
+test "PSD raw RGB and PackBits CMYK decoding" {
+    // Build a minimal 2x1 8-bit Raw RGB PSD file.
+    let psd: Vec<u8> = b"8BPS"
+    psd.push_bytes([0u8, 1, 0, 0, 0, 0, 0, 0]) // version 1 + reserved
+    psd.push_bytes([0u8, 3]) // 3 channels
+    psd.push_bytes([0u8, 0, 0, 1]) // h = 1
+    psd.push_bytes([0u8, 0, 0, 2]) // w = 2
+    psd.push_bytes([0u8, 8]) // 8-bit
+    psd.push_bytes([0u8, 3]) // RGB
+    psd.push_bytes([0u8, 0, 0, 0]) // color mode len = 0
+    psd.push_bytes([0u8, 0, 0, 0]) // resources len = 0
+    psd.push_bytes([0u8, 0, 0, 0]) // layer/mask len = 0
+    psd.push_bytes([0u8, 0]) // raw compression
+    // Planar R, G, B for pixels (255, 0, 128) and (0, 255, 64)
+    psd.push_bytes([255u8, 0, 0, 255, 128, 64])
+    let img = decode_psd(psd)?
+    assert img.w == 2 && img.h == 1 && img.channels == 3 && img.space == .Srgb
+    assert (img.data[0] - FULL).abs() < 1.0 && img.data[1] < 1.0 && (img.data[2] - 128.0 * 257.0).abs() < 1.0
+    assert img.data[3] < 1.0 && (img.data[4] - FULL).abs() < 1.0 && (img.data[5] - 64.0 * 257.0).abs() < 1.0
+
+    // Build a 2x1 8-bit PackBits RLE CMYK PSD (pure cyan in PSD = C=0, M=255, Y=255, K=255).
+    let cmyk: Vec<u8> = b"8BPS"
+    cmyk.push_bytes([0u8, 1, 0, 0, 0, 0, 0, 0])
+    cmyk.push_bytes([0u8, 4]) // 4 channels
+    cmyk.push_bytes([0u8, 0, 0, 1]) // h = 1
+    cmyk.push_bytes([0u8, 0, 0, 2]) // w = 2
+    cmyk.push_bytes([0u8, 8]) // 8-bit
+    cmyk.push_bytes([0u8, 4]) // CMYK
+    cmyk.push_bytes([0u8, 0, 0, 0])
+    cmyk.push_bytes([0u8, 0, 0, 0])
+    cmyk.push_bytes([0u8, 0, 0, 0])
+    cmyk.push_bytes([0u8, 1]) // PackBits RLE
+    // Row byte counts: 4 planes * 1 row, each 2 bytes long (repeat header 0xFF + byte)
+    cmyk.push_bytes([0u8, 2, 0, 2, 0, 2, 0, 2])
+    // C=0 (100% ink), M=255 (0%), Y=255 (0%), K=255 (0%)
+    cmyk.push_bytes([0xFFu8, 0, 0xFF, 255, 0xFF, 255, 0xFF, 255])
+    let cimg = decode_psd(cmyk)?
+    assert cimg.space == .Cmyk && cimg.channels == 4
+    assert (cimg.data[0] - FULL).abs() < 1.0 && cimg.data[1] < 1.0 && cimg.data[2] < 1.0 && cimg.data[3] < 1.0
+}
