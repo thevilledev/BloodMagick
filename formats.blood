@@ -536,6 +536,7 @@ priv fn keeps_cmyk(kind: str) -> bool {
 }
 
 priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
+    if has_incompatible_icc(img) { return false }
     let ok_space = img.space == .Srgb || img.space == .Gray || (img.space == .Cmyk && keeps_cmyk(kind))
     if !ok_space || s.kind.len() > 0 { return false }
     if s.depth > 0 && img.depth != (if s.depth > 8 { 16 } else { 8 }) { return false }
