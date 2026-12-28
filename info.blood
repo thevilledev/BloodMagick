@@ -183,7 +183,7 @@ priv fn shown_name(c: Colour, img: Image) -> str {
     call_colour(c, img)
 }
 
-priv fn list_space(img: Image) -> str { match img.space { .Srgb => "srgb", .Gray => "gray", .Linear => "rgb", .LinearGray => "lineargray", .Hsl => "hsl", .Hsb => "hsb", .Lab => "cielab", .Xyz => "xyz", .YCbCr => "ycbcr" } }
+priv fn list_space(img: Image) -> str { match img.space { .Srgb => "srgb", .Gray => "gray", .Linear => "rgb", .LinearGray => "lineargray", .Hsl => "hsl", .Hsb => "hsb", .Lab => "cielab", .Xyz => "xyz", .YCbCr => "ycbcr", .Cmyk => "cmyk" } }
 
 /// `txt:`: one line per pixel.
 pub fn pixel_list(img: Image, s: Settings) -> str {

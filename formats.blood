@@ -45,6 +45,7 @@ pub struct Settings {
     pub seed: u64 = 1
     pub path: str = ""
     pub quiet: bool = false
+    pub intent: incantation.icc.Intent = .Perceptual
 }
 
 pub fn Settings.define(s: Settings, key: str) -> str {
@@ -517,8 +518,13 @@ pub fn scene_name(path: str, n: u64, force: bool) -> str {
 
 /// The image as it can be stored: in sRGB, and as `-type`, `-colorspace` and `-depth` ask.
 /// Whether a format stores an image without a change of colour model, for which `ready` would copy it.
+priv fn keeps_cmyk(kind: str) -> bool {
+    kind == "tif" || kind == "tiff" || kind == "ptif"
+}
+
 priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
-    if !(img.space == .Srgb || img.space == .Gray) || s.kind.len() > 0 { return false }
+    let ok_space = img.space == .Srgb || img.space == .Gray || (img.space == .Cmyk && keeps_cmyk(kind))
+    if !ok_space || s.kind.len() > 0 { return false }
     if s.depth > 0 && img.depth != (if s.depth > 8 { 16 } else { 8 }) { return false }
     match kind {
         "jpg" | "jpeg" | "jpe" | "pjpeg" | "jfif" | "bmp2" | "bmp3" | "png24" | "png48" => !img.alpha, "bmp" | "dib" => !img.alpha || !img.opaque(),
@@ -528,7 +534,22 @@ priv fn is_ready(img: Image, s: Settings, kind: str) -> bool {
 
 priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Tasks } {
     let img = img0.clone()
-    if !(img.space == .Srgb || img.space == .Gray) { img.to_space(if img.is_gray() { .Gray } else { .Srgb }) }
+    let ok_space = img.space == .Srgb || img.space == .Gray || (img.space == .Cmyk && keeps_cmyk(kind))
+    if !ok_space {
+        if img.space == .Cmyk && img.meta.icc.len() > 0 {
+            let srgb = incantation.icc.encode_srgb_icc()
+            let src_icc = img.meta.icc.clone()
+            let converted = try { apply_icc_transform(mut img, src_icc, srgb, s.intent)?; true } catch { Stop.Say(_) => false }
+            if converted {
+                img.meta.icc = srgb
+            } else {
+                img.to_space(.Srgb)
+                img.meta.icc = []
+            }
+        } else {
+            img.to_space(if img.is_gray() { .Gray } else { .Srgb })
+        }
+    }
     if s.depth > 0 { img.depth = if s.depth > 8 { 16 } else { 8 } }
     match std.text.ascii_lower_str(s.kind) {
         "grayscale" => { img.to_space(.Gray); img.drop_alpha() },

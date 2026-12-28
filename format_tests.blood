@@ -153,3 +153,74 @@ test "cyclic TIFF IFD stops after one page" {
     let pages = decode_tiff(raw)?
     assert pages.len() == 1
 }
+
+test "CMYK colorspace and TIFF round-trip" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(4, 3, 3, false, 8)
+        // Pure cyan (0, 255, 255) -> CMYK (1, 0, 0, 0)
+        img.data[0] = 0.0
+        img.data[1] = FULL
+        img.data[2] = FULL
+        // Pure red (255, 0, 0) -> CMYK (0, 1, 1, 0)
+        img.data[3] = FULL
+        img.data[4] = 0.0
+        img.data[5] = 0.0
+        img.to_space(.Cmyk)
+        assert img.space == .Cmyk
+        assert img.channels == 4
+        assert (img.data[0] - FULL).abs() < 1.0 && img.data[1] < 1.0 && img.data[2] < 1.0 && img.data[3] < 1.0
+
+        let raw = encode_tiff([img], .Zip)
+        let back = decode_tiff(raw)?
+        assert back.len() == 1
+        assert back[0].space == .Cmyk
+        assert back[0].channels == 4
+        back[0].to_space(.Srgb)
+        assert back[0].space == .Srgb
+        assert back[0].channels == 3
+        assert back[0].data[0] < 300.0 && (back[0].data[1] - FULL).abs() < 300.0 && (back[0].data[2] - FULL).abs() < 300.0
+        assert (back[0].data[3] - FULL).abs() < 300.0 && back[0].data[4] < 300.0 && back[0].data[5] < 300.0
+    }
+}
+
+test "ICC profile transform sRGB to Display P3 and back" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(2, 2, 4, true, 8)
+        // Pure sRGB green with alpha = 12345
+        img.data[0] = 0.0
+        img.data[1] = FULL
+        img.data[2] = 0.0
+        img.data[3] = 12345.0
+        let srgb = incantation.icc.encode_srgb_icc()
+        let p3 = incantation.icc.encode_display_p3_icc()
+        apply_icc_transform(mut img, srgb, p3, .RelativeColorimetric)?
+        assert img.space == .Srgb
+        assert img.data[3] == 12345.0
+        // sRGB green (0, 1, 0) in Display P3 has R ~ 0.458 * 65535 ~ 30000
+        assert img.data[0] > 28000.0 && img.data[0] < 32000.0
+        apply_icc_transform(mut img, p3, srgb, .RelativeColorimetric)?
+        assert img.data[0] < 500.0
+        assert (img.data[1] - FULL).abs() < 500.0
+        assert img.data[3] == 12345.0
+    }
+}
+
+test "CMYK resize preserves black channel and alpha" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(8, 8, 5, true, 8)
+        img.space = .Cmyk
+        for i in 0..64 {
+            img.data[i * 5] = 0.0
+            img.data[i * 5 + 1] = 0.0
+            img.data[i * 5 + 2] = 0.0
+            img.data[i * 5 + 3] = 32768.0
+            img.data[i * 5 + 4] = 40000.0
+        }
+        let out = resize_fast(img, 4, 4, .Mitchell)
+        assert out.space == .Cmyk
+        assert out.channels == 5
+        assert out.alpha
+        assert (out.data[3] - 32768.0).abs() < 5.0
+        assert (out.data[4] - 40000.0).abs() < 5.0
+    }
+}

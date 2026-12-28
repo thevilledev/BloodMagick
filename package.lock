@@ -27,6 +27,15 @@ Lock {
       path: "pkg/deflate"
     }
     LockedDep {
+      name: "incantation.icc"
+      url: "https://github.com/thevilledev/blood-incantation.git"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "d64daa90646ba2b9664a388fe243c7d8ec546bb9"
+      hash: "blake3:2196f5d39bb541ae9154d1aabb4b78420f94acec72255665f884706c6ea52b25"
+      path: "pkg/icc"
+    }
+    LockedDep {
       name: "incantation.jpeg"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.1.0"

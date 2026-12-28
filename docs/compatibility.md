@@ -25,14 +25,13 @@ example in what `compare -metric AE` counts. Everything here ran on x86-64.
 These stop with an error:
 
 - **Formats:** reading PDF, PostScript, PSD, HEIC, AVIF, JPEG XL, camera raw and MIFF; animated WebP.
-- **Colour management:** CMYK, and converting between two ICC profiles. Attaching or removing one works.
 - **Rarer operators:** `-liquid-rescale`, `-canny`, `-clahe`, `-connected-components`, `-fft`,
   `-kuwahara`, `-local-contrast`, `-mask`, `-paint`, `-polaroid`, `-selective-blur`, `-shade`,
   `-sketch`, `-spread`, and `compare -subimage-search`.
 - **Built-in pictures:** `rose:`, `logo:` and `plasma:`.
 
 These are accepted but do nothing: options about displays, logging and limits, and `-interpolate`,
-`-quantize`, `-endian`, `-intent`, `-attenuate`, `-style`, `-weight` and `-stretch`. For a bold font,
+`-quantize`, `-endian`, `-attenuate`, `-style`, `-weight` and `-stretch`. For a bold font,
 name it with `-font`.
 
 ## Known differences
