@@ -1,0 +1,616 @@
+/// Operations that look at a pixel's neighbours: blur, sharpen, edges, morphology and statistics.
+/// Kernels follow ImageMagick's MagickCore/morphology.c, effect.c and gem.c.
+///
+/// A Gaussian over a square is the product of two one-dimensional ones, so every Gaussian here runs
+/// as a row pass and a column pass, including those ImageMagick does in two dimensions.
+namespace bloodmagick
+
+priv const EPS: f64 = 0.000000000001
+
+/// `GetOptimalKernelWidth1D` and `2D`: wide enough that what is cut off can't change a sample.
+priv fn kernel_radius(radius: f64, sigma0: f64, square: bool) -> u64 {
+    if radius > EPS { return std.f64.ceil(radius).to_u64() }
+    let sigma = std.num.max(sigma0.abs(), EPS)
+    if sigma <= EPS { return 1 }
+    let alpha = 1.0 / (2.0 * sigma * sigma)
+    let j: u64 = 2
+    loop {
+        let sum: f64 = 1.0
+        for i in 1..j + 1 { sum += 2.0 * std.f64.exp(-(i * i).to_f64() * alpha) }
+        let edge = std.f64.exp(-(j * j).to_f64() * alpha)
+        // In two dimensions the test looks at the end of an axis of the square.
+        let v = if square { edge / (sum * sum) } else { edge / sum }
+        if v < 1.0 / 65535.0 || v < EPS { break j - 1 }
+        j += 1
+    }
+}
+
+/// The `-blur` kernel, sampled three times per pixel.
+priv fn blur_kernel(radius: f64, sigma: f64) -> Vec<f32> {
+    let r = kernel_radius(radius, sigma, false)
+    let width = r * 2 + 1
+    let raw = Vec.filled<f64>(width, 0.0)
+    if sigma.abs() <= EPS {
+        raw[r] = 1.0
+    } else {
+        let s = sigma.abs() * 3.0
+        let alpha = 1.0 / (2.0 * s * s)
+        let v = (width * 3 - 1) / 2
+        for i in 0..v * 2 + 1 {
+            let u = i.to_f64() - v.to_f64()
+            raw[i / 3] = raw[i / 3] + std.f64.exp(-u * u * alpha)
+        }
+    }
+    normalised(raw)
+}
+
+/// The kernel of `-gaussian-blur`, sampled once per pixel.
+priv fn gauss_kernel(radius: f64, sigma: f64) -> Vec<f32> {
+    let r = kernel_radius(radius, sigma, true)
+    let raw: Vec<f64> = []
+    let s = std.num.max(sigma.abs(), EPS)
+    for i in 0..r * 2 + 1 {
+        let u = i.to_f64() - r.to_f64()
+        raw.push(std.f64.exp(-u * u / (2.0 * s * s)))
+    }
+    normalised(raw)
+}
+
+priv fn normalised(v: Vec<f64>) -> Vec<f32> {
+    let sum: f64 = 0.0
+    for x in v { sum += x }
+    let out = Vec.with_capacity<f32>(v.len())
+    for x in v { out.push((x / sum).to_f32()) }
+    out
+}
+
+@derive(Copy) priv struct Premultiply {}
+impl Pixel for Premultiply {
+    @inline fn apply(_k: Self, mut p: [f32]) {
+        let n = p.len() - 1
+        let a = p[n] / FULL
+        for c in 0..n { p[c] = p[c] * a }
+    }
+}
+@derive(Copy) priv struct Unpremultiply {}
+impl Pixel for Unpremultiply {
+    @inline fn apply(_k: Self, mut p: [f32]) {
+        let n = p.len() - 1
+        let a = p[n]
+        if a <= 0.0 { return }
+        let k = FULL / a
+        for c in 0..n { p[c] = p[c] * k }
+    }
+}
+
+/// Which samples lie beyond the edge: the nearest one inside.
+@inline priv fn edge(i: i64, n: u64) -> u64 { std.num.clamp(i, 0, n.to_i64() - 1).to_u64() }
+
+@inline(never) priv fn row_pass(padded: [f32], k: [f32], ch: u64, mut out: [f32]) {
+    let n = out.len()
+    let x: u64 = 0
+    while x + 32 <= n {
+        let a = std.simd.f32x8.splat(0.0)
+        let b = a
+        let c = a
+        let d = a
+        let at = x
+        for j in 0..k.len() {
+            let w = std.simd.f32x8.splat(k[j])
+            let r = padded[at..at + 32]
+            a = a + w * std.simd.f32x8.load_slice(r, 0)
+            b = b + w * std.simd.f32x8.load_slice(r, 8)
+            c = c + w * std.simd.f32x8.load_slice(r, 16)
+            d = d + w * std.simd.f32x8.load_slice(r, 24)
+            at += ch
+        }
+        std.simd.f32x8.store_slice(a, mut out, x)
+        std.simd.f32x8.store_slice(b, mut out, x + 8)
+        std.simd.f32x8.store_slice(c, mut out, x + 16)
+        std.simd.f32x8.store_slice(d, mut out, x + 24)
+        x += 32
+    }
+    while x < n {
+        let s: f32 = 0.0
+        for j in 0..k.len() { s += k[j] * padded[x + j * ch] }
+        out[x] = s
+        x += 1
+    }
+}
+
+/// Convolves rows with `kx` and columns with `ky`; an empty kernel skips that pass. Channels with
+/// `false` in `use_ch` come back unchanged.
+pub fn separable(src: Image, kx: Vec<f32>, ky: Vec<f32>) -> Image needs { std.tasks.Tasks } {
+    let img = src.clone()
+    if img.alpha { par_pixels(mut img, Premultiply {}) }
+    let ch = img.channels
+    let stride = img.w * ch
+    let w = img.w
+    let h = img.h
+    let rows = rows_per(img.data.len() * std.num.max(1, kx.len() / 8), stride)
+    if kx.len() > 1 {
+        let r = kx.len() / 2
+        std.tasks.par_for_chunks_mut<f32>(mut img.data, rows * stride) { _i: u64, mut part: [f32] =>
+            let padded = Vec.filled<f32>(stride + r * 2 * ch, 0.0)
+            each_row(mut part, stride, 0) { _y: u64, mut row: [f32] =>
+                for x in 0..r {
+                    for c in 0..ch {
+                        padded[x * ch + c] = row[c]
+                        padded[(r + w + x) * ch + c] = row[(w - 1) * ch + c]
+                    }
+                }
+                let _ = std.slice.copy_from(mut padded.slice_mut(r * ch, r * ch + stride), row)
+                row_pass(padded, kx, ch, mut row)
+            }
+        }
+    }
+    if ky.len() > 1 {
+        let out = Vec.filled<f32>(img.data.len(), 0.0)
+        let r = (ky.len() / 2).to_i64()
+        let s = img.data.view_of()
+        std.tasks.par_for_chunks_mut<f32>(mut out, rows * stride) { i: u64, mut part: [f32] =>
+            each_row(mut part, stride, i * rows) { y: u64, mut row: [f32] =>
+                column_pass(s, stride, h, y.to_i64() - r, ky, mut row)
+            }
+        }
+        img.data = out
+    }
+    if img.alpha { par_pixels(mut img, Unpremultiply {}) }
+    img
+}
+
+@inline(never) priv fn column_pass(s: [f32], stride: u64, h: u64, top: i64, k: [f32], mut out: [f32]) {
+    // Work in stretches that stay in the first-level cache.
+    let from: u64 = 0
+    while from < stride {
+        let n = std.num.min(2048, stride - from)
+        for x in from..from + n { out[x] = 0.0 }
+        for j in 0..k.len() {
+            let at = edge(top + j.to_i64(), h) * stride + from
+            add_scaled(s[at..at + n], k[j], mut out[from..from + n])
+        }
+        from += n
+    }
+}
+
+@inline priv fn add_scaled(r: [f32], w: f32, mut o: [f32]) requires r.len() == o.len() {
+    for x in 0..o.len() { o[x] = o[x] + r[x] * w }
+}
+
+/// Puts back the channels that `-channel` leaves out.
+pub fn keep_channels(mut out: Image, src: Image, c: Channels) {
+    if !c.named || out.channels != src.channels || out.data.len() != src.data.len() { return }
+    let n = src.colours()
+    for i in 0..out.data.len() { if !c.has(i % src.channels, n) { out.data[i] = src.data[i] } }
+}
+
+pub fn blur(src: Image, radius: f64, sigma: f64) -> Image needs { std.tasks.Tasks } {
+    let k = blur_kernel(radius, sigma)
+    separable(src, k, k)
+}
+
+pub fn gaussian_blur(src: Image, radius: f64, sigma: f64) -> Image needs { std.tasks.Tasks } {
+    let k = gauss_kernel(radius, sigma)
+    separable(src, k, k)
+}
+
+/// `a * p + b * q` for each sample, in place of `p`.
+priv fn mix(mut p: Image, a: f32, q: Image, b: f32, alpha_too: bool) needs { std.tasks.Tasks } {
+    let stride = p.w * p.channels
+    let rows = rows_per(p.data.len(), stride)
+    let ch = p.channels
+    let skip = p.alpha && !alpha_too
+    let s = q.data.view_of()
+    std.tasks.par_for_chunks_mut<f32>(mut p.data, rows * stride) { i: u64, mut part: [f32] =>
+        let r = s[i * rows * stride..i * rows * stride + part.len()]
+        for x in 0..part.len() { if !(skip && x % ch == ch - 1) { part[x] = part[x] * a + r[x] * b } }
+    }
+}
+
+/// `-sharpen`. ImageMagick's two-dimensional kernel is a weighted difference of the image and a
+/// Gaussian blur of it.
+pub fn sharpen(src: Image, radius: f64, sigma: f64) -> Image needs { std.tasks.Tasks } {
+    let k = gauss_kernel(radius, sigma)
+    let soft = separable(src, k, k)
+    let mid = k[k.len() / 2].to_f64()
+    // With the total weight as 1, the centre tap has weight mid².
+    let g0 = mid * mid
+    let total = 1.0 + g0
+    let out = src.clone()
+    mix(mut out, ((2.0 + g0) / total).to_f32(), soft, (-1.0 / total).to_f32(), true)
+    par_pixels(mut out, ClampAll {})
+    out
+}
+
+@derive(Copy) priv struct ClampAll {}
+impl Pixel for ClampAll { @inline fn apply(_k: Self, mut p: [f32]) { for c in 0..p.len() { p[c] = clamp(p[c]) } } }
+
+/// `-unsharp`: adds `gain` times what a blur removes, where that is more than `threshold`.
+pub fn unsharp(src: Image, radius: f64, sigma: f64, gain: f64, threshold: f64) -> Image needs { std.tasks.Tasks } {
+    let soft = blur(src, radius, sigma)
+    let out = src.clone()
+    let stride = out.w * out.channels
+    let rows = rows_per(out.data.len(), stride)
+    let s = soft.data.view_of()
+    let g = gain.to_f32()
+    let t = (threshold * 65535.0).to_f32()
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        let r = s[i * rows * stride..i * rows * stride + part.len()]
+        for x in 0..part.len() {
+            let d = part[x] - r[x]
+            let big = 2.0 * d.abs() >= t
+            part[x] = clamp(if big { part[x] + g * d } else { part[x] })
+        }
+    }
+    out
+}
+
+/// `-edge`: how much each pixel differs from the sum of its square neighbourhood.
+pub fn edge_detect(src: Image, radius: f64) -> Image needs { std.tasks.Tasks } {
+    let r = kernel_radius(radius, 0.5, false)
+    let w = r * 2 + 1
+    let k = Vec.filled<f32>(w, 1.0)
+    let sum = separable(src, k, k)
+    let out = src.clone()
+    mix(mut out, (w * w).to_f32(), sum, -1.0, false)
+    par_pixels(mut out, ClampAll {})
+    out
+}
+
+pub fn charcoal(src: Image, radius: f64, sigma: f64) -> Image needs { std.tasks.Tasks } {
+    let out = blur(edge_detect(src, radius), radius, sigma)
+    normalize(mut out, Channels {})
+    apply_tone(mut out, Tone.Negate, Channels {}, false)
+    out.to_space(.Gray)
+    out
+}
+
+/// A two-dimensional kernel. NaN marks places that don't take part.
+pub struct Kernel { pub w: u64, pub h: u64, pub x: u64, pub y: u64, pub v: Vec<f64> }
+
+priv fn shape_kernel(name: str, args: Vec<Num>) -> Option<Kernel> {
+    let a0 = if args.len() > 0 { args[0].v } else { 0.0 }
+    let nan = std.f64.NAN
+    if name == "rectangle" {
+        let w = if a0 >= 1.0 { a0.to_u64() } else { 3 }
+        let h = if args.len() > 1 { args[1].v.to_u64() } else { w }
+        return .Some(Kernel { w: w, h: h, x: (w - 1) / 2, y: (h - 1) / 2, v: Vec.filled<f64>(w * h, 1.0) })
+    }
+    let r: f64 = if a0 > 0.0 { a0 } else { match name { "disk" => 4.3, "octagon" => 3.0, "plus" | "cross" => 2.0, _ => 1.0 } }
+    let n = r.to_u64()
+    let w = n * 2 + 1
+    let v = Vec.with_capacity<f64>(w * w)
+    for y in 0..w {
+        for x in 0..w {
+            let dx = (x.to_f64() - n.to_f64()).abs()
+            let dy = (y.to_f64() - n.to_f64()).abs()
+            let on = match name {
+                "square" => true,
+                "diamond" => dx + dy <= n.to_f64(),
+                "octagon" => dx + dy <= (n + n / 2).to_f64(),
+                "disk" => dx * dx + dy * dy <= r * r,
+                "plus" => dx == 0.0 || dy == 0.0,
+                "cross" => dx == dy,
+                _ => { return .None },
+            }
+            v.push(if on { 1.0 } else { nan })
+        }
+    }
+    .Some(Kernel { w: w, h: w, x: n, y: n, v: v })
+}
+
+/// Reads `Disk:3`, `3x3: 0,1,0 ...`, `Gaussian:0x2`, `Laplacian:0` or a plain list of numbers.
+pub fn parse_kernel(text: str) -> Kernel fails { Stop } {
+    let t = std.text.ascii_lower_str(text.trim())
+    let colon = t.find(":") ?? t.len()
+    let head = t[0..colon].clone()
+    let rest = if colon < t.len() { t[colon + 1..t.len()].clone() } else { "" }
+    if shape_kernel(head, numbers(rest)) is .Some(k) { return k }
+    if head == "gaussian" || head == "blur" {
+        let a = numbers(rest)
+        let k = gauss_kernel(if a.len() > 0 { a[0].v } else { 0.0 }, if a.len() > 1 { a[1].v } else { 1.0 })
+        let n = k.len()
+        let v: Vec<f64> = []
+        if head == "blur" {
+            for x in k { v.push(x.to_f64()) }
+            return Kernel { w: n, h: 1, x: n / 2, y: 0, v: v }
+        }
+        for y in k { for x in k { v.push(x.to_f64() * y.to_f64()) } }
+        return Kernel { w: n, h: n, x: n / 2, y: n / 2, v: v }
+    }
+    let fixed = match head {
+        "laplacian" => "3: -1,-1,-1 -1,8,-1 -1,-1,-1", "sobel" => "3: 1,0,-1 2,0,-2 1,0,-1", "prewitt" => "3: 1,0,-1 1,0,-1 1,0,-1",
+        "roberts" => "3: 0,0,0 1,-1,0 0,0,0", _ => "",
+    }
+    if fixed.len() > 0 { return parse_kernel(fixed)? }
+    let size = numbers(head)
+    let v: Vec<f64> = []
+    let body = if colon < t.len() { rest } else { t }
+    let words: [u8] = body
+    let i: u64 = 0
+    while i < words.len() {
+        while i < words.len() && (words[i] == ' ' || words[i] == ',' || words[i] == 10) { i += 1 }
+        let from = i
+        while i < words.len() && !(words[i] == ' ' || words[i] == ',' || words[i] == 10) { i += 1 }
+        if from == i { break }
+        let one_word = body[from..i].clone()
+        v.push(if one_word == "-" || one_word == "nan" { std.f64.NAN } else {
+            std.num.parse_f64(one_word) catch { std.Malformed => { fail Stop.Say("unable to parse kernel '$text'") } }
+        })
+    }
+    if v.len() == 0 { fail Stop.Say("unable to parse kernel '$text'") }
+    let side = (std.f64.sqrt(v.len().to_f64()) + 0.5).to_u64()
+    let w = if colon < t.len() && size.len() > 0 { size[0].v.to_u64() } else { side }
+    let h = if colon < t.len() && size.len() > 1 { size[1].v.to_u64() } else { w }
+    if w == 0 || h == 0 || w * h != v.len() { fail Stop.Say("unable to parse kernel '$text'") }
+    Kernel { w: w, h: h, x: (w - 1) / 2, y: (h - 1) / 2, v: v }
+}
+
+priv fn kernel_total(k: Kernel) -> f64 {
+    let total: f64 = 0.0
+    for v in k.v { if !std.f64.is_nan(v) { total += v } }
+    total
+}
+
+/// `-define convolve:scale`: a factor such as `2` or `50%`, after `!` has divided the kernel by its
+/// sum, or by the sum of its positive values if it adds up to nothing.
+pub fn scale_kernel(k0: Kernel, text: str) -> Kernel {
+    let k = Kernel { w: k0.w, h: k0.h, x: k0.x, y: k0.y, v: k0.v.clone() }
+    let n = numbers(text)
+    let f = if n.len() > 0 { if text.contains("%") { n[0].v / 100.0 } else { n[0].v } } else { 1.0 }
+    if text.contains("!") {
+        let total = kernel_total(k)
+        if total.abs() < EPS {
+            total = 0.0
+            for v in k.v { if !std.f64.is_nan(v) && v > 0.0 { total += v } }
+        }
+        f = f * reciprocal(total.abs())
+    }
+    for i in 0..k.v.len() { k.v[i] = k.v[i] * f }
+    k
+}
+
+/// `-convolve` and `-morphology Convolve`. `scale` divides by the sum of the kernel.
+pub fn convolve(src: Image, k: Kernel, scale: bool) -> Image needs { std.tasks.Tasks } {
+    let total = kernel_total(k)
+    let gain = if scale && total.abs() > EPS { 1.0 / total } else { 1.0 }
+    let out = src.like(src.w, src.h)
+    let ch = src.channels
+    let stride = src.w * ch
+    let rows = rows_per(out.data.len() * 4, stride)
+    let s = src.data.view_of()
+    let w = src.w
+    let h = src.h
+    let alpha = src.alpha
+    let n = src.colours()
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        each_row(mut part, stride, i * rows) { y: u64, mut row: [f32] =>
+            for x in 0..w {
+                let sum: [f64; 4] = [0.0; 4]
+                let g: f64 = 0.0
+                for ky in 0..k.h {
+                    // A convolution reads the kernel backwards.
+                    let sy = edge(y.to_i64() + k.y.to_i64() - ky.to_i64(), h)
+                    for kx in 0..k.w {
+                        let v = k.v[ky * k.w + kx] * gain
+                        if std.f64.is_nan(v) { continue }
+                        let p = (sy * w + edge(x.to_i64() + k.x.to_i64() - kx.to_i64(), w)) * ch
+                        let a = if alpha { s[p + n].to_f64() / 65535.0 } else { 1.0 }
+                        for c in 0..n { sum[c] += v * a * s[p + c].to_f64() }
+                        g += v * a
+                        if alpha { sum[n] += v * s[p + n].to_f64() }
+                    }
+                }
+                let undo = if alpha { reciprocal(g / (if (total * gain).abs() > EPS { total * gain } else { 1.0 })) } else { 1.0 }
+                for c in 0..n { row[x * ch + c] = (sum[c] * undo).to_f32() }
+                if alpha { row[x * ch + n] = clamp(sum[n].to_f32()) }
+            }
+        }
+    }
+    out
+}
+
+/// The lowest (`high` false) or highest value under the kernel.
+priv fn extreme(src: Image, k: Kernel, high: bool) -> Image needs { std.tasks.Tasks } {
+    let out = src.like(src.w, src.h)
+    let ch = src.channels
+    let stride = src.w * ch
+    let rows = rows_per(out.data.len() * 4, stride)
+    let s = src.data.view_of()
+    let w = src.w
+    let h = src.h
+    let spots: Vec<(i64, i64)> = []
+    for y in 0..k.h {
+        for x in 0..k.w {
+            let v = k.v[y * k.w + x]
+            if std.f64.is_nan(v) || v < 0.5 { continue }
+            let dx = x.to_i64() - k.x.to_i64()
+            let dy = y.to_i64() - k.y.to_i64()
+            // Dilation uses the kernel turned half round.
+            spots.push(if high { (-dx, -dy) } else { (dx, dy) })
+        }
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        each_row(mut part, stride, i * rows) { y: u64, mut row: [f32] =>
+            for j in 0..spots.len() {
+                let d = spots[j]
+                let line = edge(y.to_i64() + d.1, h) * w
+                let first = j == 0
+                for x in 0..w {
+                    let p = (line + edge(x.to_i64() + d.0, w)) * ch
+                    for c in 0..ch {
+                        let v = s[p + c]
+                        let o = x * ch + c
+                        if first || (if high { v > row[o] } else { v < row[o] }) { row[o] = v }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `a - b` for the colour channels, never below zero.
+priv fn minus(a: Image, b: Image) -> Image needs { std.tasks.Tasks } {
+    let out = a.clone()
+    mix(mut out, 1.0, b, -1.0, false)
+    par_pixels(mut out, ClampAll {})
+    out
+}
+
+pub fn morphology(src: Image, method: str, k: Kernel, times: u64) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    match std.text.ascii_lower_str(method) {
+        "erode" => many(src, k, false, times),
+        "dilate" => many(src, k, true, times),
+        "open" => many(many(src, k, false, times), k, true, times),
+        "close" => many(many(src, k, true, times), k, false, times),
+        "smooth" => {
+            let a = many(many(src, k, false, times), k, true, times)
+            many(many(a, k, true, times), k, false, times)
+        },
+        "edgein" => minus(src, many(src, k, false, times)),
+        "edgeout" => minus(many(src, k, true, times), src),
+        "edge" => minus(many(src, k, true, times), many(src, k, false, times)),
+        "tophat" => minus(src, many(many(src, k, false, times), k, true, times)),
+        "bottomhat" => minus(many(many(src, k, true, times), k, false, times), src),
+        "convolve" | "correlate" => convolve(src, k, false),
+        _ => { fail Stop.Say("morphology method '$method' isn't supported") },
+    }
+}
+
+priv fn many(src: Image, k: Kernel, high: bool, times: u64) -> Image needs { std.tasks.Tasks } {
+    let out = extreme(src, k, high)
+    for _ in 1..std.num.max(times, 1) { out = extreme(out, k, high) }
+    out
+}
+
+/// `-statistic`: one number for each channel from a `w`x`h` window.
+pub fn statistic(src: Image, kind: str, w0: u64, h0: u64) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let mode: u64 = match std.text.ascii_lower_str(kind) {
+        "median" => 0, "minimum" => 1, "maximum" => 2, "mean" => 3, "gradient" => 4, "standarddeviation" => 5, "rms" | "rootmeansquare" => 6,
+        _ => { fail Stop.Say("statistic '$kind' isn't supported") },
+    }
+    let kw = std.num.max(w0, 1)
+    let kh = std.num.max(h0, 1)
+    let out = src.like(src.w, src.h)
+    let ch = src.channels
+    let stride = src.w * ch
+    let rows = rows_per(out.data.len() * 8, stride)
+    let s = src.data.view_of()
+    let w = src.w
+    let h = src.h
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        let seen = Vec.filled<f32>(kw * kh, 0.0)
+        each_row(mut part, stride, i * rows) { y: u64, mut row: [f32] =>
+            for x in 0..w {
+                for c in 0..ch {
+                    let n: u64 = 0
+                    for ky in 0..kh {
+                        let sy = edge(y.to_i64() + ky.to_i64() - (kh / 2).to_i64(), h)
+                        for kx in 0..kw {
+                            seen[n] = s[(sy * w + edge(x.to_i64() + kx.to_i64() - (kw / 2).to_i64(), w)) * ch + c]
+                            n += 1
+                        }
+                    }
+                    row[x * ch + c] = summarise(mut seen, mode)
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn summarise(mut v: [f32], mode: u64) -> f32 {
+    let n = v.len()
+    if mode == 0 {
+        // Insertion sort is quickest for windows this small.
+        for i in 1..n {
+            let x = v[i]
+            let j = i
+            while j > 0 && v[j - 1] > x {
+                v[j] = v[j - 1]
+                j -= 1
+            }
+            v[j] = x
+        }
+        return v[n / 2]
+    }
+    let lo = v[0]
+    let hi = v[0]
+    let sum: f64 = 0.0
+    let sq: f64 = 0.0
+    for x in v {
+        if x < lo { lo = x }
+        if x > hi { hi = x }
+        sum += x.to_f64()
+        sq += x.to_f64() * x.to_f64()
+    }
+    let m = sum / n.to_f64()
+    match mode {
+        1 => lo, 2 => hi, 3 => m.to_f32(), 4 => hi - lo,
+        5 => std.f64.sqrt(std.num.max(sq / n.to_f64() - m * m, 0.0)).to_f32(),
+        _ => std.f64.sqrt(sq / n.to_f64()).to_f32(),
+    }
+}
+
+/// `-shadow`: a blurred silhouette in the background colour, on a canvas that fits the blur.
+pub fn shadow(src: Image, percent: f64, sigma: f64, x: i64, y: i64, back: Colour) -> Image needs { std.tasks.Tasks } {
+    let b = std.f64.floor(2.0 * sigma + 0.5).to_u64()
+    let s = src.clone()
+    s.add_alpha()
+    s.to_colour()
+    let wide = cut(s, -b.to_i64(), -b.to_i64(), s.w + b * 2, s.h + b * 2, .Some(CLEAR))
+    let mask = Image.blank(wide.w, wide.h, 1, false, 8)
+    for i in 0..mask.data.len() { mask.data[i] = (wide.data[i * 4 + 3].to_f64() * percent / 100.0).to_f32() }
+    let k = blur_kernel(0.0, sigma)
+    let soft = separable(mask, k, k)
+    for i in 0..mask.data.len() {
+        put_colour(mut wide.data.slice_mut(i * 4, i * 4 + 4), Colour { a: soft.data[i], ..back }, true)
+    }
+    let pw = if src.page.w > 0 { src.page.w } else { src.w }
+    let ph = if src.page.h > 0 { src.page.h } else { src.h }
+    wide.page = Page { w: pw + b * 2, h: ph + b * 2, x: src.page.x + x - b.to_i64(), y: src.page.y + y - b.to_i64() }
+    wide
+}
+
+/// `-motion-blur`: a one-sided blur along a direction.
+pub fn motion_blur(src: Image, radius: f64, sigma: f64, angle: f64) -> Image needs { std.tasks.Tasks } {
+    let half = gauss_kernel(radius, sigma)
+    let r = half.len() / 2
+    let rad = angle * PI / 180.0
+    let k = Kernel { w: r * 2 + 1, h: r * 2 + 1, x: r, y: r, v: Vec.filled<f64>((r * 2 + 1) * (r * 2 + 1), 0.0) }
+    let sum: f64 = 0.0
+    for i in 0..r + 1 { sum += half[r + i].to_f64() }
+    for i in 0..r + 1 {
+        let dx = std.f64.ceil(i.to_f64() * std.f64.cos(rad) - 0.5).to_i64()
+        let dy = std.f64.ceil(i.to_f64() * std.f64.sin(rad) - 0.5).to_i64()
+        let at = ((r.to_i64() - dy) * k.w.to_i64() + r.to_i64() - dx).to_u64()
+        k.v[at] = k.v[at] + half[r + i].to_f64() / sum
+    }
+    convolve(src, k, false)
+}
+
+/// `-emboss`: lit from the top left.
+pub fn emboss(src: Image, radius: f64, sigma: f64) -> Image needs { std.tasks.Tasks } {
+    let r = kernel_radius(radius, sigma, false)
+    let w = r * 2 + 1
+    let v: Vec<f64> = []
+    let s = std.num.max(sigma.abs(), EPS)
+    let sum: f64 = 0.0
+    for y in 0..w {
+        for x in 0..w {
+            let dx = x.to_f64() - r.to_f64()
+            let dy = y.to_f64() - r.to_f64()
+            let g = (if dx < 0.0 || dy < 0.0 { -8.0 } else { 8.0 }) * std.f64.exp(-(dx * dx + dy * dy) / (2.0 * s * s)) / (2.0 * PI * s * s)
+            let on = x + y == w - 1
+            let q = if on { g } else { 0.0 }
+            sum += q
+            v.push(q)
+        }
+    }
+    let gain = reciprocal(sum)
+    for i in 0..v.len() { v[i] = v[i] * gain }
+    let out = convolve(src, Kernel { w: w, h: w, x: r, y: r, v: v }, false)
+    equalize(mut out)
+    out
+}

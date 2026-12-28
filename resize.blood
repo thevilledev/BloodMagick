@@ -1,0 +1,61 @@
+/// The reference resize: a plain mirror of ImageMagick's `HorizontalFilter` and `VerticalFilter`.
+/// It exists to be easy to compare with the C code and to check the fast version against.
+namespace bloodmagick
+
+/// `QuantumScale`.
+pub const QUANTUM_SCALE: f64 = 1.0 / 65535.0
+
+/// ImageMagick resizes the horizontal axis first only when it grows clearly more than the other.
+/// The order changes the last bits, because the image in between is rounded to 32-bit floats.
+pub fn horizontal_first(src: Image, w: u64, h: u64) -> bool { factor(src.w, w) > 1.15 * factor(src.h, h) }
+
+/// `ClampToQuantum` under HDRI: only NaN is replaced.
+@inline priv fn to_quantum(x: f64) -> f32 { if std.f64.is_nan(x) { 0.0 } else { x.to_f32() } }
+
+/// Filters along one axis. `step` is the distance in samples between neighbours on that axis.
+priv fn filter_axis(src: Image, plan: Weights, vertical: bool) -> Image {
+    let n = plan.start.len()
+    let out = if vertical {
+        Image.blank(src.w, n, src.channels, src.alpha, src.depth)
+    } else {
+        Image.blank(n, src.h, src.channels, src.alpha, src.depth)
+    }
+    let ch = src.channels
+    let step = if vertical { src.w * ch } else { ch }
+    for y in 0..out.h {
+        for x in 0..out.w {
+            let i = if vertical { y } else { x }
+            let first = plan.start[i]
+            let base = if vertical { (first * src.w + x) * ch } else { (y * src.w + first) * ch }
+            let from = plan.offset[i]
+            let taps = plan.offset[i + 1] - from
+            for c in 0..ch {
+                let pixel: f64 = 0.0
+                if src.alpha && c + 1 < ch {
+                    let gamma: f64 = 0.0
+                    for j in 0..taps {
+                        let at = base + j * step
+                        let a = plan.w[from + j] * QUANTUM_SCALE * src.data[at + ch - 1].to_f64()
+                        pixel += a * src.data[at + c].to_f64()
+                        gamma += a
+                    }
+                    out.data[(y * out.w + x) * ch + c] = to_quantum(reciprocal(gamma) * pixel)
+                } else {
+                    for j in 0..taps { pixel += plan.w[from + j] * src.data[base + j * step + c].to_f64() }
+                    out.data[(y * out.w + x) * ch + c] = to_quantum(pixel)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn resize_reference(src: Image, w: u64, h: u64, f: Filter) -> Image requires w > 0 && h > 0 {
+    let across = Weights.plan(f, src.w, w)
+    let down = Weights.plan(f, src.h, h)
+    if horizontal_first(src, w, h) {
+        filter_axis(filter_axis(src, across, false), down, true)
+    } else {
+        filter_axis(filter_axis(src, down, true), across, false)
+    }
+}

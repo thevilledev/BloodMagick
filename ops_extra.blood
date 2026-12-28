@@ -1,0 +1,185 @@
+/// Operators for scans, animations and colour tables: `-lat`, `-deskew`, `-raise`, `-hald-clut` and
+/// `-deconstruct`.
+namespace bloodmagick
+
+/// `-lat`: black or white by comparison with the mean of a window around each pixel.
+pub fn local_threshold(src: Image, w: u64, h: u64, offset: f64) -> Image needs { std.tasks.Tasks } {
+    let out = src.like(src.w, src.h)
+    let n = src.colours()
+    let ch = src.channels
+    let iw = src.w
+    let ih = src.h
+    let half_w = (w / 2).to_i64()
+    let half_h = (h / 2).to_i64()
+    let area = (w * h).to_f64()
+    // Running sums make the cost independent of the window.
+    let sums = Vec.filled<f64>((iw + 1) * (ih + 1) * n, 0.0)
+    let pitch = (iw + 1) * n
+    for y in 0..ih {
+        for c in 0..n {
+            let run: f64 = 0.0
+            for x in 0..iw {
+                run += src.data[(y * iw + x) * ch + c].to_f64()
+                sums[(y + 1) * pitch + (x + 1) * n + c] = sums[y * pitch + (x + 1) * n + c] + run
+            }
+        }
+    }
+    for y in 0..ih {
+        let y0 = y.to_i64() - half_h
+        let y1 = y0 + h.to_i64()
+        for x in 0..iw {
+            let x0 = x.to_i64() - half_w
+            let x1 = x0 + w.to_i64()
+            let o = (y * iw + x) * ch
+            for c in 0..n {
+                let mean = if x0 >= 0 && y0 >= 0 && x1 <= iw.to_i64() && y1 <= ih.to_i64() {
+                    let a = y0.to_u64() * pitch
+                    let b = y1.to_u64() * pitch
+                    let l = x0.to_u64() * n + c
+                    let r = x1.to_u64() * n + c
+                    (sums[b + r] - sums[b + l] - sums[a + r] + sums[a + l]) / area
+                } else {
+                    // Near the edges the outermost pixels repeat.
+                    let sum: f64 = 0.0
+                    for yy in y0..y1 {
+                        let row = std.num.clamp(yy, 0, ih.to_i64() - 1).to_u64() * iw
+                        for xx in x0..x1 { sum += src.data[(row + std.num.clamp(xx, 0, iw.to_i64() - 1).to_u64()) * ch + c].to_f64() }
+                    }
+                    sum / area
+                }
+                out.data[o + c] = if src.data[o + c].to_f64() <= mean + offset { 0.0 } else { FULL }
+            }
+            if src.alpha { out.data[o + n] = src.data[o + n] }
+        }
+    }
+    out
+}
+
+/// `-raise`: lights and shades the edges like a button. `up` false presses it in.
+pub fn raise(mut img: Image, w: u64, h: u64, up: bool) fails { Stop } {
+    if w * 2 >= img.w || h * 2 >= img.h { fail Stop.Say("image size must exceed the bevel width") }
+    let light = if up { FULL } else { 0.0 }
+    let dark = if up { 0.0 } else { FULL }
+    for y in 0..img.h {
+        let b = img.h - 1 - y
+        for x in 0..img.w {
+            let r = img.w - 1 - x
+            let near = std.num.min(y, b)
+            let shade: Option<(f32, f32)> = if y < h && x >= y && r >= y { .Some((135.0, light)) } else if b < h && x > b && r > b { .Some((135.0, dark)) }
+                else if near < h && x <= near || near >= h && x < w { .Some((190.0, light)) } else if near < h && r <= near || near >= h && r < w { .Some((190.0, dark)) } else { .None }
+            let .Some(s) = shade else { continue }
+            let o = (y * img.w + x) * img.channels
+            for c in 0..img.colours() { img.data[o + c] = (img.data[o + c] * s.0 + s.1 * (255.0 - s.0)) / 255.0 }
+        }
+    }
+}
+
+priv struct Hald { at: Vec<f32>, ch: u64, w: u64, level: u64 }
+impl Pixel for Hald {
+    fn apply(k: Self, mut p: [f32]) {
+        let side = k.level.to_f64() - 1.0
+        let r = clamp(p[0]).to_f64() / 65535.0 * side
+        let g = clamp(p[1]).to_f64() / 65535.0 * side
+        let b = clamp(p[2]).to_f64() / 65535.0 * side
+        let r0 = std.f64.floor(r)
+        let g0 = std.f64.floor(g)
+        let b0 = std.f64.floor(b)
+        let out: [f64; 3] = [0.0; 3]
+        for i in 0..8u64 {
+            let x = std.num.min(r0 + (i & 1).to_f64(), side)
+            let y = std.num.min(g0 + ((i >> 1) & 1).to_f64(), side)
+            let z = std.num.min(b0 + (i >> 2).to_f64(), side)
+            let share = (if i & 1 == 1 { r - r0 } else { 1.0 - r + r0 }) * (if i & 2 == 2 { g - g0 } else { 1.0 - g + g0 }) * (if i & 4 == 4 { b - b0 } else { 1.0 - b + b0 })
+            if share == 0.0 { continue }
+            let at = (x.to_u64() + (y.to_u64() + z.to_u64() * k.level) * k.level) * k.ch
+            for c in 0..3 { out[c] += share * k.at[at + (if k.ch < 3 { 0 } else { c })].to_f64() }
+        }
+        for c in 0..3 { p[c] = out[c].to_f32() }
+    }
+}
+
+/// `-hald-clut`: maps colours through a table laid out as a square picture.
+pub fn hald_clut(mut img: Image, table: Image) needs { std.tasks.Tasks } fails { Stop } {
+    let n: u64 = 2
+    while n * n * n < std.num.min(table.w, table.h) { n += 1 }
+    let level = n * n
+    if level * level * level > table.w * table.h { fail Stop.Say("not a Hald colour table: ${table.w}x${table.h}") }
+    img.to_colour()
+    par_pixels(mut img, Hald { at: table.data.clone(), ch: table.channels, w: table.w, level: level })
+}
+
+/// `-deskew`: finds the angle at which rows of text line up best and turns the page upright.
+pub fn deskew(src: Image, threshold: f64, back: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let g = src.clone()
+    g.drop_alpha()
+    g.to_space(.Gray)
+    // A page about 600 pixels wide is enough to find the angle.
+    let k = std.num.max(std.num.max(g.w, g.h) / 600, 1)
+    if k > 1 { g = scale(g, std.num.max(g.w / k, 1), std.num.max(g.h / k, 1)) }
+    let dots: Vec<(f64, f64)> = []
+    for y in 0..g.h { for x in 0..g.w { if g.data[y * g.w + x].to_f64() < threshold { dots.push((x.to_f64(), y.to_f64())) } } }
+    let best: f64 = 0.0
+    let most: f64 = -1.0
+    // Coarse steps first, then finer ones around the best so far.
+    let step: f64 = 0.5
+    let from: f64 = -20.0
+    let to: f64 = 20.0
+    while step > 0.01 {
+        let a = from
+        while a <= to {
+            let v = row_sharpness(dots, a, g.w, g.h)
+            if v > most { most = v; best = a }
+            a += step
+        }
+        from = best - step
+        to = best + step
+        step = step / 5.0
+        most = -1.0
+    }
+    if dots.len() == 0 { best = 0.0 }
+    let out = if best.abs() < 0.02 { src.clone() } else { rotate(src, best, back)? }
+    out.page = Page {}
+    out.set_prop("deskew:angle", six(best))
+    out
+}
+
+/// How unevenly dark pixels fall on rows after turning by `angle` degrees.
+priv fn row_sharpness(dots: [(f64, f64)], angle: f64, w: u64, h: u64) -> f64 {
+    let s = std.f64.sin(angle * PI / 180.0)
+    let c = std.f64.cos(angle * PI / 180.0)
+    let rows = Vec.filled<f64>(w + h * 2 + 4, 0.0)
+    for d in dots { rows[std.num.clamp(d.0 * s + d.1 * c + (w / 2 + h / 2).to_f64(), 0.0, (w + h * 2).to_f64()).to_u64()] += 1.0 }
+    let sum: f64 = 0.0
+    for i in 1..rows.len() { let e = rows[i] - rows[i - 1]; sum += e * e }
+    sum
+}
+
+/// `-deconstruct`: the first frame, then for each frame the smallest part that holds every change.
+pub fn deconstruct(list: Vec<Image>) -> Vec<Image> needs { std.tasks.Tasks } {
+    let out: Vec<Image> = []
+    for i in 0..list.len() {
+        let f = list[i].clone()
+        if i == 0 || f.w != list[i - 1].w || f.h != list[i - 1].h { out.push(f); continue }
+        let a = list[i - 1].clone()
+        if !a.is_gray() || !f.is_gray() { a.to_colour(); f.to_colour() }
+        if a.alpha || f.alpha { a.add_alpha(); f.add_alpha() }
+        let lo: (u64, u64) = (f.w, f.h)
+        let hi: (u64, u64) = (0, 0)
+        for y in 0..f.h {
+            for x in 0..f.w {
+                let o = (y * f.w + x) * f.channels
+                for c in 0..f.channels {
+                    if a.data[o + c] != f.data[o + c] {
+                        lo = (std.num.min(lo.0, x), std.num.min(lo.1, y))
+                        hi = (std.num.max(hi.0, x + 1), std.num.max(hi.1, y + 1))
+                    }
+                }
+            }
+        }
+        if hi.0 == 0 { lo = (0, 0); hi = (1, 1) }
+        let part = cut(f, lo.0.to_i64(), lo.1.to_i64(), hi.0 - lo.0, hi.1 - lo.1, .None)
+        part.page = Page { w: f.w, h: f.h, x: lo.0.to_i64(), y: lo.1.to_i64() }
+        out.push(part)
+    }
+    out
+}

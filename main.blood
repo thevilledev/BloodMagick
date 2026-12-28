@@ -1,0 +1,511 @@
+/// The command line of each tool. The program acts as the tool it is called as, or as the first
+/// argument says: `bloodmagick mogrify ...`.
+namespace bloodmagick
+
+priv const VERSION: str = "Version: ImageMagick 7.1.2-40 (compatible; bloodmagick 0.2.0)\nCopyright: not affiliated with ImageMagick Studio LLC\nFeatures: HDRI Tasks\nDelegates (built-in): bmp gif ico jpeg pdf(write) png pnm qoi svg(read) tiff webp\n"
+
+priv const USAGE: str = "Usage: magick [tool] [settings] input... [operators] output\nTools: convert, identify, mogrify, composite, montage, compare\nSee docs/compatibility.md for what is supported.\n"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let called = if std.sys.Env.arg0_bytes() is .Some(b) { std.text.from_utf8_lossy(b) } else { "" }
+        let from = called.len()
+        while from > 0 && called.byte(from - 1) != '/' { from -= 1 }
+        let tool = called[from..called.len()].clone()
+        run(tool, args) catch {
+            Stop.Say(text) => {
+                std.sys.Stdio.eprintln("bloodmagick: $text")
+                1
+            }
+        }
+    }
+}
+
+priv fn is_tool(t: str) -> bool { match t { "convert" | "identify" | "mogrify" | "composite" | "montage" | "compare" | "magick" => true, _ => false } }
+
+priv fn run(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let args = args0.clone()
+    let tool = called.clone()
+    if !is_tool(tool) { tool = "magick" }
+    if tool == "magick" && args.len() > 0 && is_tool(args[0]) {
+        tool = args[0].clone()
+        let rest: Vec<str> = []
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        args = rest
+    }
+    if args.len() == 0 {
+        say(USAGE)
+        return if tool == "magick" { 0 } else { 1 }
+    }
+    match args[0] { "-version" | "--version" => { say(VERSION); return 0 }, "-help" | "--help" | "-usage" | "-?" => { say(USAGE); return 0 }, _ => {} }
+    if args[0] == "-list" { return list_command(if args.len() > 1 { args[1] } else { "list" }) }
+    match tool { "identify" => identify(args)?, "mogrify" => mogrify(args)?, "composite" => composite_tool(args)?, "montage" => montage(args)?, "compare" => compare(args)?, _ => convert(args)? }
+}
+
+/// The arguments of the option at `i`, or a complaint if it's unknown or cut short.
+priv fn option_args(args: Vec<str>, i: u64, end: u64) -> (str, str, u64) fails { Stop } {
+    let opt = args[i]
+    let .Some(n) = arity(opt) else { fail Stop.Say("unrecognized option '$opt'") }
+    if i + n >= end + 1 || i + n > args.len() - 1 { fail Stop.Say("option '$opt' requires an argument") }
+    (if n > 0 { args[i + 1].clone() } else { "" }, if n > 1 { args[i + 2].clone() } else { "" }, n)
+}
+
+priv fn is_option(a: str) -> bool { a.len() > 1 && (a.byte(0) == '-' || a.byte(0) == '+') && !(a.byte(1) >= '0' && a.byte(1) <= '9') }
+
+/// Carries out one option, whichever sort it is.
+priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    if e.setting(opt, a)? {
+        // Some settings also apply to images already in memory.
+        let on = opt.starts_with("-")
+        match opt[1..opt.len()] {
+            "density" => for img in mut e.images { img.meta.density_x = e.st.density_x; img.meta.density_y = e.st.density_y },
+            "page" => for i in 0..e.images.len() { if on { let p = page_from(a, e.images[i])?; e.images[i].page = p } else { e.images[i].page = Page {} } },
+            "units" => for img in mut e.images { img.meta.units = e.st.units },
+            "delay" => if e.st.delay is .Some(d) { for img in mut e.images { img.meta.delay = d } },
+            "loop" => if e.st.loops is .Some(l) { for img in mut e.images { img.meta.loops = l } },
+            "dispose" => if e.st.dispose is .Some(d) { for img in mut e.images { img.meta.dispose = d } },
+            _ => {},
+        }
+        return
+    }
+    if e.images.len() == 0 {
+        // `-colorspace` or `-type` before an image is read says how to write it.
+        match opt { "-colorspace" => { e.st.space = space_named(a); return }, "-type" => { e.st.kind = a.clone(); return }, "-alpha" | "-strip" | "-clone" | "+clone" => {}, _ => { fail Stop.Say("no images found for operation '$opt'") } }
+        if opt == "-alpha" || opt == "-strip" { return }
+    }
+    if !e.operator(opt, a, b)? { fail Stop.Say("option '$opt' isn't supported") }
+    if opt == "-type" { e.st.kind = a.clone() }
+}
+
+/// Runs arguments `from..to` as options and inputs.
+priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let i = from
+    while i < to {
+        let a = args[i]
+        if a == "(" { e.open(); i += 1; continue }
+        if a == ")" { e.close()?; i += 1; continue }
+        if a == "-read" && i + 1 < to { e.load(args[i + 1])?; i += 2; continue }
+        if !is_option(a) || a == "-" { e.load(a)?; i += 1; continue }
+        let o = option_args(args, i, to)?
+        step(mut e, a, o.0, o.1)?
+        i += 1 + o.2
+    }
+    if !e.balanced() { fail Stop.Say("unbalanced parenthesis '('") }
+}
+
+priv fn convert(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    if args.len() < 2 { fail Stop.Say("no images defined") }
+    let e = Engine {}
+    let last = args.len() - 1
+    if is_option(args[last]) && arity(args[last]).is_some() { fail Stop.Say("option '${args[last]}' requires an argument, or the output file is missing") }
+    run_args(mut e, args, 0, last)?
+    if e.images.len() == 0 && args[last].starts_with("null:") { return 0 }
+    if e.images.len() == 0 { fail Stop.Say("no images defined '${args[last]}'") }
+    let out = args[last].clone()
+    // Names such as `thumb-%wx%h.png` or `%[label].png` take values from the image.
+    if out.contains("%[") { out = format_text(out, e.images[0], 0, 1) }
+    if e.st.space is .Some(c) { for img in mut e.images { img.to_space(c) } }
+    e.store(out)?
+    0
+}
+
+priv fn identify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let e = Engine {}
+    let code: u8 = 0
+    let i: u64 = 0
+    let any = false
+    while i < args.len() {
+        let a = args[i]
+        if is_option(a) && a != "-" {
+            let o = option_args(args, i, args.len())?
+            step(mut e, a, o.0, o.1)?
+            i += 1 + o.2
+            continue
+        }
+        any = true
+        i += 1
+        e.images = []
+        e.load(a) catch { Stop.Say(t) => {
+            std.sys.Stdio.eprintln("identify: $t")
+            code = 1
+            continue
+        } }
+        let out = ""
+        for k in 0..e.images.len() {
+            out.push(if e.st.format.len() > 0 { format_text(e.st.format, e.images[k], k, e.images.len()) } else if e.st.verbose { verbose_info(e.images[k], false) } else { short_info(e.images[k], e.images.len() > 1, k + 1 == e.images.len()) })
+        }
+        say(out)
+    }
+    if !any { fail Stop.Say("no images defined") }
+    code
+}
+
+/// `mogrify`: the same operators for each file, writing over it, beside it, or in another folder.
+priv fn mogrify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    // The options come first; what follows are files.
+    let files: Vec<str> = []
+    let options: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if is_option(args[i]) && args[i] != "-" {
+            let o = option_args(args, i, args.len())?
+            for k in 0..o.2 + 1 { options.push(args[i + k].clone()) }
+            i += 1 + o.2
+        } else {
+            files.push(args[i].clone())
+            i += 1
+        }
+    }
+    if files.len() == 0 { fail Stop.Say("no images defined") }
+    let code: u8 = 0
+    for f in files {
+        one_mogrify(f, options) catch { Stop.Say(t) => {
+            std.sys.Stdio.eprintln("mogrify: $t")
+            code = 1
+        } }
+    }
+    code
+}
+
+priv fn one_mogrify(file: str, options: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    // Settings that affect reading must be known before the file is read.
+    let probe = Engine {}
+    let i: u64 = 0
+    while i < options.len() {
+        let o = option_args(options, i, options.len())?
+        let _ = probe.setting(options[i], o.0)?
+        i += 1 + o.2
+    }
+    let to_format = std.text.ascii_lower_str(probe.st.format)
+    for img_name in expand_names(file) {
+        let e = Engine { st: Settings { size: probe.st.size.clone(), density_x: probe.st.density_x, density_y: probe.st.density_y, units: probe.st.units, background: probe.st.background, label: probe.st.label.clone(), comment: probe.st.comment.clone() } }
+        e.load(img_name)?
+        run_args(mut e, options, 0, options.len())?
+        let n = split_name(img_name)
+        let out = n.path.clone()
+        if to_format.len() > 0 {
+            let x = extension(out)
+            out = "${out[0..out.len() - (if x.len() > 0 { x.len() + 1 } else { 0 })]}.$to_format"
+        }
+        if e.st.path.len() > 0 {
+            let cut_at = out.len()
+            while cut_at > 0 && out.byte(cut_at - 1) != '/' { cut_at -= 1 }
+            out = "${e.st.path}/${out[cut_at..out.len()]}"
+        }
+        e.st.format = ""
+        write_images(e.images, out, e.st)?
+    }
+}
+
+priv fn composite_tool(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let e = Engine {}
+    let last = args.len() - 1
+    let i: u64 = 0
+    while i < last {
+        let a = args[i]
+        if a == "(" { e.open(); i += 1; continue }
+        if a == ")" { e.close()?; i += 1; continue }
+        if !is_option(a) || a == "-" { e.load(a)?; i += 1; continue }
+        let o = option_args(args, i, last)?
+        match a {
+            "-dissolve" => { e.st.compose = .Some(.Dissolve); e.st.defines.insert("compose:args", o.0) },
+            "-blend" => { e.st.compose = .Some(.Blend); e.st.defines.insert("compose:args", o.0) },
+            "-watermark" => { e.st.compose = .Some(.Modulate); e.st.defines.insert("compose:args", o.0) },
+            "-tile" => { e.st.tile = "1" }, "+tile" => { e.st.tile = "" },
+            _ => step(mut e, a, o.0, o.1)?,
+        }
+        i += 1 + o.2
+    }
+    if e.images.len() < 2 { fail Stop.Say("composite needs an overlay and a background image") }
+    let over = e.images[0].clone()
+    let base = e.images[1].clone()
+    let mask: Option<Image> = if e.images.len() > 2 { .Some(e.images[2].clone()) } else { .None }
+    if e.st.tile.len() > 0 { over = tiled(over, base.w, base.h) }
+    e.images = [lay(base, over, mask, e.st)?]
+    e.store(args[last])?
+    0
+}
+
+/// `montage`: images in a grid, with labels, borders and shadows.
+priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let e = Engine {}
+    let last = args.len() - 1
+    let i: u64 = 0
+    let border_w: u64 = 0
+    let frame_text = ""
+    let shadowed = false
+    let title = ""
+    while i < last {
+        let a = args[i]
+        if a == "(" { e.open(); i += 1; continue }
+        if a == ")" { e.close()?; i += 1; continue }
+        if !is_option(a) || a == "-" { e.load(a)?; i += 1; continue }
+        if a == "-shadow" { shadowed = true; i += 1; continue }
+        let o = option_args(args, i, last)?
+        match a {
+            "-frame" => { frame_text = o.0 }, "-border" | "-borderwidth" => { border_w = numbers(o.0)[0].v.to_u64() }, "-title" => { title = o.0 }, "+frame" | "+shadow" => {},
+            _ => step(mut e, a, o.0, o.1)?,
+        }
+        i += 1 + o.2
+    }
+    if e.images.len() == 0 && args[last].starts_with("null:") { return 0 }
+    if e.images.len() == 0 { fail Stop.Say("no images defined") }
+    let g = parse_geo(if e.st.geometry.len() > 0 { e.st.geometry } else { "120x120>+4+3" })?
+    let gx = std.num.max(g.x ?? 0.0, 0.0).to_u64()
+    let gy = std.num.max(g.y ?? 0.0, 0.0).to_u64()
+    let cells: Vec<Image> = []
+    let cw: u64 = 0
+    let ch: u64 = 0
+    let labelled = false
+    for img in e.images {
+        let c = img.clone()
+        if (g.w ?? 0.0) > 0.0 || (g.h ?? 0.0) > 0.0 {
+            let cut_at = std.num.min(e.st.geometry.find("+") ?? e.st.geometry.len(), e.st.geometry.find("-") ?? e.st.geometry.len())
+            let to = resolve_geometry(if e.st.geometry.len() > 0 { e.st.geometry[0..cut_at].clone() } else { "120x120>" }, Size { w: c.w, h: c.h }) catch { _ => { fail Stop.Say("invalid geometry '${e.st.geometry}'") } }
+            c = resize_any(c, to.w, to.h, e.st.filter)
+        }
+        if (c.prop("label") ?? "").len() > 0 { labelled = true }
+        if border_w > 0 { c = border(c, border_w, border_w, e.st.border, true) }
+        if frame_text.len() > 0 { let f = parse_geo(frame_text)?; let fw = (f.w ?? 6.0).to_u64(); c = frame(c, fw, (f.h ?? fw.to_f64()).to_u64(), (f.x ?? std.f64.floor(fw.to_f64() / 3.0)).to_u64(), (f.y ?? std.f64.floor(fw.to_f64() / 3.0)).to_u64(), e.st.matte)? }
+        cw = std.num.max(cw, c.w)
+        ch = std.num.max(ch, c.h)
+        cells.push(c)
+    }
+    if !g.percent {
+        // A fixed size gives every cell that size, however small its picture.
+        if g.w is .Some(w) { cw = std.num.max(cw, w.to_u64()) }
+        if g.h is .Some(h) { ch = std.num.max(ch, h.to_u64()) }
+    }
+    let n = cells.len()
+    let t = numbers(e.st.tile)
+    let cols: u64 = 0
+    let rows: u64 = 0
+    if e.st.tile.starts_with("x") { rows = nth_num(t, 0) } else { cols = nth_num(t, 0); rows = nth_num(t, 1) }
+    if cols == 0 && rows == 0 { rows = std.num.max(std.f64.floor(std.f64.sqrt(n.to_f64())).to_u64(), 1) }
+    if cols == 0 { cols = (n + rows - 1) / rows }
+    if rows == 0 { rows = (n + cols - 1) / cols }
+    let fonts: Option<Font> = if labelled || title.len() > 0 { .Some(find_font(e.st.style.font)?) } else { .None }
+    let text_h: u64 = if labelled && fonts is .Some(f) { std.f64.ceil(line_height(f, e.st.style)).to_u64() + 4 } else { 0 }
+    let title_style = copy_style(e.st.style)
+    title_style.size = e.st.style.size * 2.0
+    let top: u64 = if title.len() > 0 && fonts is .Some(f) { std.f64.ceil(line_height(f, title_style) * 1.5).to_u64() } else { 0 }
+    let pages: Vec<Image> = []
+    let at: u64 = 0
+    while at < n {
+        let here = std.num.min(n - at, cols * rows)
+        // Without a size each column is as wide as its widest picture, and each row as high.
+        let sized_cells = (g.w ?? 0.0) > 0.0 || (g.h ?? 0.0) > 0.0
+        let wide = Vec.filled<u64>(cols, if sized_cells { cw } else { 0 })
+        let tall = Vec.filled<u64>(rows, if sized_cells { ch } else { 0 })
+        for k in 0..here {
+            wide[k % cols] = std.num.max(wide[k % cols], cells[at + k].w)
+            tall[k / cols] = std.num.max(tall[k / cols], cells[at + k].h)
+        }
+        let used_rows = if n > cols * rows || t.len() > 1 { rows } else { (here + cols - 1) / cols }
+        let full_w: u64 = 0
+        for v in wide { full_w += v + gx * 2 }
+        let full_h = top
+        for r in 0..used_rows { full_h += tall[r] + gy * 2 + text_h }
+        let page = solid(full_w, full_h, e.st.background)
+        page.depth = 8
+        if title.len() > 0 && fonts is .Some(f) { title_style.gravity = .North; annotate(mut page, f, title, title_style, 0.0, 0.0, 0.0, 0.0) }
+        for k in 0..here {
+            let c = cells[at + k]
+            let cw = wide[k % cols]
+            let ch = tall[k / cols]
+            let x0 = gx
+            for j in 0..k % cols { x0 += wide[j] + gx * 2 }
+            let y0 = gy + top
+            for j in 0..k / cols { y0 += tall[j] + gy * 2 + text_h }
+            let p = place(if e.st.style.gravity == .Undefined { .Center } else { e.st.style.gravity }, cw, ch, c.w, c.h, 0, 0)
+            let x = x0.to_i64() + p.0
+            let y = y0.to_i64() + p.1
+            if shadowed { let sh = shadow(c, 80.0, 2.0, 4, 4, BLACK); composite(mut page, sh, x + sh.page.x, y + sh.page.y, .Over, [0.0; 4]) }
+            composite(mut page, c, x, y, .Over, [0.0; 4])
+            if c.prop("label") is .Some(l) {
+                if fonts is .Some(f) {
+                    let s = copy_style(e.st.style)
+                    s.gravity = .Undefined
+                    s.align = 1
+                    annotate(mut page, f, l, s, x0.to_f64() + cw.to_f64() / 2.0, (y0 + ch).to_f64() + std.f64.ceil(f.ascent * s.em()) + 2.0, 0.0, 0.0)
+                }
+            }
+        }
+        page.meta.file = args[last].clone()
+        pages.push(page)
+        at += here
+    }
+    e.images = pages
+    e.store(args[last])?
+    0
+}
+
+priv fn nth_num(v: Vec<Num>, i: u64) -> u64 { if i < v.len() { v[i].v.to_u64() } else { 0 } }
+
+/// Two images made alike in channels, for measuring their difference.
+priv fn alike_pair(a0: Image, b0: Image) -> (Image, Image) needs { std.tasks.Tasks } {
+    let a = a0.clone()
+    let b = b0.clone()
+    if !a.is_gray() || !b.is_gray() { a.to_colour(); b.to_colour() }
+    if a.alpha || b.alpha { a.add_alpha(); b.add_alpha() }
+    (a, b)
+}
+
+/// How much two images differ: the measure as shown, and from 0 to 1.
+pub fn measure_difference(a0: Image, b0: Image, metric: str, fuzz: f64) -> (f64, f64) needs { std.tasks.Tasks } fails { Stop } {
+    let p = alike_pair(a0, b0)
+    let a = p.0
+    let b = p.1
+    // Only channels that both have are measured, over the area both cover.
+    let ch: u64 = if a0.alpha && b0.alpha { a.channels } else { a.colours() }
+    let step = a.channels
+    let w = std.num.min(a.w, b.w)
+    let h = std.num.min(a.h, b.h)
+    let n = (w * h).to_f64()
+    let sum: f64 = 0.0
+    let sq: f64 = 0.0
+    let peak: f64 = 0.0
+    let count: f64 = 0.0
+    let far: f64 = 0.0
+    let slack = std.num.max(fuzz * fuzz * 2.0, 0.0) / (65535.0 * 65535.0)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * a.w + x) * step
+            let j = (y * b.w + x) * step
+            let sa = if a0.alpha { a.data[i + step - 1].to_f64() / 65535.0 } else { 1.0 }
+            let sb = if b0.alpha { b.data[j + step - 1].to_f64() / 65535.0 } else { 1.0 }
+            let differs = false
+            for c in 0..ch {
+                let colour = c < a.colours()
+                let d = ((if colour { sa } else { 1.0 }) * a.data[i + c].to_f64() - (if colour { sb } else { 1.0 }) * b.data[j + c].to_f64()).abs() / 65535.0
+                sum += d
+                sq += d * d
+                peak = std.num.max(peak, d)
+                if d * d > slack + 0.000000000001 { far += d; differs = true }
+            }
+            if differs { count += 1.0 }
+        }
+    }
+    let k = n * ch.to_f64()
+    match metric {
+        "ae" => (far / ch.to_f64(), far / k), "pdc" => (count, count / n), "mae" => (sum / k * 65535.0, sum / k), "mse" => (sq / k * 65535.0, sq / k),
+        "rmse" | "fuzz" | "undefined" | "" => (std.f64.sqrt(sq / k) * 65535.0, std.f64.sqrt(sq / k)), "pae" => (peak * 65535.0, peak),
+        "psnr" => { let v = if sq / k < 0.000000000001 { 1.0 } else { -10.0 * std.f64.log10(sq / k) / 120.0 }; (v * 120.0, v) },
+        "ncc" => {
+            if a.w != b.w || a.h != b.h { fail Stop.Say("image widths or heights differ") }
+            let ab: f64 = 0.0
+            let aa: f64 = 0.0
+            let bb: f64 = 0.0
+            for c in 0..ch {
+                let ma = channel_mean(a, c)
+                let mb = channel_mean(b, c)
+                let i = c
+                while i < a.data.len() { let x = a.data[i].to_f64() - ma; let y = b.data[i].to_f64() - mb; ab += x * y; aa += x * x; bb += y * y; i += step }
+            }
+            let v = (1.0 - (if aa * bb > 0.0 { ab / std.f64.sqrt(aa) / std.f64.sqrt(bb) } else { 1.0 })) / 2.0
+            (v * 65535.0, v)
+        },
+        "ssim" | "dssim" => {
+            if a.w != b.w || a.h != b.h { fail Stop.Say("image widths or heights differ") }
+            let v = (1.0 - structural(a, b, ch)) / 2.0
+            (v * 65535.0, v)
+        },
+        _ => { fail Stop.Say("metric '$metric' isn't supported") },
+    }
+}
+
+@inline pub fn pixel_colour(p: [f32], alpha: bool) -> Colour {
+    let g = p.len() < 3
+    Colour { r: p[0], g: if g { p[0] } else { p[1] }, b: if g { p[0] } else { p[2] }, a: if alpha { p[p.len() - 1] } else { FULL } }
+}
+
+priv fn mul(x: Image, y: Image) -> Image {
+    let o = x.clone()
+    for i in 0..o.data.len() { o.data[i] = x.data[i] / FULL * (y.data[i] / FULL) * FULL }
+    o
+}
+
+/// Mean structural similarity under a Gaussian window of radius 5 and sigma 1.5.
+priv fn structural(a0: Image, b0: Image, ch: u64) -> f64 needs { std.tasks.Tasks } {
+    let a = a0.clone()
+    let b = b0.clone()
+    if ch == a.colours() { a.drop_alpha(); b.drop_alpha() }
+    let ma = blur(a, 5.0, 1.5)
+    let mb = blur(b, 5.0, 1.5)
+    let aa = blur(mul(a, a), 5.0, 1.5)
+    let bb = blur(mul(b, b), 5.0, 1.5)
+    let ab = blur(mul(a, b), 5.0, 1.5)
+    let sum: f64 = 0.0
+    for i in 0..a.data.len() {
+        let x = ma.data[i].to_f64() / 65535.0
+        let y = mb.data[i].to_f64() / 65535.0
+        let vx = aa.data[i].to_f64() / 65535.0 - x * x
+        let vy = bb.data[i].to_f64() / 65535.0 - y * y
+        let c = ab.data[i].to_f64() / 65535.0 - x * y
+        sum += (2.0 * x * y + 0.0001) * (2.0 * c + 0.0009) / ((x * x + y * y + 0.0001) * (vx + vy + 0.0009))
+    }
+    sum / a.data.len().to_f64()
+}
+
+priv fn compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+    let e = Engine {}
+    let last = args.len() - 1
+    let i: u64 = 0
+    let high = parse_colour("#F1001ECC")?
+    let lowlight = parse_colour("#FFFFFFCC")?
+    while i < last {
+        let a = args[i]
+        if a == "(" { e.open(); i += 1; continue }
+        if a == ")" { e.close()?; i += 1; continue }
+        if !is_option(a) || a == "-" { e.load(a)?; i += 1; continue }
+        let o = option_args(args, i, last)?
+        match a {
+            "-metric" => { e.st.metric = std.text.ascii_lower_str(o.0) }, "-highlight-color" => { high = parse_colour(o.0)? }, "-lowlight-color" => { lowlight = parse_colour(o.0)? },
+            "-dissimilarity-threshold" | "-similarity-threshold" | "-subimage-search" => {}, _ => step(mut e, a, o.0, o.1)?,
+        }
+        i += 1 + o.2
+    }
+    if e.images.len() < 2 { std.sys.Stdio.eprintln("compare: two images are needed"); return 2 }
+    let d = measure_difference(e.images[0], e.images[1], e.st.metric, e.st.fuzz)?
+    std.sys.Stdio.write_err_bytes("${six(d.0)} (${six(d.1)})") catch { _ => {} }
+    let differs = if e.st.metric == "psnr" { d.1 < 1.0 - 0.0000001 } else { d.1.abs() > 0.0000001 }
+    e.images = [marked_difference(e.images[0], e.images[1], high, lowlight, e.st.fuzz)]
+    e.store(args[last])?
+    if differs { 1 } else { 0 }
+}
+
+/// The second image faded, with what differs from the first in another colour.
+pub fn marked_difference(a: Image, b: Image, high: Colour, lowlight: Colour, fuzz: f64) -> Image needs { std.tasks.Tasks } {
+    let p = alike_pair(a, b)
+    let shown = p.1.clone()
+    shown.to_colour()
+    shown.drop_alpha()
+    let ch = p.0.channels
+    for y in 0..std.num.min(shown.h, a.h) {
+        for x in 0..std.num.min(shown.w, a.w) {
+            let i = (y * p.0.w + x) * ch
+            let j = (y * p.1.w + x) * ch
+            let same = alike(p.0.data[i..i + ch], p.0.colours(), p.0.alpha, pixel_colour(p.1.data[j..j + ch], p.1.alpha), fuzz)
+            let c = if same { lowlight } else { high }
+            let k = (y * shown.w + x) * 3
+            let t = c.a / FULL
+            shown.data[k] = shown.data[k] * (1.0 - t) + c.r * t
+            shown.data[k + 1] = shown.data[k + 1] * (1.0 - t) + c.g * t
+            shown.data[k + 2] = shown.data[k + 2] * (1.0 - t) + c.b * t
+        }
+    }
+    shown
+}
+
+priv fn list_command(what: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let text = match std.text.ascii_lower_str(what) {
+        "format" => "   Format  Mode  Description\n      BMP  rw-   Microsoft Windows bitmap image\n      GIF  rw+   CompuServe graphics interchange format\n      ICO  rw+   Microsoft icon\n     JPEG  rw-   Joint Photographic Experts Group JFIF format\n      PAM  rw-   Common 2-dimensional bitmap format\n      PDF  -w+   Portable Document Format\n      PGM  rw-   Portable graymap format\n      PNG  rw-   Portable Network Graphics\n      PPM  rw-   Portable pixmap format\n      QOI  rw-   Quite OK image format\n      SVG  r--   Scalable Vector Graphics\n     TIFF  rw+   Tagged Image File Format\n     WEBP  rw-   WebP Image Format\n",
+        "filter" => "Box\nCatrom\nCubic\nGaussian\nHermite\nLanczos\nLanczos2\nMitchell\nPoint\nQuadratic\nRobidoux\nRobidouxSharp\nSinc\nTriangle\n",
+        "font" => { let t = ""; for f in all_fonts() { t.push("  Font: $f\n") }; t },
+        "version" => VERSION,
+        _ => "font\nfilter\nformat\n",
+    }
+    say(text)
+    0
+}

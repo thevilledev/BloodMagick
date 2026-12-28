@@ -1,0 +1,128 @@
+namespace bloodmagick
+
+/// Repeatable pseudo-random samples, including zeros and full intensity.
+priv fn noise(w: u64, h: u64, channels: u64, seed: u64) -> Image {
+    let img = Image.blank(w, h, channels, channels == 2 || channels == 4, 16)
+    let s = (seed * 2654435761 + 12345) % 2147483648
+    for i in 0..img.data.len() {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let v = (s / 1024) % 65536
+        img.data[i] = (if v < 4096 { 0 } else if v > 61440 { 65535 } else { v }).to_f32()
+    }
+    img
+}
+
+priv fn same_bits(a: Image, b: Image) -> bool {
+    if a.w != b.w || a.h != b.h || a.data.len() != b.data.len() { return false }
+    for i in 0..a.data.len() {
+        if a.data[i].to_bits() != b.data[i].to_bits() { return false }
+    }
+    true
+}
+
+priv fn agree(w: u64, h: u64, ch: u64, to_w: u64, to_h: u64, f: Filter) -> bool needs { std.tasks.Tasks } {
+    let src = noise(w, h, ch, w * 7 + h * 3 + ch)
+    same_bits(resize_reference(src, to_w, to_h, f), resize_fast(src, to_w, to_h, f))
+}
+
+test "fast and reference resize give the same bits" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let filters: [Filter; 4] = [.Lanczos, .Mitchell, .Catrom, .Triangle]
+        let s = seed * 48271 + 11
+        for round in 0..12 {
+            let pick: [u64; 4] = [0, 0, 0, 0]
+            for k in 0..4 {
+                s = (s * 48271) % 2147483647
+                pick[k] = s % 45 + 1
+            }
+            let ch = round % 4 + 1
+            let f = filters[(seed + round) % 4]
+            assert agree(pick[0], pick[1], ch, pick[2], pick[3], f)
+        }
+    }
+}
+
+test "many taps take the row-wise path and still agree" {
+    provide { std.tasks.PoolTasks } {
+        // 200 rows into 3 gives over 40 taps; 345 samples a row leaves a tail after the SIMD blocks.
+        assert agree(115, 200, 3, 9, 3, .Lanczos)
+        assert agree(115, 200, 1, 9, 3, .Lanczos)
+        // More than one 1024-sample stretch.
+        assert agree(700, 90, 3, 40, 2, .Mitchell)
+    }
+}
+
+test "weights of each output pixel sum to one" {
+    let plan = Weights.plan(.Lanczos, 100, 37)
+    for i in 0..37 {
+        let sum: f64 = 0.0
+        for k in plan.offset[i]..plan.offset[i + 1] { sum += plan.w[k] }
+        assert (sum - 1.0).abs() < 0.000000000001
+    }
+}
+
+priv fn size(text: str, w: u64, h: u64) -> str {
+    let s = resolve_geometry(text, Size { w: w, h: h }) catch {
+        GeometryError.Bad => { return "bad" }
+        GeometryError.Unsupported => { return "unsupported" }
+    }
+    "${s.w}x${s.h}"
+}
+
+test "geometry" {
+    assert size("32x32", 64, 48) == "32x24"
+    assert size("32x32!", 64, 48) == "32x32"
+    assert size("32x32^", 64, 48) == "43x32"
+    assert size("50%", 64, 48) == "32x24"
+    assert size("x24", 64, 48) == "32x24"
+    assert size("300x400>", 64, 48) == "64x48"
+    assert size("30x40<", 64, 48) == "64x48"
+    assert size("abc", 64, 48) == "bad"
+    assert size("", 64, 48) == "bad"
+    assert size("1x2x3", 64, 48) == "bad"
+    assert size("0.1%", 64, 48) == "bad"
+    assert size("16:9", 64, 48) == "unsupported"
+}
+
+priv fn decode_error(text: str) -> str {
+    let _ = decode_pnm(std.bytes.of_str(text)) catch {
+        PnmError.NotPnm => { return "not pnm" }
+        PnmError.Header => { return "header" }
+        PnmError.Truncated => { return "truncated" }
+        PnmError.Unsupported => { return "unsupported" }
+        PnmError.TooLarge => { return "too large" }
+    }
+    "ok"
+}
+
+test "bad files are refused before memory is reserved" {
+    assert decode_error("P5\n2 1\n255\nab") == "ok"
+    assert decode_error("P5 # note\n2 1\n255\nab") == "ok"
+    assert decode_error("P5\n2 2\n255\nab") == "truncated"
+    assert decode_error("P5\n2 1\n255") == "truncated"
+    assert decode_error("P6\n999999 999999\n255\nab") == "too large"
+    assert decode_error("P6\n18446744073709551615 9\n255\nab") == "too large"
+    assert decode_error("P6\n99999999999999999999999 9\n255\nab") == "header"
+    assert decode_error("P6\n30000 20000\n255\nab") == "truncated"
+    assert decode_error("P5\n0 1\n255\nab") == "header"
+    assert decode_error("P5\n-1 1\n255\nab") == "header"
+    assert decode_error("P4\n8 1\na") == "unsupported"
+    assert decode_error("P5\n2 1\n1023\nabcd") == "unsupported"
+    assert decode_error("P7\nWIDTH 1\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE GRAYSCALE\nENDHDR\nabc") == "header"
+    assert decode_error("P7\nWIDTH 1\n") == "header"
+    assert decode_error("GIF89a") == "not pnm"
+    assert decode_error("") == "not pnm"
+}
+
+test "8-bit and 16-bit samples survive a round trip" {
+    provide { std.tasks.PoolTasks } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("P5\n256 1\n255\n")
+        for i in 0..256 { bytes.push_byte(i.to_u8()) }
+        assert encode_pnm(decode_pnm(bytes.view_of())?, false)? == bytes.into_vec()
+        let wide = std.bytes.Bytes.new()
+        wide.push_str("P5\n256 256\n65535\n")
+        for i in 0..65536 { wide.push_u16_be(i.to_u16()) }
+        assert encode_pnm(decode_pnm(wide.view_of())?, false)? == wide.into_vec()
+    }
+}

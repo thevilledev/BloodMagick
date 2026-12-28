@@ -1,0 +1,75 @@
+/// Splitting work over rows and pixels. Small images run on the calling thread, where starting
+/// workers would cost more than it saves.
+///
+/// Blood lets a parallel worker capture data but not another closure. So loops over rows name
+/// `std.tasks.par_for_chunks_mut` directly, and per-pixel operations implement `Pixel`.
+namespace bloodmagick
+
+/// Samples below which one thread is faster.
+priv const SMALL: u64 = 200_000
+
+/// Rows to hand to a worker at a time, for data of `n` samples in rows of `stride`. All of them
+/// when the image is small.
+pub fn rows_per(n: u64, stride: u64) -> u64 ensures { r => r > 0 } {
+    if n < SMALL || stride == 0 { return n + 1 }
+    65_536 / stride + 1
+}
+
+/// Runs `f(row number, row)` over the rows of one worker's part, whose first row is `first`.
+@inline pub fn each_row(mut part: [f32], stride: u64, first: u64, f: |u64, mut [f32]| -> ()) {
+    let y = first
+    let at: u64 = 0
+    while at < part.len() {
+        let end = std.num.min(at + stride, part.len())
+        f(y, mut part[at..end])
+        at = end
+        y += 1
+    }
+}
+
+/// An operation on one pixel that needs nothing but that pixel. `p` holds the colour channels, then
+/// alpha if there is one.
+pub trait Pixel {
+    fn apply(k: Self, mut p: [f32])
+}
+
+/// Applies `k` to every pixel, in parallel.
+pub fn par_pixels<K: Pixel + std.Shareable>(mut img: Image, k: K) needs { std.tasks.Tasks } {
+    let ch = img.channels
+    let stride = img.w * ch
+    if stride == 0 { return }
+    let part_len = rows_per(img.data.len(), stride) * stride
+    std.tasks.par_for_chunks_mut<f32>(mut img.data, part_len) { _i: u64, mut part: [f32] =>
+        let at: u64 = 0
+        while at + ch <= part.len() {
+            k.apply(mut part[at..at + ch])
+            at += ch
+        }
+    }
+}
+
+/// An operation that turns one pixel into another, perhaps with other channels.
+pub trait Recast {
+    fn recast(k: Self, s: [f32], mut d: [f32])
+}
+
+/// Rebuilds the pixels with `channels` channels each.
+pub fn par_recast<K: Recast + std.Shareable>(mut img: Image, channels: u64, k: K) needs { std.tasks.Tasks } requires channels > 0 {
+    let from = img.channels
+    let n = img.w * img.h
+    let out = Vec.filled<f32>(n * channels, 0.0)
+    let src = img.data.view_of()
+    let rows = rows_per(n * channels, img.w * channels)
+    let pixels = rows * img.w
+    std.tasks.par_for_chunks_mut<f32>(mut out, pixels * channels + (if pixels == 0 { 1 } else { 0 })) { i: u64, mut part: [f32] =>
+        let s = i * pixels * from
+        let d: u64 = 0
+        while d + channels <= part.len() {
+            k.recast(src[s..s + from], mut part[d..d + channels])
+            s += from
+            d += channels
+        }
+    }
+    img.data = out
+    img.channels = channels
+}

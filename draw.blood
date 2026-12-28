@@ -1,0 +1,672 @@
+/// Text and the `-draw` language.
+namespace bloodmagick
+
+/// Everything that decides how text and shapes look.
+pub struct Style {
+    pub fill: Colour = BLACK
+    pub stroke: Colour = CLEAR
+    pub stroke_width: f64 = 1.0
+    pub under: Colour = CLEAR
+    pub font: str = ""
+    pub size: f64 = 12.0
+    pub density: f64 = 72.0
+    pub gravity: Gravity = .Undefined
+    pub kerning: f64 = 0.0
+    pub word_gap: f64 = 0.0
+    pub line_gap: f64 = 0.0
+    pub evenodd: bool = false
+    pub smooth: bool = true
+    pub join: Join = .Miter
+    pub cap: Cap = .Butt
+    pub miter: f64 = 10.0
+    pub dashes: Vec<f64> = []
+    pub dash_offset: f64 = 0.0
+    pub fuzz: f64 = 0.0
+    /// 0 left, 1 centre, 2 right: `text-align` in `-draw`.
+    pub align: u64 = 0
+}
+
+pub fn Style.em(s: Style) -> f64 { s.size * s.density / 72.0 }
+
+/// Kerning in whole pixels, and less of it for small text, as FreeType gives it.
+@inline priv fn kern_pixels(k: f64, em: f64) -> f64 { std.f64.floor(k * em * std.num.min(em / 25.0, 1.0) + 0.5) }
+
+/// How far a line of text advances, in pixels.
+pub fn text_width(f: Font, text: str, s: Style) -> f64 {
+    let em = s.em()
+    let x: f64 = 0.0
+    let prev: u64 = 0
+    for c in text.chars() {
+        let g = f.glyph(c)
+        if prev > 0 { x += kern_pixels(f.kerning(prev, g), em) }
+        x += std.f64.floor(f.advance(g) * em + 0.5) + s.kerning
+        if c == ' ' && s.word_gap != 0.0 { x += s.word_gap - std.f64.floor(f.advance(g) * em + 0.5) }
+        prev = g
+    }
+    x
+}
+
+priv fn text_outline(f: Font, text: str, s: Style, m: [f64; 6]) -> Outline {
+    let out = Outline.new()
+    let em = s.em()
+    let x: f64 = 0.0
+    let prev: u64 = 0
+    for c in text.chars() {
+        let g = f.glyph(c)
+        if prev > 0 { x += kern_pixels(f.kerning(prev, g), em) }
+        f.outline(g, then_affine(m, [em, 0.0, 0.0, em, x, 0.0]), 1.0, mut out)
+        x += std.f64.floor(f.advance(g) * em + 0.5) + s.kerning
+        if c == ' ' && s.word_gap != 0.0 { x += s.word_gap - std.f64.floor(f.advance(g) * em + 0.5) }
+        prev = g
+    }
+    out
+}
+
+/// Fills and strokes an outline that is already in image coordinates.
+pub fn paint(mut img: Image, o: Outline, s: Style, scale: f64) needs { std.tasks.Tasks } {
+    if s.fill.a > 0.0 {
+        if !s.fill.is_gray() { img.to_colour() }
+        paint_cover(mut img, fill_cover(o, s.evenodd, img.w, img.h, s.smooth), s.fill)
+    }
+    if s.stroke.a > 0.0 && s.stroke_width > 0.0 {
+        if !s.stroke.is_gray() { img.to_colour() }
+        let e = stroke_outline(o, s.stroke_width * scale, s.join, s.cap, s.miter, s.dashes, s.dash_offset, 1.0)
+        paint_cover(mut img, fill_cover(e, false, img.w, img.h, s.smooth), s.stroke)
+    }
+}
+
+pub fn line_height(f: Font, s: Style) -> f64 { std.f64.ceil(f.ascent * s.em()) + std.f64.ceil(-f.descent * s.em()) + s.line_gap }
+
+/// `-annotate`: text placed by gravity, turned and slanted by two angles.
+pub fn annotate(mut img: Image, f: Font, text: str, s: Style, x: f64, y: f64, ax: f64, ay: f64) needs { std.tasks.Tasks } {
+    let lines: Vec<str> = []
+    for l in text.split("\n") { lines.push(l.clone()) }
+    let high = line_height(f, s)
+    let up = std.f64.ceil(f.ascent * s.em())
+    let total = high * lines.len().to_f64()
+    let r: [f64; 6] = [std.f64.cos(ax * PI / 180.0), std.f64.sin(ax * PI / 180.0), -std.f64.sin(ay * PI / 180.0), std.f64.cos(ay * PI / 180.0), 0.0, 0.0]
+    let w = img.w.to_f64()
+    let h = img.h.to_f64()
+    for i in 0..lines.len() {
+        let wide = text_width(f, lines[i], s)
+        let k = i.to_f64()
+        // Where the baseline starts, relative to the anchor, before turning.
+        let bx = match s.gravity {
+            .North | .Center | .South => -wide / 2.0, .NorthEast | .East | .SouthEast => -wide,
+            .Undefined => if s.align == 1 { -wide / 2.0 } else if s.align == 2 { -wide } else { 0.0 }, _ => 0.0,
+        }
+        let by = match s.gravity {
+            .Undefined => k * high, .NorthWest | .North | .NorthEast => up + k * high,
+            .West | .Center | .East => up - total / 2.0 + k * high,
+            _ => up - total + k * high,
+        }
+        let px = match s.gravity { .North | .Center | .South => w / 2.0 + x, .NorthEast | .East | .SouthEast => w - x, _ => x }
+        let py = match s.gravity { .West | .Center | .East => h / 2.0 + y, .SouthWest | .South | .SouthEast => h - y, _ => y }
+        let m = then_affine([r[0], r[1], r[2], r[3], px, py], [1.0, 0.0, 0.0, 1.0, bx, by])
+        if s.under.a > 0.0 {
+            let b = Outline.new()
+            let c: [(f64, f64); 4] = [(0.0, -up), (wide, -up), (wide, high - up), (0.0, high - up)]
+            for j in 0..4 {
+                let q = apply_affine(m, Pt { x: c[j].0, y: c[j].1 })
+                if j == 0 { b.move_to(q.x, q.y) } else { b.line_to(q.x, q.y) }
+            }
+            b.close()
+            if !s.under.is_gray() { img.to_colour() }
+            paint_cover(mut img, fill_cover(b, false, img.w, img.h, true), s.under)
+        }
+        let o = text_outline(f, lines[i], s, m)
+        o.lines.reverse()
+        paint(mut img, o, s, 1.0)
+    }
+}
+
+/// Splits text into lines no wider than `width`.
+pub fn wrap(f: Font, text: str, s: Style, width: f64) -> str {
+    let out = ""
+    let first = true
+    for para in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let line = ""
+        for word in para.split(" ") {
+            let next = if line.len() == 0 { word.clone() } else { "$line $word" }
+            if line.len() > 0 && text_width(f, next, s) > width {
+                out.push("$line\n")
+                line = word.clone()
+            } else { line = next }
+        }
+        out.push(line)
+    }
+    out
+}
+
+priv fn widest(f: Font, t: str, s: Style) -> f64 {
+    let m: f64 = 0.0
+    for l in t.split("\n") { m = std.num.max(m, text_width(f, l, s)) }
+    m
+}
+
+/// `label:` and `caption:`. With a box to fill and no size, picks the largest that fits.
+pub fn label(f: Font, text0: str, style: Style, w: u64, h: u64, wraps: bool, fixed: bool, back: Colour) -> Image needs { std.tasks.Tasks } {
+    let s = Style { font: style.font.clone(), dashes: [], ..copy_style(style) }
+    let text = text0.clone()
+    if !fixed && (w > 0 || h > 0) && (!wraps || h > 0) {
+        let lo: f64 = 1.0
+        let hi: f64 = 4096.0
+        while hi - lo > 0.25 {
+            let mid = (lo + hi) / 2.0
+            s.size = mid
+            let t = if wraps && w > 0 { wrap(f, text0, s, w.to_f64()) } else { text0.clone() }
+            let lines = t.split("\n").len().to_f64()
+            let fits = (w == 0 || widest(f, t, s) + 1.0 <= w.to_f64()) && (h == 0 || lines * line_height(f, s) <= h.to_f64())
+            if fits { lo = mid } else { hi = mid }
+        }
+        s.size = lo
+    }
+    if wraps && w > 0 { text = wrap(f, text0, s, w.to_f64()) }
+    let wide = if w > 0 { w } else { std.num.max(std.f64.ceil(widest(f, text, s) + 1.0 + s.stroke_width * (if s.stroke.a > 0.0 { 1.0 } else { 0.0 })).to_u64(), 1) }
+    let high = if h > 0 { h } else { std.num.max(std.f64.ceil(line_height(f, s) * text.split("\n").len().to_f64() + 1.0).to_u64(), 1) }
+    let img = solid(wide, high, back)
+    img.depth = 16
+    if s.gravity == .Undefined { s.gravity = .NorthWest }
+    annotate(mut img, f, text, s, 0.0, 0.0, 0.0, 0.0)
+    img
+}
+
+pub fn copy_style(s: Style) -> Style {
+    Style {
+        fill: s.fill, stroke: s.stroke, stroke_width: s.stroke_width, under: s.under, font: s.font.clone(), size: s.size, density: s.density
+        gravity: s.gravity, kerning: s.kerning, word_gap: s.word_gap, line_gap: s.line_gap, evenodd: s.evenodd, smooth: s.smooth
+        join: match s.join { .Miter => .Miter, .Round => .Round, .Bevel => .Bevel }
+        cap: match s.cap { .Butt => .Butt, .Round => .Round, .Square => .Square }
+        miter: s.miter, dashes: s.dashes.clone(), dash_offset: s.dash_offset, fuzz: s.fuzz, align: s.align
+    }
+}
+
+/// Splits a drawing into words. Quoted text is one word, marked by a leading quote.
+priv fn tokens(text: str) -> Vec<str> {
+    let d: [u8] = text
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        if b == ' ' || b == ',' || b == '\n' || b == '\t' || b == '\r' || b == ';' { i += 1; continue }
+        if b == '#' && (out.len() == 0 || i == 0 || d[i - 1] == '\n') {
+            while i < d.len() && d[i] != '\n' { i += 1 }
+            continue
+        }
+        if b == '\'' || b == '"' || b == '{' {
+            let end: u8 = if b == '{' { '}' } else { b }
+            let w = std.bytes.Bytes.new()
+            w.push_byte('\'')
+            i += 1
+            while i < d.len() && d[i] != end {
+                if d[i] == '\\' && i + 1 < d.len() && (d[i + 1] == end || d[i + 1] == '\\') { i += 1 }
+                w.push_byte(d[i])
+                i += 1
+            }
+            i += 1
+            out.push(std.text.from_utf8_lossy(w.view_of()))
+            continue
+        }
+        let from = i
+        let deep: u64 = 0
+        while i < d.len() {
+            let c = d[i]
+            if c == '(' { deep += 1 }
+            if c == ')' && deep > 0 { deep -= 1; i += 1; continue }
+            if deep == 0 && (c == ' ' || c == ',' || c == '\n' || c == '\t' || c == '\r' || c == ';') { break }
+            i += 1
+        }
+        out.push(std.text.from_utf8_lossy(d[from..i]))
+    }
+    out
+}
+
+priv struct Words { at: u64 = 0 }
+
+priv fn number_next(t: Vec<str>, w: Words) -> bool {
+    if w.at >= t.len() || t[w.at].len() == 0 { return false }
+    let b = t[w.at].byte(0)
+    (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.'
+}
+
+priv fn num(t: Vec<str>, mut w: Words) -> f64 fails { Stop } {
+    if w.at >= t.len() { fail Stop.Say("unexpected end of drawing") }
+    let s = t[w.at]
+    w.at += 1
+    let v = numbers(s)
+    if v.len() == 0 { fail Stop.Say("expected a number in drawing, found '$s'") }
+    v[0].v
+}
+
+priv fn bare(t: Vec<str>, mut w: Words) -> str fails { Stop } {
+    if w.at >= t.len() { fail Stop.Say("unexpected end of drawing") }
+    let s = t[w.at]
+    w.at += 1
+    if s.len() > 0 && s.byte(0) == '\'' { s[1..s.len()].clone() } else { s.clone() }
+}
+
+/// Parses SVG path data.
+pub fn svg_path(text: str, mut o: Outline, scale: f64) fails { Stop } {
+    let d: [u8] = text
+    let i: u64 = 0
+    let cmd: u8 = 'M'
+    let start = Pt { x: 0.0, y: 0.0 }
+    let ctrl = Pt { x: 0.0, y: 0.0 }
+    let last: u8 = ' '
+    while true {
+        while i < d.len() && (d[i] == ' ' || d[i] == ',' || d[i] == '\n' || d[i] == '\t' || d[i] == '\r') { i += 1 }
+        if i >= d.len() { break }
+        let b = d[i]
+        let fresh = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if fresh { cmd = b; i += 1 }
+        let up = if cmd >= 'a' { cmd - 32 } else { cmd }
+        let rel = cmd >= 'a'
+        if up == 'Z' {
+            if !fresh { fail Stop.Say("invalid path in drawing") }
+            o.close()
+            last = up
+            continue
+        }
+        let need: u64 = match up { 'M' | 'L' | 'T' => 2, 'H' | 'V' => 1, 'C' => 6, 'S' | 'Q' => 4, 'A' => 7, _ => { fail Stop.Say("invalid path in drawing") } }
+        let v: [f64; 7] = [0.0; 7]
+        for k in 0..need {
+            while i < d.len() && (d[i] == ' ' || d[i] == ',' || d[i] == '\n' || d[i] == '\t' || d[i] == '\r') { i += 1 }
+            if up == 'A' && (k == 3 || k == 4) && i < d.len() {
+                // Flags may be written without separators.
+                v[k] = if d[i] == '1' { 1.0 } else { 0.0 }
+                i += 1
+                continue
+            }
+            let from = i
+            if i < d.len() && (d[i] == '-' || d[i] == '+') { i += 1 }
+            let dot = false
+            while i < d.len() {
+                let c = d[i]
+                if c == '.' && dot { break }
+                if c == '.' { dot = true }
+                if (c == 'e' || c == 'E') && i + 1 < d.len() { i += 2; continue }
+                if !((c >= '0' && c <= '9') || c == '.') { break }
+                i += 1
+            }
+            if from == i { fail Stop.Say("invalid path in drawing") }
+            let n = numbers(text[from..i].clone())
+            if n.len() == 0 { fail Stop.Say("invalid path in drawing") }
+            v[k] = n[0].v
+        }
+        // After `Z` the next command starts from where the closed part began.
+        let p = if last == 'Z' { start } else { o.at() }
+        if last == 'Z' && up != 'M' { o.move_to(start.x, start.y) }
+        let ox = if rel { p.x } else { 0.0 }
+        let oy = if rel { p.y } else { 0.0 }
+        match up {
+            'M' => {
+                o.move_to(v[0] + ox, v[1] + oy)
+                start = Pt { x: v[0] + ox, y: v[1] + oy }
+                cmd = if rel { 'l' } else { 'L' }
+            },
+            'L' => o.line_to(v[0] + ox, v[1] + oy),
+            'H' => o.line_to(v[0] + ox, p.y),
+            'V' => o.line_to(p.x, v[0] + oy),
+            'C' => {
+                o.cubic_to(v[0] + ox, v[1] + oy, v[2] + ox, v[3] + oy, v[4] + ox, v[5] + oy, scale)
+                ctrl = Pt { x: v[2] + ox, y: v[3] + oy }
+            },
+            'S' => {
+                let c = if last == 'C' || last == 'S' { Pt { x: 2.0 * p.x - ctrl.x, y: 2.0 * p.y - ctrl.y } } else { p }
+                o.cubic_to(c.x, c.y, v[0] + ox, v[1] + oy, v[2] + ox, v[3] + oy, scale)
+                ctrl = Pt { x: v[0] + ox, y: v[1] + oy }
+            },
+            'Q' => {
+                o.quad_to(v[0] + ox, v[1] + oy, v[2] + ox, v[3] + oy, scale)
+                ctrl = Pt { x: v[0] + ox, y: v[1] + oy }
+            },
+            'T' => {
+                let c = if last == 'Q' || last == 'T' { Pt { x: 2.0 * p.x - ctrl.x, y: 2.0 * p.y - ctrl.y } } else { p }
+                o.quad_to(c.x, c.y, v[0] + ox, v[1] + oy, scale)
+                ctrl = c
+            },
+            _ => svg_arc(mut o, p, v[0].abs(), v[1].abs(), v[2], v[3] != 0.0, v[4] != 0.0, Pt { x: v[5] + ox, y: v[6] + oy }, scale),
+        }
+        last = up
+    }
+}
+
+priv fn svg_arc(mut o: Outline, a: Pt, rx0: f64, ry0: f64, tilt: f64, large: bool, sweep: bool, b: Pt, scale: f64) {
+    if rx0 <= 0.0 || ry0 <= 0.0 {
+        o.line_to(b.x, b.y)
+        return
+    }
+    let c = std.f64.cos(tilt * PI / 180.0)
+    let s = std.f64.sin(tilt * PI / 180.0)
+    let dx = (a.x - b.x) / 2.0
+    let dy = (a.y - b.y) / 2.0
+    let x = c * dx + s * dy
+    let y = -s * dx + c * dy
+    let grow = std.f64.sqrt(std.num.max(x * x / (rx0 * rx0) + y * y / (ry0 * ry0), 1.0))
+    let rx = rx0 * grow
+    let ry = ry0 * grow
+    let bottom = rx * rx * y * y + ry * ry * x * x
+    if bottom <= 0.0 { return }
+    let k = std.f64.sqrt(std.num.max((rx * rx * ry * ry - bottom) / bottom, 0.0)) * (if large == sweep { -1.0 } else { 1.0 })
+    let px = k * rx * y / ry
+    let py = -k * ry * x / rx
+    let t0 = std.f64.atan2((y - py) / ry, (x - px) / rx)
+    let t1 = std.f64.atan2((-y - py) / ry, (-x - px) / rx)
+    let d = t1 - t0
+    if sweep && d < 0.0 { d += 2.0 * PI }
+    if !sweep && d > 0.0 { d -= 2.0 * PI }
+    let cx = c * px - s * py + (a.x + b.x) / 2.0
+    let cy = s * px + c * py + (a.y + b.y) / 2.0
+    let n = std.num.clamp(std.f64.sqrt(std.num.max(rx, ry) * scale) * d.abs() * 2.0 + 6.0, 6.0, 2000.0).to_u64()
+    for i in 1..n + 1 {
+        let t = t0 + d * i.to_f64() / n.to_f64()
+        o.line_to(cx + rx * std.f64.cos(t) * c - ry * std.f64.sin(t) * s, cy + rx * std.f64.cos(t) * s + ry * std.f64.sin(t) * c)
+    }
+}
+
+/// An `image` primitive, which the caller loads and composites.
+pub struct Placed { pub mode: str, pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub path: str }
+
+/// Runs a drawing. `image` primitives need file access, so the drawing stops at each one and
+/// returns it with where to go on from.
+pub struct Drawing { priv words: Vec<str>, priv at: Words, priv s: Style, priv m: [f64; 6], priv stack: Vec<(Style, [f64; 6])>, priv font: Option<Font>, priv font_name: str }
+
+pub fn Drawing.new(text: str, s: Style) -> Drawing {
+    Drawing { words: tokens(text), at: Words {}, s: copy_style(s), m: IDENTITY, stack: [], font: .None, font_name: "" }
+}
+
+pub fn Drawing.run(mut d: Drawing, mut img: Image) -> Option<Placed> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
+    while d.at.at < d.words.len() {
+        let op = std.text.ascii_lower_str(bare(d.words, mut d.at)?)
+        let scale = std.f64.sqrt((d.m[0] * d.m[3] - d.m[1] * d.m[2]).abs())
+        let o = Outline.new()
+        let shape = true
+        match op {
+            "push" => {
+                let _ = bare(d.words, mut d.at)?
+                d.stack.push((copy_style(d.s), d.m))
+                shape = false
+            },
+            "pop" => {
+                let _ = bare(d.words, mut d.at)?
+                if d.stack.len() > 0 {
+                    let n = d.stack.len() - 1
+                    d.s = copy_style(d.stack[n].0)
+                    d.m = d.stack[n].1
+                    d.stack.truncate(n)
+                }
+                shape = false
+            },
+            "translate" => {
+                let x = num(d.words, mut d.at)?
+                let y = num(d.words, mut d.at)?
+                d.m = then_affine(d.m, [1.0, 0.0, 0.0, 1.0, x, y])
+                shape = false
+            },
+            "scale" => {
+                let x = num(d.words, mut d.at)?
+                let y = if number_next(d.words, d.at) { num(d.words, mut d.at)? } else { x }
+                d.m = then_affine(d.m, [x, 0.0, 0.0, y, 0.0, 0.0])
+                shape = false
+            },
+            "rotate" => {
+                let a = num(d.words, mut d.at)? * PI / 180.0
+                d.m = then_affine(d.m, [std.f64.cos(a), std.f64.sin(a), -std.f64.sin(a), std.f64.cos(a), 0.0, 0.0])
+                shape = false
+            },
+            "skewx" => { let a = num(d.words, mut d.at)? * PI / 180.0; d.m = then_affine(d.m, [1.0, 0.0, std.f64.tan(a), 1.0, 0.0, 0.0]); shape = false },
+            "skewy" => { let a = num(d.words, mut d.at)? * PI / 180.0; d.m = then_affine(d.m, [1.0, std.f64.tan(a), 0.0, 1.0, 0.0, 0.0]); shape = false },
+            "affine" => {
+                let v: [f64; 6] = [0.0; 6]
+                for i in 0..6 { v[i] = num(d.words, mut d.at)? }
+                d.m = then_affine(d.m, v)
+                shape = false
+            },
+            "fill" => { d.s.fill = parse_colour(bare(d.words, mut d.at)?)?; shape = false },
+            "stroke" => { d.s.stroke = parse_colour(bare(d.words, mut d.at)?)?; shape = false },
+            "stroke-width" => { d.s.stroke_width = num(d.words, mut d.at)?; shape = false },
+            "fill-opacity" | "stroke-opacity" | "opacity" => {
+                let t = bare(d.words, mut d.at)?
+                let v = numbers(t)
+                if v.len() == 0 { fail Stop.Say("expected an opacity in drawing, found '$t'") }
+                let a = (clamp_unit(if v[0].percent { v[0].v / 100.0 } else { v[0].v }) * 65535.0).to_f32()
+                if op != "stroke-opacity" { d.s.fill.a = a }
+                if op != "fill-opacity" { d.s.stroke.a = a }
+                shape = false
+            },
+            "fill-rule" | "clip-rule" => { d.s.evenodd = std.text.ascii_lower_str(bare(d.words, mut d.at)?) == "evenodd"; shape = false },
+            "stroke-linecap" => { d.s.cap = match std.text.ascii_lower_str(bare(d.words, mut d.at)?) { "round" => .Round, "square" => .Square, _ => .Butt }; shape = false },
+            "stroke-linejoin" => { d.s.join = match std.text.ascii_lower_str(bare(d.words, mut d.at)?) { "round" => .Round, "bevel" => .Bevel, _ => .Miter }; shape = false },
+            "stroke-miterlimit" => { d.s.miter = num(d.words, mut d.at)?; shape = false },
+            "stroke-dasharray" => {
+                d.s.dashes = []
+                if number_next(d.words, d.at) { while number_next(d.words, d.at) { let v = num(d.words, mut d.at)?; d.s.dashes.push(v) } } else { let _ = bare(d.words, mut d.at)? }
+                if d.s.dashes.len() % 2 == 1 { let c = d.s.dashes.clone(); for v in c { d.s.dashes.push(v) } }
+                shape = false
+            },
+            "stroke-dashoffset" => { d.s.dash_offset = num(d.words, mut d.at)?; shape = false },
+            "stroke-antialias" | "text-antialias" => { d.s.smooth = num(d.words, mut d.at)? != 0.0; shape = false },
+            "font" | "font-family" => { d.s.font = bare(d.words, mut d.at)?; shape = false },
+            "font-size" => { d.s.size = num(d.words, mut d.at)?; shape = false },
+            "font-style" | "font-weight" | "font-stretch" | "encoding" | "decorate" => { let _ = bare(d.words, mut d.at)?; shape = false },
+            "kerning" => { d.s.kerning = num(d.words, mut d.at)?; shape = false },
+            "interline-spacing" => { d.s.line_gap = num(d.words, mut d.at)?; shape = false },
+            "interword-spacing" => { d.s.word_gap = num(d.words, mut d.at)?; shape = false },
+            "text-undercolor" => { d.s.under = parse_colour(bare(d.words, mut d.at)?)?; shape = false },
+            "text-align" | "text-anchor" => {
+                d.s.align = match std.text.ascii_lower_str(bare(d.words, mut d.at)?) { "center" | "middle" => 1, "right" | "end" => 2, _ => 0 }
+                shape = false
+            },
+            "gravity" => {
+                let g = bare(d.words, mut d.at)?
+                let .Some(v) = gravity_named(g) else { fail Stop.Say("unrecognized gravity '$g'") }
+                d.s.gravity = v
+                shape = false
+            },
+            "viewbox" => { for _ in 0..4 { let _ = num(d.words, mut d.at)? }; shape = false },
+            "point" => {
+                let p = apply_affine(d.m, Pt { x: num(d.words, mut d.at)?, y: num(d.words, mut d.at)? })
+                let x = std.f64.floor(p.x + 0.5).to_i64()
+                let y = std.f64.floor(p.y + 0.5).to_i64()
+                if x >= 0 && y >= 0 && x < img.w.to_i64() && y < img.h.to_i64() {
+                    if !d.s.fill.is_gray() { img.to_colour() }
+                    paint_cover(mut img, Cover { x: x, y: y, w: 1, h: 1, v: [1.0] }, d.s.fill)
+                }
+                shape = false
+            },
+            "color" | "matte" | "alpha" => {
+                let x = num(d.words, mut d.at)?.to_u64()
+                let y = num(d.words, mut d.at)?.to_u64()
+                let how = std.text.ascii_lower_str(bare(d.words, mut d.at)?)
+                if x < img.w && y < img.h {
+                    if op != "color" { img.add_alpha() } else { img.fit_colour(d.s.fill) }
+                    flood(mut img, x, y, how, d.s.fill, op != "color", d.s.fuzz, .None)
+                }
+                shape = false
+            },
+            "text" => {
+                let x = num(d.words, mut d.at)?
+                let y = num(d.words, mut d.at)?
+                let t = bare(d.words, mut d.at)?
+                if d.font.is_none() || d.font_name != d.s.font {
+                    d.font = .Some(find_font(d.s.font)?)
+                    d.font_name = d.s.font.clone()
+                }
+                if d.font is .Some(f) {
+                    let p = if d.s.gravity == .Undefined { apply_affine(d.m, Pt { x: x, y: y }) } else { Pt { x: x + d.m[4], y: y + d.m[5] } }
+                    let s = copy_style(d.s)
+                    s.size = s.size * scale
+                    annotate(mut img, f, t, s, p.x, p.y, std.f64.atan2(d.m[1], d.m[0]) * 180.0 / PI, std.f64.atan2(-d.m[2], d.m[3]) * 180.0 / PI)
+                }
+                shape = false
+            },
+            "image" => {
+                let mode = bare(d.words, mut d.at)?
+                let x = num(d.words, mut d.at)?
+                let y = num(d.words, mut d.at)?
+                let w = num(d.words, mut d.at)?
+                let h = num(d.words, mut d.at)?
+                let path = bare(d.words, mut d.at)?
+                return .Some(Placed { mode: mode, x: x, y: y, w: w, h: h, path: path })
+            },
+            "line" => {
+                // A pixel's centre is at a whole coordinate here, as in ImageMagick.
+                o.move_to(num(d.words, mut d.at)?, num(d.words, mut d.at)?)
+                o.line_to(num(d.words, mut d.at)?, num(d.words, mut d.at)?)
+            },
+            "rectangle" | "roundrectangle" => {
+                let a = num(d.words, mut d.at)?
+                let b = num(d.words, mut d.at)?
+                let c = num(d.words, mut d.at)?
+                let e = num(d.words, mut d.at)?
+                let x0 = std.num.min(a, c)
+                let x1 = std.num.max(a, c)
+                let y0 = std.num.min(b, e)
+                let y1 = std.num.max(b, e)
+                if op == "rectangle" {
+                    o.move_to(x0, y0)
+                    o.line_to(x1, y0)
+                    o.line_to(x1, y1)
+                    o.line_to(x0, y1)
+                } else {
+                    let rx = std.num.min(num(d.words, mut d.at)?, (x1 - x0) / 2.0)
+                    let ry = std.num.min(num(d.words, mut d.at)?, (y1 - y0) / 2.0)
+                    o.arc(x1 - rx, y0 + ry, rx, ry, -90.0, 0.0, scale, false)
+                    o.arc(x1 - rx, y1 - ry, rx, ry, 0.0, 90.0, scale, true)
+                    o.arc(x0 + rx, y1 - ry, rx, ry, 90.0, 180.0, scale, true)
+                    o.arc(x0 + rx, y0 + ry, rx, ry, 180.0, 270.0, scale, true)
+                }
+                o.close()
+            },
+            "circle" => {
+                let x = num(d.words, mut d.at)?
+                let y = num(d.words, mut d.at)?
+                let px = num(d.words, mut d.at)? - x
+                let py = num(d.words, mut d.at)? - y
+                let r = std.f64.sqrt(px * px + py * py)
+                o.arc(x, y, r, r, 0.0, 360.0, scale, false)
+                o.close()
+            },
+            "ellipse" => {
+                let v: [f64; 6] = [0.0; 6]
+                for i in 0..6 { v[i] = num(d.words, mut d.at)? }
+                let end = v[5]
+                while end < v[4] { end += 360.0 }
+                o.arc(v[0], v[1], v[2], v[3], v[4], end, scale, false)
+                if end - v[4] >= 360.0 { o.close() }
+            },
+            "arc" => {
+                let v: [f64; 6] = [0.0; 6]
+                for i in 0..6 { v[i] = num(d.words, mut d.at)? }
+                let end = v[5]
+                while end < v[4] { end += 360.0 }
+                o.arc((v[0] + v[2]) / 2.0, (v[1] + v[3]) / 2.0, (v[2] - v[0]).abs() / 2.0, (v[3] - v[1]).abs() / 2.0, v[4], end, scale, false)
+            },
+            "polyline" | "polygon" => {
+                let first = true
+                while number_next(d.words, d.at) {
+                    let x = num(d.words, mut d.at)?
+                    let y = num(d.words, mut d.at)?
+                    if first { o.move_to(x, y) } else { o.line_to(x, y) }
+                    first = false
+                }
+                if op == "polygon" { o.close() }
+            },
+            "bezier" => {
+                let p: Vec<Pt> = []
+                while number_next(d.words, d.at) { p.push(Pt { x: num(d.words, mut d.at)?, y: num(d.words, mut d.at)? }) }
+                if p.len() > 1 {
+                    o.move_to(p[0].x, p[0].y)
+                    // A single curve of any degree, by de Casteljau's method.
+                    let n = std.num.min(p.len() * 40, 400)
+                    for i in 1..n + 1 {
+                        let t = i.to_f64() / n.to_f64()
+                        let q = p.clone()
+                        for k in 1..q.len() { for j in 0..q.len() - k { q[j] = Pt { x: q[j].x + (q[j + 1].x - q[j].x) * t, y: q[j].y + (q[j + 1].y - q[j].y) * t } } }
+                        o.line_to(q[0].x, q[0].y)
+                    }
+                }
+            },
+            "path" => svg_path(bare(d.words, mut d.at)?, mut o, scale)?,
+            _ => { fail Stop.Say("non-conforming drawing primitive definition '$op'") },
+        }
+        if shape && o.lines.len() > 0 {
+            // Shapes are given in pixel centres; the rasteriser measures from pixel corners.
+            o.transform(then_affine([1.0, 0.0, 0.0, 1.0, 0.5, 0.5], d.m))
+            if op == "line" && d.s.stroke.a <= 0.0 {
+                // A line without a stroke is drawn one pixel wide in the fill colour.
+                let s = copy_style(d.s)
+                s.stroke = d.s.fill
+                s.fill = CLEAR
+                s.stroke_width = 1.0
+                paint(mut img, o, s, 1.0)
+            } else if d.s.stroke.a <= 0.0 && (op == "rectangle" || op == "polygon" || op == "circle" || op == "ellipse" || op == "roundrectangle") {
+                // Without a stroke, ImageMagick's shapes include the pixels on their border.
+                let s = copy_style(d.s)
+                s.stroke = s.fill
+                s.stroke_width = 1.0
+                let e = stroke_outline(o, 1.0, .Miter, .Butt, 10.0, [], 0.0, 1.0)
+                let c = fill_cover(o, s.evenodd, img.w, img.h, s.smooth)
+                if !s.fill.is_gray() { img.to_colour() }
+                paint_cover(mut img, union_cover(c, fill_cover(e, false, img.w, img.h, s.smooth)), s.fill)
+            } else { paint(mut img, o, d.s, scale) }
+        }
+    }
+    .None
+}
+
+/// The larger of two covers at each pixel.
+priv fn union_cover(a: Cover, b: Cover) -> Cover {
+    if a.w == 0 || a.h == 0 { return Cover { x: b.x, y: b.y, w: b.w, h: b.h, v: b.v.clone() } }
+    if b.w == 0 || b.h == 0 { return Cover { x: a.x, y: a.y, w: a.w, h: a.h, v: a.v.clone() } }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    let w = (std.num.max(a.x + a.w.to_i64(), b.x + b.w.to_i64()) - x).to_u64()
+    let h = (std.num.max(a.y + a.h.to_i64(), b.y + b.h.to_i64()) - y).to_u64()
+    let out = Cover { x: x, y: y, w: w, h: h, v: Vec.filled<f32>(w * h, 0.0) }
+    for r in 0..a.h { for c in 0..a.w { out.v[((a.y - y).to_u64() + r) * w + (a.x - x).to_u64() + c] = a.v[r * a.w + c] } }
+    for r in 0..b.h {
+        for c in 0..b.w {
+            let o = ((b.y - y).to_u64() + r) * w + (b.x - x).to_u64() + c
+            out.v[o] = std.num.max(out.v[o], b.v[r * b.w + c])
+        }
+    }
+    out
+}
+
+/// `-floodfill` and the drawing methods `point`, `replace`, `floodfill`, `filltoborder`, `reset`.
+/// `target` overrides the colour that the fill spreads over.
+pub fn flood(mut img: Image, x: u64, y: u64, how: str, fill: Colour, only_alpha: bool, fuzz: f64, target: Option<Colour>) {
+    let w = img.w
+    let h = img.h
+    let ch = img.channels
+    let n = img.colours()
+    let border = how == "filltoborder"
+    let seed = if target is .Some(t) { t } else { img.colour_at(x, y) }
+    let hit = Vec.zeroed_u8(w * h)
+    if how == "reset" || how == "replace" || how == "point" {
+        for i in 0..w * h {
+            let on = if how == "point" { i == y * w + x } else { how == "reset" || alike(img.data[i * ch..i * ch + ch], n, img.alpha, seed, fuzz) }
+            if on { hit[i] = 1 }
+        }
+    } else {
+        let stack: Vec<u64> = [y * w + x]
+        while stack.len() > 0 {
+            let i = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            if hit[i] == 1 { continue }
+            if alike(img.data[i * ch..i * ch + ch], n, img.alpha, seed, fuzz) == border { continue }
+            hit[i] = 1
+            if i % w > 0 { stack.push(i - 1) }
+            if i % w + 1 < w { stack.push(i + 1) }
+            if i >= w { stack.push(i - w) }
+            if i + w < w * h { stack.push(i + w) }
+        }
+    }
+    for i in 0..w * h {
+        if hit[i] == 0 { continue }
+        if only_alpha { img.data[i * ch + ch - 1] = fill.a } else { put_colour(mut img.data.slice_mut(i * ch, i * ch + ch), fill, img.alpha) }
+    }
+}

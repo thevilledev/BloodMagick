@@ -1,0 +1,116 @@
+/// `-resize` geometry, following `GetGeometry` and `ParseMetaGeometry` in ImageMagick's
+/// `MagickCore/geometry.c`: `W`, `WxH`, `xH`, percentages, and the flags `! ^ < > @`.
+namespace bloodmagick
+
+@derive(Copy, Eq, Show) pub struct Size { pub w: u64, pub h: u64 }
+
+@derive(Copy) pub enum GeometryError { Bad, Unsupported }
+
+@derive(Copy) priv struct Spec {
+    w: Option<f64>
+    h: Option<f64>
+    percent: bool = false
+    exact: bool = false
+    fill: bool = false
+    only_shrink: bool = false
+    only_grow: bool = false
+    area: bool = false
+}
+
+priv fn number(text: str) -> Option<f64> fails { GeometryError } {
+    if text.is_empty() { return .None }
+    let v = std.num.parse_f64(text) catch { std.Malformed => { fail GeometryError.Bad } }
+    if !(v >= 0.0 && v <= 1.0e9) { fail GeometryError.Bad }
+    .Some(v)
+}
+
+priv fn parse_spec(text: str) -> Spec fails { GeometryError } {
+    let out = Spec { w: .None, h: .None }
+    let left = ""
+    let right = ""
+    let split = false
+    for c in text.chars() {
+        match c {
+            '%' => { out.percent = true },
+            '!' => { out.exact = true },
+            '^' => { out.fill = true },
+            '>' => { out.only_shrink = true },
+            '<' => { out.only_grow = true },
+            '@' => { out.area = true },
+            'x' | 'X' => {
+                if split { fail GeometryError.Bad }
+                split = true
+            },
+            ':' | '#' | '+' | '-' | ',' => { fail GeometryError.Unsupported },
+            _ => {
+                if !((c >= '0' && c <= '9') || c == '.') { fail GeometryError.Bad }
+                let digit = if c == '.' { "." } else { "${c - '0'}" }
+                if split { right.push(digit) } else { left.push(digit) }
+            },
+        }
+    }
+    out.w = number(left)?
+    out.h = number(right)?
+    if out.w.is_none() && out.h.is_none() { fail GeometryError.Bad }
+    out
+}
+
+priv fn round(x: f64) -> u64 { (x + 0.5).to_u64() }
+
+priv fn at_least_one(x: f64) -> u64 {
+    let r = std.f64.floor(x + 0.5)
+    (if r > 1.0 { r } else { 1.0 }).to_u64()
+}
+
+/// The size that `text` asks for, given the size of the image now.
+pub fn resolve_geometry(text: str, now: Size) -> Size fails { GeometryError } {
+    let spec = parse_spec(text)?
+    let base = now
+    let want = Size {
+        w: if spec.w is .Some(v) { round(v) } else { now.w }
+        h: if spec.h is .Some(v) { round(v) } else { now.h }
+    }
+    if spec.percent {
+        let sx = spec.w ?? 100.0
+        let sy = spec.h ?? sx
+        want = Size { w: round(sx * base.w.to_f64() / 100.0), h: round(sy * base.h.to_f64() / 100.0) }
+        base = want
+    }
+    if !spec.exact && want != base {
+        let bw = base.w.to_f64()
+        let bh = base.h.to_f64()
+        let ww = want.w.to_f64()
+        let wh = want.h.to_f64()
+        let k: f64 = 1.0
+        if spec.w.is_some() && spec.h.is_some() {
+            k = ww / bw
+            let other = wh / bh
+            if spec.fill { if k < other { k = other } } else { if k > other { k = other } }
+        } else if spec.w.is_some() {
+            k = ww / bw
+            if spec.fill && k < ww / bh { k = ww / bh }
+        } else {
+            k = wh / bh
+            if spec.fill && k < wh / bw { k = wh / bw }
+        }
+        want = Size { w: at_least_one(k * bw), h: at_least_one(k * bh) }
+    }
+    if spec.only_shrink {
+        if base.w < want.w { want.w = base.w }
+        if base.h < want.h { want.h = base.h }
+    }
+    if spec.only_grow {
+        if base.w > want.w { want.w = base.w }
+        if base.h > want.h { want.h = base.h }
+    }
+    if spec.area {
+        let area = (spec.w ?? 0.0) + std.f64.sqrt(0.000000000001)
+        let distance = (base.w.to_f64() * base.h.to_f64()).sqrt()
+        let shrink = distance * reciprocal(area.sqrt())
+        let sx = base.w.to_f64() * reciprocal(shrink)
+        let sy = base.h.to_f64() * reciprocal(shrink)
+        if sx < want.w.to_f64() || sy < want.h.to_f64() { want = Size { w: round(sx), h: round(sy) } }
+    }
+    if want.w == 0 || want.h == 0 { fail GeometryError.Bad }
+    want
+}

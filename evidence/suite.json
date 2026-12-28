@@ -1,0 +1,2456 @@
+{
+ "reference": "Version: ImageMagick 7.1.2-40 (Beta) Q16-HDRI x86_64 c3c401152:20261225 https://imagemagick.org",
+ "counts": {
+  "exact": 308,
+  "equal": 13,
+  "close": 14,
+  "known": 3,
+  "mixed": 5,
+  "drawn": 6
+ },
+ "commands": [
+  {
+   "command": "A -resize 50%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -resize 70x70",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -resize 200x200^ -gravity center -extent 200x200",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -resize 40x40! -filter Point",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -filter Box -resize 37x29!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -filter Hermite -resize 61x47!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -filter Cubic -resize 61x47!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -filter Gaussian -resize 61x47!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -filter Quadratic -resize 200x150!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -filter Robidoux -resize 61x47!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -thumbnail 64x64",
+   "grade": "equal",
+   "worst": 127,
+   "rms": 0.00031881043848116776,
+   "note": ""
+  },
+  {
+   "command": "T -resize 45x31",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -thumbnail 64x64^ -gravity center -crop 64x64+0+0 +repage",
+   "grade": "close",
+   "worst": 1868,
+   "rms": 0.0026701882495859257,
+   "note": ""
+  },
+  {
+   "command": "A -scale 50%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -scale 33x27!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -scale 300%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -scale 40x30!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -sample 50%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -sample 33x27!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -sample 250x200!",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -crop 40x30+10+20",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -crop 40x30+10+20 +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gravity center -crop 50x50+0+0 +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gravity southeast -crop 50x40+5+3 +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -crop 50%x50%+10+10 +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -crop 32x32 +repage -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -crop 3x2@ +repage +append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -crop 60x60-20-20",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gravity center -crop 16:9 +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -extent 160x140",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -background red -gravity center -extent 160x140",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -background blue -gravity north -extent 150x150",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -shave 10x5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -background navy -splice 10x20+30+10",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gravity south -background red -splice 0x18",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -chop 20x10+5+5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gravity east -chop 20x0",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -roll +20+10",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -roll -15-7",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -flip",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -flop",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -transpose",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -transverse",
+   "grade": "known",
+   "worst": 0,
+   "rms": 0.0,
+   "note": "ImageMagick leaves the canvas with an offset of +20-20"
+  },
+  {
+   "command": "A -rotate 90",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -rotate 180",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -rotate 270",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -rotate -90",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -rotate 90>",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -background black -rotate 15",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -background white -rotate -33.5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -background none -rotate 30",
+   "grade": "equal",
+   "worst": 139,
+   "rms": 2.7932772949764967e-05,
+   "note": ""
+  },
+  {
+   "command": "A -border 10x5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -bordercolor red -border 7",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -bordercolor blue -border 5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -bordercolor none -border 5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -mattecolor gray60 -frame 10x10+3+2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -trim",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -trim +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -fuzz 10% -trim +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -bordercolor white -border 20 -trim +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -magnify",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -shear 20x0",
+   "grade": "known",
+   "worst": 11455,
+   "rms": 0.010826464365259839,
+   "note": "resampled by the same filter as -distort, so edges are a little sharper"
+  },
+  {
+   "command": "A -virtual-pixel black -distort SRT 30",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -distort SRT 1.2,20",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -virtual-pixel white -distort Perspective '0,0,10,5 119,0,110,12 0,99,5,90 119,99,115,95'",
+   "grade": "equal",
+   "worst": 136,
+   "rms": 7.41255186883208e-05,
+   "note": ""
+  },
+  {
+   "command": "A -virtual-pixel black -distort Affine '0,0 10,5 100,0 95,10 0,80 5,85'",
+   "grade": "equal",
+   "worst": 110,
+   "rms": 8.42981553902811e-05,
+   "note": ""
+  },
+  {
+   "command": "A +distort SRT 25",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -virtual-pixel white -distort Arc 60",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -distort Barrel 0.1,0.05,0",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -virtual-pixel black -distort Polar 0",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -virtual-pixel black -distort DePolar 0",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -swirl 60",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -implode 0.3",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -background white -wave 5x40",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 2.5719076160190817e-07,
+   "note": ""
+  },
+  {
+   "command": "A -repage 200x200+10+10 -flatten",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -page +20+10 -background yellow -flatten",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -transpose -flip -rotate 90",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace gray",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace Gray -colorspace sRGB",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -grayscale Rec601Luma",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -grayscale average",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -grayscale brightness",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -grayscale lightness",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace RGB -resize 50% -colorspace sRGB",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 2.4126632029971613e-07,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace HSL -channel B -evaluate multiply 0.5 +channel -colorspace sRGB",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace Lab -colorspace sRGB",
+   "grade": "equal",
+   "worst": 15,
+   "rms": 3.560143240912986e-05,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace HSB -separate -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace Lab -separate -append",
+   "grade": "equal",
+   "worst": 5,
+   "rms": 2.104463832446625e-05,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace YCbCr -separate -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -colorspace XYZ -separate -append",
+   "grade": "equal",
+   "worst": 10,
+   "rms": 2.8132797869593837e-05,
+   "note": ""
+  },
+  {
+   "command": "A -set colorspace RGB -colorspace sRGB",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -negate",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -negate",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -channel R -negate",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -channel RG -negate +channel",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -modulate 120",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -modulate 100,50",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -modulate 100,150,120",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -modulate 80,120,60",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -brightness-contrast 20x10",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -brightness-contrast -10x-30",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -level 10%,90%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -level 10%,80%,1.5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -level 20%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A +level 20%,70%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A +level-colors navy,lemonchiffon",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -level-colors black,gray80",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gamma 2.2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gamma 0.45",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -gamma 1.2,0.9,1.5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -auto-level",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -auto-gamma",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -normalize",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -contrast-stretch 2%x5%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -contrast-stretch 0",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -linear-stretch 2%x3%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -contrast",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A +contrast",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -sigmoidal-contrast 5x50%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A +sigmoidal-contrast 5x50%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -equalize",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -threshold 50%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -channel G -threshold 40%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -black-threshold 30%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -white-threshold 70%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -posterize 4",
+   "grade": "mixed",
+   "worst": 21845,
+   "rms": 0.1388110893211292,
+   "note": ""
+  },
+  {
+   "command": "A -solarize 60%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -sepia-tone 80%",
+   "grade": "equal",
+   "worst": 3,
+   "rms": 1.3544799520289498e-05,
+   "note": ""
+  },
+  {
+   "command": "A -fill orange -tint 60",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fill blue -colorize 40",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fill red -colorize 10,50,90",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -fill lime -opaque red",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -fuzz 20% -fill lime -opaque red",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -fuzz 20% -fill lime +opaque red",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -transparent white",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -fuzz 10% -transparent white",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "L -fuzz 5% -fill cyan -floodfill +2+2 white",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate add 20%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate subtract 10%",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 1.318438213075872e-05,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate multiply 1.5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate divide 2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate pow 1.7",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate log 5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate max 50%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate min 40%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate set 30%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate and 40000",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -evaluate sine 2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -function polynomial 2,-1,0.2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -function sinusoid 3,90",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -color-matrix '0.393 0.769 0.189 0.349 0.686 0.168 0.272 0.534 0.131'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -color-matrix '1.2 0 0 0 0.9 0.1 0 0 1'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -clamp",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -channel R -separate",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -separate -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -separate -combine",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -separate -swap 0,2 -combine",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A ( -size 1x256 gradient:red-blue ) -clut",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "G ( -size 256x1 gradient:navy-yellow ) -clut",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -monochrome",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -colors 256 -colorspace gray",
+   "grade": "mixed",
+   "worst": 11192,
+   "rms": 0.02619542478153477,
+   "note": ""
+  },
+  {
+   "command": "A -colors 16",
+   "grade": "mixed",
+   "worst": 33113,
+   "rms": 0.094898085541603,
+   "note": ""
+  },
+  {
+   "command": "A +dither -colors 8",
+   "grade": "mixed",
+   "worst": 22834,
+   "rms": 0.05830096461612811,
+   "note": ""
+  },
+  {
+   "command": "L -unique-colors",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -ordered-dither o4x4",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -ordered-dither o8x8,4",
+   "grade": "mixed",
+   "worst": 21845,
+   "rms": 0.10393863930579783,
+   "note": ""
+  },
+  {
+   "command": "A -type Grayscale",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -type Bilevel",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -alpha off",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -alpha off",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -alpha remove",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -background red -alpha remove",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -background red -alpha remove -alpha off",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -alpha extract",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -alpha set",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -alpha on -channel A -evaluate multiply 0.5 +channel",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -alpha set -channel A -evaluate set 40% +channel",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -alpha copy",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -background red -alpha shape",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -background red -flatten",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T -channel A -separate",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -blur 0x1",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 6.788407118353623e-07,
+   "note": ""
+  },
+  {
+   "command": "A -blur 0x3",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 7.304700600872344e-07,
+   "note": ""
+  },
+  {
+   "command": "A -blur 0x12",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 9.160709877331643e-07,
+   "note": ""
+  },
+  {
+   "command": "A -blur 5x2",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 6.031658007492904e-07,
+   "note": ""
+  },
+  {
+   "command": "T -blur 0x2",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 7.237989608991483e-07,
+   "note": ""
+  },
+  {
+   "command": "G -blur 0x2",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 4.788631376065064e-07,
+   "note": ""
+  },
+  {
+   "command": "A -channel R -blur 0x4 +channel",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 4.6198983048714304e-07,
+   "note": ""
+  },
+  {
+   "command": "A -gaussian-blur 0x2",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 6.031658007492904e-07,
+   "note": ""
+  },
+  {
+   "command": "A -gaussian-blur 3x1.5",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 3.685403918056366e-07,
+   "note": ""
+  },
+  {
+   "command": "A -sharpen 0x1",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 5.484056522684527e-07,
+   "note": ""
+  },
+  {
+   "command": "A -sharpen 0x2",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 5.30420223662018e-07,
+   "note": ""
+  },
+  {
+   "command": "A -unsharp 0x1",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 9.849656280886592e-08,
+   "note": ""
+  },
+  {
+   "command": "A -unsharp 0x0.75+0.75+0.008",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 2.0894276245714736e-07,
+   "note": ""
+  },
+  {
+   "command": "A -unsharp 1.5x1+0.7+0.02",
+   "grade": "close",
+   "worst": 1107,
+   "rms": 0.0017774965983203708,
+   "note": ""
+  },
+  {
+   "command": "T -unsharp 0x1",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 1.2063316014985807e-07,
+   "note": ""
+  },
+  {
+   "command": "A -adaptive-sharpen 0x1",
+   "grade": "close",
+   "worst": 1112,
+   "rms": 0.001761356400566132,
+   "note": ""
+  },
+  {
+   "command": "A -edge 1",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -edge 2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -charcoal 1",
+   "grade": "equal",
+   "worst": 3,
+   "rms": 1.876844186093523e-05,
+   "note": ""
+  },
+  {
+   "command": "A -emboss 0x1",
+   "grade": "equal",
+   "worst": 8,
+   "rms": 1.262351715748071e-05,
+   "note": ""
+  },
+  {
+   "command": "A -median 1",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -statistic Median 5x5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -statistic Minimum 3x3",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -statistic Maximum 3x3",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -statistic Mean 3x3",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -statistic StandardDeviation 3x3",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology Erode Disk:2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology Dilate Square:1",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology Open Diamond:2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology Close Octagon:3",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology EdgeOut Disk:2",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology Edge Square",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology TopHat Disk:3",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -morphology Convolve '3x3: 0,-1,0 -1,5,-1 0,-1,0'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -convolve '1,2,1,2,4,2,1,2,1'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -define convolve:scale='!' -morphology Convolve Laplacian:0",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -motion-blur 0x8+45",
+   "grade": "equal",
+   "worst": 55,
+   "rms": 0.00017320926531111825,
+   "note": ""
+  },
+  {
+   "command": "A -motion-blur 0x5+0",
+   "grade": "equal",
+   "worst": 21,
+   "rms": 7.251942798919159e-05,
+   "note": ""
+  },
+  {
+   "command": "A -vignette 0x10",
+   "grade": "close",
+   "worst": 3040,
+   "rms": 0.009495427452122653,
+   "note": ""
+  },
+  {
+   "command": "T -background black -shadow 60x4+5+5 +repage",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 2.70517962220176e-07,
+   "note": ""
+  },
+  {
+   "command": "A ( +clone -background black -shadow 80x3+5+5 ) +swap -background white -layers merge +repage",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -raise 8x5",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "hald:4",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A ( hald:4 -negate ) -hald-clut",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A +raise 6",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "G -lat 15x15+5%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -lat 9x9-2%",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B +append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -gravity center -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -background green -gravity south +append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -gravity center -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -geometry +20+10 -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -gravity southeast -geometry 30x30+5+5 -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -gravity center -composite",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 2.0894276245714736e-07,
+   "note": ""
+  },
+  {
+   "command": "T B -gravity center -compose DstOver -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B M -composite",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 3.482379374285789e-07,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Multiply -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Screen -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Overlay -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose HardLight -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose SoftLight -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Darken -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Lighten -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Difference -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Exclusion -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose ColorDodge -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose ColorBurn -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose LinearBurn -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose LinearDodge -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose LinearLight -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose VividLight -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose PinLight -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose HardMix -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Plus -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose MinusSrc -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose MinusDst -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose DivideSrc -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose DivideDst -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Hue -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Saturate -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Luminize -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Colorize -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose CopyRed -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Copy -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose Multiply -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose Screen -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose Overlay -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose Difference -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T T -compose Xor -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose Atop -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose In -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose Out -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose DstIn -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose DstOut -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose DstAtop -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A T -compose Src -composite",
+   "grade": "known",
+   "worst": 61937,
+   "rms": 0.2896129430786324,
+   "note": "outside the overlay ImageMagick smears the overlay's edge pixels; here it is empty"
+  },
+  {
+   "command": "A T -compose Clear -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A M -alpha off -compose CopyAlpha -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A M -alpha off -compose CopyOpacity -composite -background red -flatten",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Dissolve -define compose:args=30 -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Blend -define compose:args=30 -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Blend -define compose:args=30x90 -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Mathematics -define compose:args=1,0,0,0 -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -compose Modulate -define compose:args=60 -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A ( B -resize 60x60! ) -gravity north -composite",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A ( +clone -flip ) -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A ( -clone 0 -blur 0x3 ) ( -clone 0 -negate ) -delete 0 +append",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 5.165203329414283e-07,
+   "note": ""
+  },
+  {
+   "command": "A B +swap -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -reverse +append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -delete 0",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A +duplicate -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -insert 0 -append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -evaluate-sequence mean",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A ( +clone -negate ) -evaluate-sequence max",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A ( +clone -flop ) -evaluate-sequence mean",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -layers merge",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -mosaic",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -flatten",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "T ( +clone -flop ) -background white -layers flatten",
+   "grade": "exact",
+   "worst": 1,
+   "rms": 2.559015767337823e-07,
+   "note": ""
+  },
+  {
+   "command": "A -write mpr:x +delete mpr:x mpr:x +append",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 xc:red",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 xc:none",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 'xc:rgba(10,200,30,0.5)'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 xc:#12345678",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 'xc:hsl(120,50%,40%)'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 xc:gray33",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 canvas:SteelBlue",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 gradient:",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 gradient:red-blue",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 'gradient:rgba(255,0,0,0)-blue'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 -define gradient:angle=90 gradient:black-white",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "-size 80x60 radial-gradient:yellow-green",
+   "grade": "close",
+   "worst": 818,
+   "rms": 0.004418496876143946,
+   "note": ""
+  },
+  {
+   "command": "-size 90x60 pattern:checkerboard",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fill red -draw 'rectangle 10,10 60,40'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fill none -stroke blue -strokewidth 3 -draw 'rectangle 10,10 60,40'",
+   "grade": "drawn",
+   "worst": 12982,
+   "rms": 0.014434811558091759,
+   "note": ""
+  },
+  {
+   "command": "A -fill yellow -stroke black -strokewidth 2 -draw 'circle 60,50 60,20'",
+   "grade": "close",
+   "worst": 13698,
+   "rms": 0.009470570516357966,
+   "note": ""
+  },
+  {
+   "command": "A -fill 'rgba(0,255,0,0.4)' -draw 'circle 60,50 80,50'",
+   "grade": "close",
+   "worst": 4166,
+   "rms": 0.0031267960634549564,
+   "note": ""
+  },
+  {
+   "command": "A -stroke red -strokewidth 2 -draw 'line 5,5 110,90'",
+   "grade": "close",
+   "worst": 31059,
+   "rms": 0.008347404258338806,
+   "note": ""
+  },
+  {
+   "command": "A -stroke red -draw 'line 5,20 110,20'",
+   "grade": "close",
+   "worst": 27885,
+   "rms": 0.004490021089840072,
+   "note": ""
+  },
+  {
+   "command": "A -fill purple -draw 'polygon 20,20 90,30 60,80'",
+   "grade": "close",
+   "worst": 12278,
+   "rms": 0.008102512656714106,
+   "note": ""
+  },
+  {
+   "command": "A -fill none -stroke white -strokewidth 4 -draw 'polyline 20,20 90,30 60,80'",
+   "grade": "drawn",
+   "worst": 26150,
+   "rms": 0.020514399802657776,
+   "note": ""
+  },
+  {
+   "command": "A -fill cyan -draw 'ellipse 60,50 40,20 0,360'",
+   "grade": "drawn",
+   "worst": 14783,
+   "rms": 0.011437400760310683,
+   "note": ""
+  },
+  {
+   "command": "A -fill none -stroke red -strokewidth 3 -draw 'arc 10,10 100,80 0,200'",
+   "grade": "drawn",
+   "worst": 26273,
+   "rms": 0.018688032227412343,
+   "note": ""
+  },
+  {
+   "command": "A -fill orange -draw 'roundrectangle 10,10 100,80 15,15'",
+   "grade": "close",
+   "worst": 12033,
+   "rms": 0.006194697895257898,
+   "note": ""
+  },
+  {
+   "command": "A -fill none -stroke black -strokewidth 2 -draw 'bezier 10,90 30,10 80,10 110,90'",
+   "grade": "close",
+   "worst": 31370,
+   "rms": 0.008540425214492388,
+   "note": ""
+  },
+  {
+   "command": "A -fill blue -draw 'path \"M 20,20 L 90,30 Q 100,80 50,90 C 30,80 10,60 20,20 Z\"'",
+   "grade": "drawn",
+   "worst": 35162,
+   "rms": 0.02616672602996458,
+   "note": ""
+  },
+  {
+   "command": "A -fill white -draw 'translate 60,50 rotate 30 rectangle -20,-10 20,10'",
+   "grade": "close",
+   "worst": 14482,
+   "rms": 0.009093176278207302,
+   "note": ""
+  },
+  {
+   "command": "A -fill red -draw 'point 10,10'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fill white -stroke none -draw 'fill-opacity 0.5 rectangle 20,20 100,80'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fill red -stroke green -strokewidth 6 -draw 'stroke-linejoin round polygon 30,30 90,30 60,80'",
+   "grade": "close",
+   "worst": 19138,
+   "rms": 0.0073852455287684166,
+   "note": ""
+  },
+  {
+   "command": "A -fill none -stroke red -strokewidth 3 -draw 'stroke-dasharray 8 4 line 5,50 115,50'",
+   "grade": "drawn",
+   "worst": 28656,
+   "rms": 0.01819944417132926,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'u*0.5'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'u.r'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx '(r+g+b)/3'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -channel R -fx 'g' +channel",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'i/w'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'hypot(i-w/2,j-h/2)<30?u:1-u'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A B -fx '(u+v)/2'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'u.p{w-i-1,j}'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'sin(i/10)*0.5+0.5'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'u^2 > 0.25 ? 1 : 0'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'xx=i/w; yy=j/h; xx*yy'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'u-mean'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -fx 'intensity'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -sparse-color Voronoi '10,10 red 100,20 blue 60,80 lime'",
+   "grade": "exact",
+   "worst": 0,
+   "rms": 0.0,
+   "note": ""
+  },
+  {
+   "command": "A -sparse-color Shepards '10,10 red 100,20 blue 60,80 lime'",
+   "grade": "equal",
+   "worst": 21,
+   "rms": 2.9540759655435747e-06,
+   "note": ""
+  }
+ ]
+}

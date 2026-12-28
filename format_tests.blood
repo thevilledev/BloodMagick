@@ -1,0 +1,134 @@
+/// Round trips through each file format, checked against the pixels that went in.
+namespace bloodmagick
+
+/// A picture with smooth parts, hard edges and, if asked, alpha. All samples fit in eight bits.
+priv fn scene(w: u64, h: u64, ch: u64) -> Image {
+    let img = Image.blank(w, h, ch, ch == 2 || ch == 4, 8)
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..ch {
+                let v = if (x / 7 + y / 5) % 3 == 0 { 40 + c * 60 } else { (x * 3 + y * 2 + c * 31) % 256 }
+                if img.alpha && c == ch - 1 { v = if x < 3 { 0 } else if y < 3 { 128 } else { 255 } }
+                img.data[(y * w + x) * ch + c] = v.to_f32() * 257.0
+            }
+        }
+    }
+    img
+}
+
+/// The largest difference between two pictures in 8-bit steps, both seen as RGBA.
+priv fn worst(a0: Image, b0: Image) -> f32 needs { std.tasks.Tasks } {
+    if a0.w != b0.w || a0.h != b0.h { return 255.0 }
+    let a = a0.clone()
+    let b = b0.clone()
+    a.to_colour()
+    b.to_colour()
+    a.add_alpha()
+    b.add_alpha()
+    let most: f32 = 0.0
+    for i in 0..a.data.len() { most = std.num.max(most, (a.data[i] - b.data[i]).abs() / 257.0) }
+    most
+}
+
+test "PNG keeps every pixel, whichever way it stores them" {
+    provide { std.tasks.PoolTasks } {
+        for ch in 1..5u64 {
+            for size in [(1u64, 1u64), (13, 9), (300, 200)] {
+                let img = scene(size.0, size.1, ch)
+                for level in [0u8, 1, 6, 9] { assert worst(decode_png(encode_png(img, PngOptions { level: level })?)?, img) == 0.0 }
+            }
+        }
+    }
+}
+
+test "PNG keeps sixteen bits" {
+    provide { std.tasks.PoolTasks } {
+        let img = scene(40, 30, 3)
+        img.depth = 16
+        for i in 0..img.data.len() { img.data[i] = ((i * 977) % 65536).to_f32() }
+        assert decode_png(encode_png(img, PngOptions { level: 6 })?)?.data == img.data
+    }
+}
+
+test "deflate gives back what went in" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let r = std.rand.seeded(seed)
+        for kind in 0..4u64 {
+            let d: Vec<u8> = []
+            let n = r.below(900_000) + 1
+            for i in 0..n {
+                d.push(match kind { 0 => r.below(256), 1 => (i / 97) % 7, 2 => if r.below(20) == 0 { r.below(256) } else { i % 251 }, _ => 9 }.to_u8())
+            }
+            for level in [1u8, 4, 6, 9] {
+                let z = compress_parallel(d, level)
+                assert std.compress.deflate.inflate_zlib(z, .{ max_out: n })? == d
+            }
+        }
+    }
+}
+
+test "TIFF, BMP, ICO and GIF keep every pixel they can hold" {
+    provide { std.tasks.PoolTasks } {
+        for ch in 1..5u64 {
+            let img = scene(61, 47, ch)
+            assert worst(decode_tiff(encode_tiff([img.clone()], .None))?[0], img) == 0.0
+            assert worst(decode_tiff(encode_tiff([img.clone()], .Lzw))?[0], img) == 0.0
+            assert worst(decode_tiff(encode_tiff([img.clone()], .Zip))?[0], img) == 0.0
+            assert worst(decode_bmp(encode_bmp(img))?, img) == 0.0
+            assert worst(decode_ico(encode_ico([img.clone()])?)?[0], img) == 0.0
+        }
+        // Few enough colours for one table, and long enough to outgrow twelve-bit codes.
+        let g = Image.blank(200, 160, 3, false, 8)
+        for i in 0..g.data.len() { g.data[i] = ((i / 3 * 7919 / 11) % 5 * 60).to_f32() * 257.0 }
+        assert worst(decode_gif(encode_gif([g.clone()], .None)?)?[0], g) == 0.0
+    }
+}
+
+test "GIF frames keep their place, delay and disposal" {
+    provide { std.tasks.PoolTasks } {
+        let a = solid(20, 10, parse_colour("red")?)
+        let b = solid(6, 5, parse_colour("blue")?)
+        b.page = Page { w: 20, h: 10, x: 3, y: 2 }
+        b.meta.delay = 7
+        b.meta.dispose = .Background
+        a.meta.loops = 0
+        let f = decode_gif(encode_gif([a, b], .None)?)?
+        assert f.len() == 2 && f[1].w == 6 && f[1].page == (Page { w: 20, h: 10, x: 3, y: 2 })
+        assert f[1].meta.delay == 7 && f[1].meta.dispose == .Background && f[0].meta.loops == 0
+        let whole = coalesce(f)
+        assert whole[1].w == 20 && whole[1].colour_at(4, 3).b == FULL && whole[1].colour_at(0, 0).r == FULL
+    }
+}
+
+test "JPEG stays close, in every arrangement" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(77, 53, 3, false, 8)
+        for y in 0..53 { for x in 0..77 { for c in 0..3 { img.data[(y * 77 + x) * 3 + c] = (x * 2 + y + c * 20).to_f32() * 257.0 } } }
+        for progressive in [false, true] {
+            for shape in [(1u64, 1u64), (2, 1), (2, 2)] {
+                let d = encode_jpeg(img, JpegOptions { quality: 95, progressive: progressive, across: shape.0, down: shape.1 })?
+                assert worst(decode_jpeg(d, 8)?, img) < 8.0
+            }
+        }
+        let g = scene(33, 20, 1)
+        assert decode_jpeg(encode_jpeg(g, JpegOptions { quality: 90 })?, 8)?.is_gray()
+    }
+}
+
+test "lossy WebP stays close, for one macroblock and for many" {
+    provide { std.tasks.PoolTasks } {
+        for size in [(1u64, 1u64), (16, 16), (17, 33), (350, 260)] {
+            let img = Image.blank(size.0, size.1, 4, true, 8)
+            for y in 0..img.h {
+                for x in 0..img.w {
+                    let o = (y * img.w + x) * 4
+                    for c in 0..3 { img.data[o + c] = (60 + (x + y * 2 + c * 10) / 6).to_f32() * 257.0 }
+                    img.data[o + 3] = (100 + x % 100).to_f32() * 257.0
+                }
+            }
+            let back = decode_webp(encode_webp(img, 90, false)?)?
+            assert worst(back, img) < 14.0
+            assert worst(decode_webp(encode_webp(img, 90, true)?)?, img) == 0.0
+        }
+    }
+}

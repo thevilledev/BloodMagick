@@ -1,0 +1,1059 @@
+/// Writing WebP files. Lossless files come from Blood's `image` package. The lossy encoder is this
+/// one: VP8 key frames (RFC 6386), with the transforms, rounding and quality scale of libwebp, but a
+/// simpler search and a single segment.
+namespace bloodmagick
+
+pub fn encode_webp(img: Image, quality: u64, lossless: bool) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    if img.w > 16_383 || img.h > 16_383 { fail Stop.Say("image too large for WebP") }
+    let chunks: Vec<(str, Vec<u8>)> = []
+    let alpha = img.alpha && !img.opaque()
+    if lossless {
+        chunks.push(("VP8L", vp8l_chunk(to_rgba8(img))?))
+    } else {
+        if alpha { chunks.push(("ALPH", alpha_chunk(img)?)) }
+        chunks.push(("VP8 ", encode_vp8(img, std.num.min(quality, 100))?))
+    }
+    let m = img.meta
+    let extended = (alpha && !lossless) || m.icc.len() + m.exif.len() + m.xmp.len() > 0
+    let body: Vec<u8> = b"WEBP"
+    if extended {
+        let flags: u8 = (if m.icc.len() > 0 { 0x20u8 } else { 0 }) + (if alpha { 0x10u8 } else { 0 }) + (if m.exif.len() > 0 { 0x08u8 } else { 0 }) + (if m.xmp.len() > 0 { 0x04u8 } else { 0 })
+        let x: Vec<u8> = [flags, 0, 0, 0]
+        for v in [img.w - 1, img.h - 1] { for s in 0..3 { x.push(((v >> (s * 8)) & 255).to_u8()) } }
+        riff_chunk(mut body, "VP8X", x)
+        if m.icc.len() > 0 { riff_chunk(mut body, "ICCP", m.icc) }
+    }
+    for c in chunks { riff_chunk(mut body, c.0, c.1) }
+    if m.exif.len() > 0 { riff_chunk(mut body, "EXIF", m.exif) }
+    if m.xmp.len() > 0 { riff_chunk(mut body, "XMP ", m.xmp) }
+    let out: Vec<u8> = b"RIFF"
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+    out
+}
+
+priv fn riff_chunk(mut out: Vec<u8>, name: str, data: [u8]) {
+    out.push_bytes(name)
+    out.push_u32_le(data.len().to_u32())
+    out.push_bytes(data)
+    if data.len() % 2 == 1 { out.push(0) }
+}
+
+/// The `VP8L` data of an image.
+priv fn vp8l_chunk(px: image.Image) -> Vec<u8> fails { Stop } {
+    let d = image.webp_encode(px) catch { e => { fail codec_error("WebP", e) } }
+    let at: u64 = 12
+    while at + 8 <= d.len() {
+        let n = d[at + 4].to_u64() + d[at + 5].to_u64() * 256 + d[at + 6].to_u64() * 65536 + d[at + 7].to_u64() * 16777216
+        if std.bytes.eq(d[at..at + 4], b"VP8L") { return d[at + 8..std.num.min(at + 8 + n, d.len())].to_vec() }
+        at += 8 + n + n % 2
+    }
+    fail Stop.Say("WebP: lossless data missing")
+}
+
+/// Alpha as a lossless picture in the green channel, without that picture's own header.
+priv fn alpha_chunk(img: Image) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let g = Image.blank(img.w, img.h, 1, false, 8)
+    let k = img.channels - 1
+    for i in 0..g.data.len() { g.data[i] = img.data[i * img.channels + k] }
+    let d = vp8l_chunk(to_rgba8(g))?
+    let out: Vec<u8> = [1]
+    out.push_bytes(d[5..d.len()])
+    out
+}
+
+/// The arithmetic coder of VP8.
+priv struct BoolCoder { range: i32, value: i32, run: u64, bits: i32, out: Vec<u8> }
+
+priv fn BoolCoder.new() -> BoolCoder { BoolCoder { range: 254, value: 0, run: 0, bits: -8, out: [] } }
+
+@overflow(wrap) @inline priv fn BoolCoder.put(mut b: BoolCoder, bit: bool, prob: u8) {
+    let split = (b.range * prob.to_i32()) >> 8
+    if bit {
+        b.value += split + 1
+        b.range -= split + 1
+    } else { b.range = split }
+    if b.range < 127 {
+        let shift = (b.range + 1).to_u32().leading_zeros() - 24
+        b.range = ((b.range + 1) << shift.to_i32()) - 1
+        b.value = b.value << shift.to_i32()
+        b.bits += shift.to_i32()
+        if b.bits > 0 { b.flush() }
+    }
+}
+
+priv fn BoolCoder.flush(mut b: BoolCoder) {
+    let s = 8 + b.bits
+    let v = b.value >> s
+    b.value -= v << s
+    b.bits -= 8
+    if v & 255 != 255 {
+        if v & 256 != 0 && b.out.len() > 0 {
+            let k = b.out.len() - 1
+            b.out[k] = b.out[k] + 1
+        }
+        for _ in 0..b.run { b.out.push(if v & 256 != 0 { 0 } else { 255 }) }
+        b.run = 0
+        b.out.push((v & 255).to_u8())
+    } else { b.run += 1 }
+}
+
+priv fn BoolCoder.number(mut b: BoolCoder, v: u32, n: u32) {
+    let k = n
+    while k > 0 {
+        k -= 1
+        b.put((v >> k) & 1 == 1, 128)
+    }
+}
+
+priv fn BoolCoder.finish(mut b: BoolCoder) {
+    b.number(0, (9 - b.bits).to_u32())
+    b.bits = 0
+    b.flush()
+}
+
+/// The picture in YCbCr with half-size chroma, padded to whole macroblocks.
+priv struct Planes420 { w: u64, y: Vec<u8>, u: Vec<u8>, v: Vec<u8> }
+
+priv fn to_420(img: Image, mbw: u64, mbh: u64) -> Planes420 needs { std.tasks.Tasks } {
+    let w = mbw * 16
+    let ch = img.channels
+    let gray = img.is_gray()
+    let src = img.data.view_of()
+    let iw = img.w
+    let ih = img.h
+    // Each pair of rows of the output is two rows of luma, then a row holding both chroma lines.
+    let both = Vec.zeroed_u8(w * 3 * mbh * 8)
+    std.tasks.par_for_chunks_mut<u8>(mut both, w * 3 * 8) { i: u64, mut part: [u8] =>
+        let rgb = Vec.filled<i32>(w * 3 * 2, 0)
+        for pair in 0..8u64 {
+            for k in 0..2u64 {
+                let y = std.num.min(i * 16 + pair * 2 + k, ih - 1)
+                let s = src[y * iw * ch..(y + 1) * iw * ch]
+                let base = k * w * 3
+                for x in 0..iw {
+                    let r = byte_of(s[x * ch]).to_i32()
+                    rgb[base + x * 3] = r
+                    rgb[base + x * 3 + 1] = if gray { r } else { byte_of(s[x * ch + 1]).to_i32() }
+                    rgb[base + x * 3 + 2] = if gray { r } else { byte_of(s[x * ch + 2]).to_i32() }
+                }
+                for x in iw..w { for c in 0..3 { rgb[base + x * 3 + c] = rgb[base + (iw - 1) * 3 + c] } }
+                let o = (pair * 3 + k) * w
+                for x in 0..w {
+                    let p = base + x * 3
+                    part[o + x] = ((16839 * rgb[p] + 33059 * rgb[p + 1] + 6420 * rgb[p + 2] + 1081344) >> 16).to_u8()
+                }
+            }
+            let o = (pair * 3 + 2) * w
+            for x in 0..w / 2 {
+                let p = x * 6
+                let q = w * 3 + x * 6
+                let r = rgb[p] + rgb[p + 3] + rgb[q] + rgb[q + 3]
+                let g = rgb[p + 1] + rgb[p + 4] + rgb[q + 1] + rgb[q + 4]
+                let b = rgb[p + 2] + rgb[p + 5] + rgb[q + 2] + rgb[q + 5]
+                part[o + x] = std.num.clamp((-9719 * r - 19081 * g + 28800 * b + 33685504) >> 18, 0, 255).to_u8()
+                part[o + w / 2 + x] = std.num.clamp((28800 * r - 24116 * g - 4684 * b + 33685504) >> 18, 0, 255).to_u8()
+            }
+        }
+    }
+    let out = Planes420 { w: w, y: Vec.zeroed_u8(w * mbh * 16), u: Vec.zeroed_u8(w * mbh * 4), v: Vec.zeroed_u8(w * mbh * 4) }
+    for p in 0..mbh * 8 {
+        let s = p * w * 3
+        let _ = std.slice.copy_from(mut out.y.slice_mut(p * w * 2, p * w * 2 + w * 2), both[s..s + w * 2])
+        let _ = std.slice.copy_from(mut out.u.slice_mut(p * w / 2, p * w / 2 + w / 2), both[s + w * 2..s + w * 2 + w / 2])
+        let _ = std.slice.copy_from(mut out.v.slice_mut(p * w / 2, p * w / 2 + w / 2), both[s + w * 2 + w / 2..s + w * 3])
+    }
+    out
+}
+
+/// Quantiser steps for DC and AC of one kind of block, the rounding of each, and what a unit of
+/// rate is worth in squared error.
+@derive(Copy) priv struct Step { dc: i32, ac: i32, dc_bias: i32, ac_bias: i32, sharpen: bool }
+
+priv const SHARPEN: [i32; 16] = [0, 30, 60, 90, 30, 60, 90, 90, 60, 90, 90, 90, 90, 90, 90, 90]
+priv const SCAN: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+
+/// Quantises in place to what a decoder will see, and gives the levels in scan order.
+@overflow(wrap) @inline priv fn Step.quantise(s: Step, mut c: [i32; 16], from: u64, mut levels: [i16; 16]) -> bool {
+    let any = false
+    for n in from..16 {
+        let j = SCAN[n & 15].to_u64() & 15
+        let q = if j == 0 { s.dc } else { s.ac }
+        let v = c[j]
+        let a = (if v < 0 { -v } else { v }) + (if s.sharpen { (SHARPEN[j] * q) >> 11 } else { 0 })
+        let l = std.num.min((a * 256 + (if j == 0 { s.dc_bias } else { s.ac_bias }) * q) / (q * 256), 2047)
+        let t = if v < 0 { -l } else { l }
+        levels[n & 15] = t.to_i16()
+        c[j] = t * q
+        if l != 0 { any = true }
+    }
+    any
+}
+
+@overflow(wrap) @inline priv fn forward4(d: [i32; 16]) -> [i32; 16] {
+    let t: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let k = i * 4
+        let a0 = d[k & 15] + d[(k + 3) & 15]
+        let a1 = d[(k + 1) & 15] + d[(k + 2) & 15]
+        let a2 = d[(k + 1) & 15] - d[(k + 2) & 15]
+        let a3 = d[k & 15] - d[(k + 3) & 15]
+        t[k & 15] = (a0 + a1) * 8
+        t[(k + 1) & 15] = (a2 * 2217 + a3 * 5352 + 1812) >> 9
+        t[(k + 2) & 15] = (a0 - a1) * 8
+        t[(k + 3) & 15] = (a3 * 2217 - a2 * 5352 + 937) >> 9
+    }
+    let o: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let a0 = t[i & 15] + t[(12 + i) & 15]
+        let a1 = t[(4 + i) & 15] + t[(8 + i) & 15]
+        let a2 = t[(4 + i) & 15] - t[(8 + i) & 15]
+        let a3 = t[i & 15] - t[(12 + i) & 15]
+        o[i & 15] = (a0 + a1 + 7) >> 4
+        o[(4 + i) & 15] = ((a2 * 2217 + a3 * 5352 + 12000) >> 16) + (if a3 != 0 { 1 } else { 0 })
+        o[(8 + i) & 15] = (a0 - a1 + 7) >> 4
+        o[(12 + i) & 15] = (a3 * 2217 - a2 * 5352 + 51000) >> 16
+    }
+    o
+}
+
+@overflow(wrap) @inline priv fn m1(x: i32) -> i32 { ((x * 20091) >> 16) + x }
+@overflow(wrap) @inline priv fn m2(x: i32) -> i32 { (x * 35468) >> 16 }
+
+/// The decoder's inverse transform, as differences to add to the prediction.
+@overflow(wrap) @inline priv fn inverse4(c: [i32; 16]) -> [i32; 16] {
+    let t: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let a = c[i & 15] + c[(8 + i) & 15]
+        let b = c[i & 15] - c[(8 + i) & 15]
+        let e = m2(c[(4 + i) & 15]) - m1(c[(12 + i) & 15])
+        let d = m1(c[(4 + i) & 15]) + m2(c[(12 + i) & 15])
+        t[(i * 4) & 15] = a + d
+        t[(i * 4 + 1) & 15] = b + e
+        t[(i * 4 + 2) & 15] = b - e
+        t[(i * 4 + 3) & 15] = a - d
+    }
+    let o: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let dc = t[i & 15] + 4
+        let a = dc + t[(8 + i) & 15]
+        let b = dc - t[(8 + i) & 15]
+        let e = m2(t[(4 + i) & 15]) - m1(t[(12 + i) & 15])
+        let d = m1(t[(4 + i) & 15]) + m2(t[(12 + i) & 15])
+        o[(i * 4) & 15] = (a + d) >> 3
+        o[(i * 4 + 1) & 15] = (b + e) >> 3
+        o[(i * 4 + 2) & 15] = (b - e) >> 3
+        o[(i * 4 + 3) & 15] = (a - d) >> 3
+    }
+    o
+}
+
+/// Walsh-Hadamard transform of the sixteen DC values of a luma block.
+priv fn forward_dc(d: [i32; 16]) -> [i32; 16] {
+    let t: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let a0 = d[i * 4] + d[i * 4 + 2]
+        let a1 = d[i * 4 + 1] + d[i * 4 + 3]
+        let a2 = d[i * 4 + 1] - d[i * 4 + 3]
+        let a3 = d[i * 4] - d[i * 4 + 2]
+        t[i * 4] = a0 + a1
+        t[i * 4 + 1] = a3 + a2
+        t[i * 4 + 2] = a3 - a2
+        t[i * 4 + 3] = a0 - a1
+    }
+    let o: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let a0 = t[i] + t[8 + i]
+        let a1 = t[4 + i] + t[12 + i]
+        let a2 = t[4 + i] - t[12 + i]
+        let a3 = t[i] - t[8 + i]
+        o[i] = (a0 + a1) >> 1
+        o[4 + i] = (a3 + a2) >> 1
+        o[8 + i] = (a3 - a2) >> 1
+        o[12 + i] = (a0 - a1) >> 1
+    }
+    o
+}
+
+priv fn inverse_dc(c: [i32; 16]) -> [i32; 16] {
+    let m: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let a0 = c[i] + c[12 + i]
+        let a1 = c[4 + i] + c[8 + i]
+        let a2 = c[4 + i] - c[8 + i]
+        let a3 = c[i] - c[12 + i]
+        m[i] = a0 + a1
+        m[8 + i] = a0 - a1
+        m[4 + i] = a3 + a2
+        m[12 + i] = a3 - a2
+    }
+    let o: [i32; 16] = [0; 16]
+    for i in 0..4 {
+        let dc = m[i * 4] + 3
+        let a0 = dc + m[i * 4 + 3]
+        let a1 = m[i * 4 + 1] + m[i * 4 + 2]
+        let a2 = m[i * 4 + 1] - m[i * 4 + 2]
+        let a3 = dc - m[i * 4 + 3]
+        o[i * 4] = (a0 + a1) >> 3
+        o[i * 4 + 1] = (a3 + a2) >> 3
+        o[i * 4 + 2] = (a0 - a1) >> 3
+        o[i * 4 + 3] = (a3 - a2) >> 3
+    }
+    o
+}
+
+/// The working picture of a macroblock with its neighbours: 32 bytes a row. Luma starts at row 1,
+/// column 8; blue and red chroma at row 18, columns 8 and 24.
+priv const LUMA: u64 = 40
+priv const BLUE: u64 = 584
+priv const RED: u64 = 600
+
+@overflow(wrap) @inline priv fn avg2(a: i32, b: i32) -> i32 { (a + b + 1) >> 1 }
+@overflow(wrap) @inline priv fn avg3(a: i32, b: i32, c: i32) -> i32 { (a + 2 * b + c + 2) >> 2 }
+@inline priv fn clip8(v: i32) -> i32 { std.num.clamp(v, 0, 255) }
+
+/// Prediction of a block of 4 by 4 at `at`. Modes: 0 DC, 1 gradient, 2 down, 3 across, then the
+/// diagonals.
+@overflow(wrap) priv fn predict4(b: [u8; 832], at: u64, mode: u64) -> [i32; 16] {
+    let up = at - 32
+    let a = b[(up - 1) % 832].to_i32()
+    let t: [i32; 8] = [b[up % 832].to_i32(), b[(up + 1) % 832].to_i32(), b[(up + 2) % 832].to_i32(), b[(up + 3) % 832].to_i32(), b[(up + 4) % 832].to_i32(), b[(up + 5) % 832].to_i32(), b[(up + 6) % 832].to_i32(), b[(up + 7) % 832].to_i32()]
+    let p = b[(at - 1) % 832].to_i32()
+    let q = b[(at + 31) % 832].to_i32()
+    let r = b[(at + 63) % 832].to_i32()
+    let s = b[(at + 95) % 832].to_i32()
+    match mode {
+        0 => { let v = (t[0] + t[1] + t[2] + t[3] + p + q + r + s + 4) >> 3; [v; 16] },
+        1 => {
+            let o: [i32; 16] = [0; 16]
+            let l: [i32; 4] = [p, q, r, s]
+            for y in 0..4 { for x in 0..4 { o[y * 4 + x] = clip8(t[x] + l[y] - a) } }
+            o
+        },
+        2 => { let v: [i32; 4] = [avg3(a, t[0], t[1]), avg3(t[0], t[1], t[2]), avg3(t[1], t[2], t[3]), avg3(t[2], t[3], t[4])]; [v[0], v[1], v[2], v[3], v[0], v[1], v[2], v[3], v[0], v[1], v[2], v[3], v[0], v[1], v[2], v[3]] },
+        3 => { let v: [i32; 4] = [avg3(a, p, q), avg3(p, q, r), avg3(q, r, s), avg3(r, s, s)]; [v[0], v[0], v[0], v[0], v[1], v[1], v[1], v[1], v[2], v[2], v[2], v[2], v[3], v[3], v[3], v[3]] },
+        6 => {
+            let v: [i32; 7] = [avg3(t[0], t[1], t[2]), avg3(t[1], t[2], t[3]), avg3(t[2], t[3], t[4]), avg3(t[3], t[4], t[5]), avg3(t[4], t[5], t[6]), avg3(t[5], t[6], t[7]), avg3(t[6], t[7], t[7])]
+            [v[0], v[1], v[2], v[3], v[1], v[2], v[3], v[4], v[2], v[3], v[4], v[5], v[3], v[4], v[5], v[6]]
+        },
+        7 => {
+            let bc = avg2(t[1], t[2])
+            let cd = avg2(t[2], t[3])
+            let de = avg2(t[3], t[4])
+            let bcd = avg3(t[1], t[2], t[3])
+            let cde = avg3(t[2], t[3], t[4])
+            let def = avg3(t[3], t[4], t[5])
+            [avg2(t[0], t[1]), bc, cd, de, avg3(t[0], t[1], t[2]), bcd, cde, def, bc, cd, de, avg3(t[4], t[5], t[6]), bcd, cde, def, avg3(t[5], t[6], t[7])]
+        },
+        9 => {
+            let qr = avg2(q, r)
+            let qrs = avg3(q, r, s)
+            let rs = avg2(r, s)
+            let rss = avg3(r, s, s)
+            [avg2(p, q), avg3(p, q, r), qr, qrs, qr, qrs, rs, rss, rs, rss, s, s, s, s, s, s]
+        },
+        _ => {
+            let pab = avg3(p, a, t[0])
+            let abc = avg3(a, t[0], t[1])
+            let bcd = avg3(t[0], t[1], t[2])
+            let qpa = avg3(q, p, a)
+            let rqp = avg3(r, q, p)
+            let srq = avg3(s, r, q)
+            if mode == 4 {
+                let cde = avg3(t[1], t[2], t[3])
+                return [pab, abc, bcd, cde, qpa, pab, abc, bcd, rqp, qpa, pab, abc, srq, rqp, qpa, pab]
+            }
+            if mode == 5 {
+                let ab = avg2(a, t[0])
+                let bc = avg2(t[0], t[1])
+                let cd = avg2(t[1], t[2])
+                return [ab, bc, cd, avg2(t[2], t[3]), pab, abc, bcd, avg3(t[1], t[2], t[3]), qpa, ab, bc, cd, rqp, pab, abc, bcd]
+            }
+            let pa = avg2(p, a)
+            let qp = avg2(q, p)
+            let rq = avg2(r, q)
+            [pa, pab, abc, bcd, qp, qpa, pa, pab, rq, rqp, qp, qpa, avg2(s, r), srq, rq, rqp]
+        },
+    }
+}
+
+/// Predicts a square of `n` pixels at `at`, straight into the working picture.
+@overflow(wrap) priv fn predict_square(mut b: [u8; 832], at: u64, n: u64, mode: u64, has_left: bool, has_top: bool) {
+    if mode == 0 {
+        let sum: u32 = 0
+        let count: u32 = 0
+        if has_top { for i in 0..n { sum += b[(at - 32 + i) % 832].to_u32() }; count += n.to_u32() }
+        if has_left { for i in 0..n { sum += b[(at + i * 32 - 1) % 832].to_u32() }; count += n.to_u32() }
+        let v: u8 = if count == 0 { 128 } else { ((sum + count / 2) / count).to_u8() }
+        for y in 0..n { for x in 0..n { b[(at + y * 32 + x) % 832] = v } }
+        return
+    }
+    let corner = b[(at - 33) % 832].to_i32()
+    for y in 0..n {
+        let left = b[(at + y * 32 - 1) % 832].to_i32()
+        for x in 0..n {
+            let top = b[(at - 32 + x) % 832].to_i32()
+            b[(at + y * 32 + x) % 832] = (match mode { 1 => clip8(top + left - corner), 2 => top, _ => left }).to_u8()
+        }
+    }
+}
+
+/// The difference between source and working picture in the block at `at` and `s`.
+@overflow(wrap) @inline priv fn gap4(src: [u8], s: u64, pitch: u64, b: [u8; 832], at: u64) -> [i32; 16] {
+    let d: [i32; 16] = [0; 16]
+    for y in 0..4 {
+        let r = src[s + y * pitch..s + y * pitch + 4]
+        for x in 0..4 { d[(y * 4 + x) & 15] = r[x].to_i32() - b[(at + y * 32 + x) % 832].to_i32() }
+    }
+    d
+}
+
+/// Adds a difference to the working picture and gives the squared error left.
+@overflow(wrap) @inline priv fn settle4(src: [u8], s: u64, pitch: u64, mut b: [u8; 832], at: u64, add: [i32; 16]) -> i64 {
+    let sum: i32 = 0
+    for y in 0..4 {
+        let r = src[s + y * pitch..s + y * pitch + 4]
+        for x in 0..4 {
+            let k = (at + y * 32 + x) % 832
+            let v = clip8(b[k].to_i32() + add[(y * 4 + x) & 15])
+            b[k] = v.to_u8()
+            let e = r[x].to_i32() - v
+            sum += e * e
+        }
+    }
+    sum.to_i64()
+}
+
+/// Costs in 256ths of a bit: of either value of a bit at each probability.
+priv fn bit_costs() -> [i32; 257] {
+    let t: [i32; 257] = [0; 257]
+    for p in 1..257 { t[p] = (-256.0 * std.f64.log2(p.to_f64() / 256.0) + 0.5).to_i32() }
+    t[0] = t[1]
+    t
+}
+
+@inline priv fn cost_of(t: [i32; 257], bit: bool, p: u8) -> i32 { if bit { t[256 - p.to_u64()] } else { t[p.to_u64()] } }
+
+/// Costs of levels: for each kind, band and context, of level 0, 1, 2 and so on up to 67, including
+/// its sign. Longer levels add their extra bits.
+priv struct Costs { bit: [i32; 257], level: Vec<i32> }
+
+priv const TOP_LEVEL: u64 = 68
+
+priv fn Costs.new(prob: [u8]) -> Costs {
+    let c = Costs { bit: bit_costs(), level: Vec.filled<i32>(96 * TOP_LEVEL, 0) }
+    for k in 0..96 {
+        let p = prob[k * 11..k * 11 + 11]
+        for v in 0..TOP_LEVEL { c.level[k * TOP_LEVEL + v] = level_cost(c.bit, p, v) }
+    }
+    c
+}
+
+priv fn level_cost(t: [i32; 257], p: [u8], v: u64) -> i32 {
+    if v == 0 { return cost_of(t, false, p[1]) }
+    let c = cost_of(t, true, p[1]) + 256 + cost_of(t, v > 1, p[2])
+    if v == 1 { return c }
+    c += cost_of(t, v > 4, p[3])
+    if v <= 4 {
+        c += cost_of(t, v != 2, p[4])
+        if v != 2 { c += cost_of(t, v == 4, p[5]) }
+        return c
+    }
+    c += cost_of(t, v > 10, p[6])
+    if v <= 10 {
+        c += cost_of(t, v > 6, p[7])
+        return c + (if v > 6 { 400 } else { 256 })
+    }
+    if v < 19 { c + cost_of(t, false, p[8]) + cost_of(t, false, p[9]) + 730 }
+    else if v < 35 { c + cost_of(t, false, p[8]) + cost_of(t, true, p[9]) + 960 }
+    else if v < 67 { c + cost_of(t, true, p[8]) + cost_of(t, false, p[10]) + 1200 }
+    else { c + cost_of(t, true, p[8]) + cost_of(t, true, p[10]) + 2200 }
+}
+
+/// What a block costs to write.
+@overflow(wrap) @inline priv fn Costs.block(c: Costs, prob: [u8], kind: u64, ctx0: u64, l: [i16; 16], from: u64) -> i32 {
+    let last: i64 = -1
+    for n in from..16 { if l[n & 15] != 0 { last = n.to_i64() } }
+    let k = (kind * 8 + VP8_BANDS[from & 15].to_u64()) * 3 + ctx0
+    if last < 0 { return cost_of(c.bit, false, prob[k * 11]) }
+    let sum = cost_of(c.bit, true, prob[k * 11])
+    let n = from
+    while n < 16 {
+        let v = l[n & 15].to_i32().abs().to_u64()
+        sum += c.level[k * TOP_LEVEL + std.num.min(v, TOP_LEVEL - 1)]
+        n += 1
+        k = (kind * 8 + VP8_BANDS[n].to_u64()) * 3 + std.num.min(v, 2)
+        if v > 0 && n < 16 {
+            let more = n.to_i64() <= last
+            sum += cost_of(c.bit, more, prob[k * 11])
+            if !more { break }
+        }
+    }
+    sum
+}
+
+/// How one macroblock is coded. Its levels are kept apart, 400 to a macroblock: 16 luma blocks, 4 of
+/// each chroma, then the luma DC values.
+@derive(Copy) priv struct Block16 { fine: bool, y: u8, modes: [u8; 16], uv: u8, empty: bool }
+
+/// Costs of the ten 4 by 4 modes, given those above and to the left.
+@overflow(wrap) priv fn mode_bits(t: [i32; 257], up: u64, left: u64) -> [i32; 10] {
+    let p = VP8_PRED_PROB[(up * 10 + left) * 9..(up * 10 + left) * 9 + 9]
+    let o: [i32; 10] = [0; 10]
+    let c: i32 = 0
+    o[0] = cost_of(t, false, p[0])
+    c = cost_of(t, true, p[0])
+    o[1] = c + cost_of(t, false, p[1])
+    c += cost_of(t, true, p[1])
+    o[2] = c + cost_of(t, false, p[2])
+    c += cost_of(t, true, p[2])
+    let a = c + cost_of(t, false, p[3])
+    o[3] = a + cost_of(t, false, p[4])
+    o[4] = a + cost_of(t, true, p[4]) + cost_of(t, false, p[5])
+    o[5] = a + cost_of(t, true, p[4]) + cost_of(t, true, p[5])
+    c += cost_of(t, true, p[3])
+    o[6] = c + cost_of(t, false, p[6])
+    c += cost_of(t, true, p[6])
+    o[7] = c + cost_of(t, false, p[7])
+    c += cost_of(t, true, p[7])
+    o[8] = c + cost_of(t, false, p[8])
+    o[9] = c + cost_of(t, true, p[8])
+    o
+}
+
+/// What stays the same for every macroblock.
+priv struct Encoder { pic: Planes420, mbw: u64, luma4: Step, luma16: Step, chroma: Step, prob: Vec<u8>, costs: Costs, mean: i64, lambda4: i64, lambda_mode: i64 }
+
+/// What a macroblock leaves for the one below: its bottom rows, modes and flags.
+@derive(Copy) priv struct Above { y: [u8; 16], u: [u8; 8], v: [u8; 8], modes: [u8; 4], f: [u8; 9] }
+
+/// What it leaves for the one to the right: its right columns, led by the pixel above them.
+@derive(Copy) priv struct Left { y: [u8; 17], u: [u8; 9], v: [u8; 9], modes: [u8; 4], f: [u8; 9] }
+
+@derive(Copy) priv struct Coded { info: Block16, levels: [[i16; 16]; 25], above: Above, left: Left }
+
+/// Sums of absolute Hadamard coefficients, a cheap guess at what a difference costs to code, for
+/// sixteen blocks at once: `d` holds the first difference of each block, then the
+/// second of each, and so on. The sums stay below 2^14.
+@overflow(wrap) @inline(never) priv fn hadamard16(d: [i16; 256]) -> [i16; 16] {
+    let sum = std.simd.i16x16.splat(0)
+    let t: [simd<i16, 16>; 16] = [sum; 16]
+    for i in 0..4u64 {
+        let p0 = std.simd.i16x16.load_slice(d, i * 64)
+        let p1 = std.simd.i16x16.load_slice(d, i * 64 + 16)
+        let p2 = std.simd.i16x16.load_slice(d, i * 64 + 32)
+        let p3 = std.simd.i16x16.load_slice(d, i * 64 + 48)
+        let a = p0 + p2
+        let b = p1 + p3
+        let c = p0 - p2
+        let e = p1 - p3
+        t[i * 4] = a + b
+        t[i * 4 + 1] = c + e
+        t[i * 4 + 2] = c - e
+        t[i * 4 + 3] = a - b
+    }
+    for i in 0..4u64 {
+        let a = t[i] + t[8 + i]
+        let b = t[4 + i] + t[12 + i]
+        let c = t[i] - t[8 + i]
+        let e = t[4 + i] - t[12 + i]
+        sum = sum + size_of_each(a + b) + size_of_each(c + e) + size_of_each(c - e) + size_of_each(a - b)
+    }
+    sum.to_array()
+}
+
+@inline(always) priv fn size_of_each(v: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.max(v, std.simd.i16x16.splat(0) - v) }
+
+@overflow(wrap) @inline priv fn gap_lane(src: [u8], s: u64, pitch: u64, b: [u8; 832], at: u64, lane: u64, mut d: [i16; 256]) {
+    for y in 0..4 {
+        let r = src[s + y * pitch..s + y * pitch + 4]
+        for x in 0..4 { d[((y * 4 + x) * 16 + lane) & 255] = r[x].to_i16() - b[(at + y * 32 + x) % 832].to_i16() }
+    }
+}
+
+/// Codes one macroblock from its source and its finished neighbours.
+@overflow(wrap) priv fn encode_block(e: Encoder, mx: u64, my: u64, above: [Above], left: Left) -> Coded {
+    let w = e.pic.w
+    let mbw = e.mbw
+    let b: [u8; 832] = [129; 832]
+    if mx > 0 {
+        for y in 0..17u64 { b[y * 32 + 7] = left.y[y] }
+        for y in 0..9u64 {
+            b[(17 + y) * 32 + 7] = left.u[y]
+            b[(17 + y) * 32 + 23] = left.v[y]
+        }
+    }
+    if my == 0 {
+        for x in 7..28u64 { b[x] = 127 }
+        for x in 7..16u64 { b[17 * 32 + x] = 127; b[17 * 32 + x + 16] = 127 }
+    } else {
+        for x in 0..16u64 { b[8 + x] = above[mx].y[x] }
+        for x in 0..4u64 { b[24 + x] = if mx + 1 == mbw { above[mx].y[15] } else { above[mx + 1].y[x] } }
+        for x in 0..8u64 { b[17 * 32 + 8 + x] = above[mx].u[x]; b[17 * 32 + 24 + x] = above[mx].v[x] }
+    }
+    for y in 1..4u64 { for x in 0..4u64 { b[y * 128 + 24 + x] = b[24 + x] } }
+    let sy = my * 16 * w + mx * 16
+    let sc = my * 8 * (w / 2) + mx * 8
+    let info = Block16 { fine: false, y: 0, modes: [0; 16], uv: 0, empty: false }
+    let out: [[i16; 16]; 25] = [[0; 16]; 25]
+    let edge_up = above[mx].f
+    let edge_left = left.f
+
+    // Luma as one square: the best looking of four predictions, then coded in full.
+    let best_mode: u64 = 0
+    let least: i32 = std.i32.MAX
+    let lanes: [i16; 256] = [0; 256]
+    for mode in 0..4u64 {
+        predict_square(mut b, LUMA, 16, mode, mx > 0, my > 0)
+        for k in 0..16u64 { gap_lane(e.pic.y, sy + k / 4 * 4 * w + k % 4 * 4, w, b, LUMA + k / 4 * 128 + k % 4 * 4, k, mut lanes) }
+        let sum: i32 = 0
+        for v in hadamard16(lanes) { sum += v.to_i32() }
+        if sum < least { least = sum; best_mode = mode }
+    }
+    predict_square(mut b, LUMA, 16, best_mode, mx > 0, my > 0)
+    let whole = b
+    let dcs: [i32; 16] = [0; 16]
+    let parts: [[i32; 16]; 16] = [[0; 16]; 16]
+    for k in 0..16u64 {
+        parts[k] = forward4(gap4(e.pic.y, sy + k / 4 * 4 * w + k % 4 * 4, w, whole, LUMA + k / 4 * 128 + k % 4 * 4))
+        dcs[k] = parts[k][0]
+    }
+    let y2 = forward_dc(dcs)
+    let any16 = e.luma16.quantise(mut y2, 0, mut out[24])
+    let back = inverse_dc(y2)
+    let rate = e.costs.block(e.prob, 1, (edge_up[8] + edge_left[8]).to_u64(), out[24], 0) + (if best_mode == 0 { 380 } else { 550 })
+    let distance: i64 = 0
+    let ups: [u8; 4] = [edge_up[0], edge_up[1], edge_up[2], edge_up[3]]
+    let lefts: [u8; 4] = [edge_left[0], edge_left[1], edge_left[2], edge_left[3]]
+    for k in 0..16u64 {
+        let some = e.luma4.quantise(mut parts[k], 1, mut out[k])
+        if some { any16 = true }
+        parts[k][0] = back[k]
+        rate += e.costs.block(e.prob, 0, (ups[k % 4] + lefts[k / 4]).to_u64(), out[k], 1)
+        let flag: u8 = if some { 1 } else { 0 }
+        ups[k % 4] = flag
+        lefts[k / 4] = flag
+        distance += settle4(e.pic.y, sy + k / 4 * 4 * w + k % 4 * 4, w, mut whole, LUMA + k / 4 * 128 + k % 4 * 4, inverse4(parts[k]))
+    }
+    let score = distance * 256 + rate.to_i64() * e.lambda_mode
+    info.y = best_mode.to_u8()
+
+    // Luma as sixteen small blocks, unless the square is already as good as it gets.
+    let any4 = false
+    if any16 && distance > e.mean * e.mean / 4 {
+        let total: i64 = 211 * e.lambda_mode
+        let ups4: [u8; 4] = [edge_up[0], edge_up[1], edge_up[2], edge_up[3]]
+        let lefts4: [u8; 4] = [edge_left[0], edge_left[1], edge_left[2], edge_left[3]]
+        let modes: [u8; 16] = [0; 16]
+        let mine: [[i16; 16]; 16] = [[0; 16]; 16]
+        let won = true
+        for k in 0..16u64 {
+            let at = LUMA + k / 4 * 128 + k % 4 * 4
+            let s = sy + k / 4 * 4 * w + k % 4 * 4
+            let upper = if k >= 4 { modes[k - 4] } else { above[mx].modes[k] }
+            let beside = if k % 4 > 0 { modes[k - 1] } else { left.modes[k / 4] }
+            let bits = mode_bits(e.costs.bit, upper.to_u64(), beside.to_u64())
+            let px: [i32; 16] = [0; 16]
+            for y in 0..4u64 { for x in 0..4u64 { px[y * 4 + x] = e.pic.y[s + y * w + x].to_i32() } }
+            // Rank all modes by a guess, then code the best two.
+            let first: (i64, u64) = (std.i64.MAX, 0)
+            let second: (i64, u64) = (std.i64.MAX, 0)
+            let tries: [[i32; 16]; 10] = [[0; 16]; 10]
+            for mode in 0..10u64 {
+                tries[mode] = predict4(b, at, mode)
+                for i in 0..16 { lanes[i * 16 + mode] = (px[i] - tries[mode][i]).to_i16() }
+            }
+            let had = hadamard16(lanes)
+            for mode in 0..10u64 {
+                let guess = had[mode].to_i64() * 256 + bits[mode].to_i64() * e.mean / 2
+                if guess < first.0 { second = first; first = (guess, mode) } else if guess < second.0 { second = (guess, mode) }
+            }
+            let best: i64 = std.i64.MAX
+            let kept: [i32; 16] = [0; 16]
+            let kept_error: i64 = 0
+            let kept_rate: i64 = 0
+            let ctx = (ups4[k % 4] + lefts4[k / 4]).to_u64()
+            for mode in [first.1, second.1] {
+                let p = tries[mode]
+                let d: [i32; 16] = [0; 16]
+                for i in 0..16 { d[i] = px[i] - p[i] }
+                let coef = forward4(d)
+                let l: [i16; 16] = [0; 16]
+                let some = e.luma4.quantise(mut coef, 0, mut l)
+                let add = inverse4(coef)
+                let err: i64 = 0
+                for i in 0..16 { p[i] = clip8(p[i] + add[i]); let gap = px[i] - p[i]; err += (gap * gap).to_i64() }
+                let cost = (e.costs.block(e.prob, 3, ctx, l, 0) + bits[mode]).to_i64()
+                let v = err * 256 + cost * e.lambda4
+                if v < best {
+                    best = v
+                    kept = p
+                    kept_error = err
+                    kept_rate = cost
+                    modes[k] = mode.to_u8()
+                    mine[k] = l
+                    ups4[k % 4] = if some { 1 } else { 0 }
+                    lefts4[k / 4] = if some { 1 } else { 0 }
+                }
+            }
+            for y in 0..4u64 { for x in 0..4u64 { b[(at + y * 32 + x) % 832] = kept[y * 4 + x].to_u8() } }
+            total += kept_error * 256 + kept_rate * e.lambda_mode
+            if total >= score { won = false; break }
+        }
+        if won {
+            info.fine = true
+            info.modes = modes
+            for k in 0..16 { out[k] = mine[k] }
+            out[24] = [0; 16]
+            for k in 0..4 { if ups4[k] > 0 || lefts4[k] > 0 { any4 = true } }
+            for k in 0..16 { for n in 0..16 { if mine[k][n] != 0 { any4 = true } } }
+            ups = ups4
+            lefts = lefts4
+        }
+    }
+    if !info.fine {
+        for y in 1..17u64 { for x in 8..24u64 { b[y * 32 + x] = whole[y * 32 + x] } }
+        info.modes = [info.y; 16]
+    }
+
+    // Chroma, both planes with one mode.
+    least = std.i32.MAX
+    let uv: u64 = 0
+    for mode in 0..4u64 {
+        predict_square(mut b, BLUE, 8, mode, mx > 0, my > 0)
+        predict_square(mut b, RED, 8, mode, mx > 0, my > 0)
+        for k in 0..4u64 {
+            let s = sc + k / 2 * 4 * (w / 2) + k % 2 * 4
+            let at = k / 2 * 128 + k % 2 * 4
+            gap_lane(e.pic.u, s, w / 2, b, BLUE + at, k, mut lanes)
+            gap_lane(e.pic.v, s, w / 2, b, RED + at, k + 4, mut lanes)
+        }
+        let sum: i32 = 0
+        let had = hadamard16(lanes)
+        for k in 0..8 { sum += had[k].to_i32() }
+        if sum < least { least = sum; uv = mode }
+    }
+    info.uv = uv.to_u8()
+    predict_square(mut b, BLUE, 8, uv, mx > 0, my > 0)
+    predict_square(mut b, RED, 8, uv, mx > 0, my > 0)
+    let any_uv = false
+    let uv_up: [u8; 4] = [0; 4]
+    let uv_left: [u8; 4] = [0; 4]
+    for k in 0..8u64 {
+        let j = k % 4
+        let s = sc + j / 2 * 4 * (w / 2) + j % 2 * 4
+        let at = (if k < 4 { BLUE } else { RED }) + j / 2 * 128 + j % 2 * 4
+        let plane: [u8] = if k < 4 { e.pic.u.view_of() } else { e.pic.v.view_of() }
+        let coef = forward4(gap4(plane, s, w / 2, b, at))
+        let some = e.chroma.quantise(mut coef, 0, mut out[16 + k])
+        if some { any_uv = true }
+        let flag: u8 = if some { 1 } else { 0 }
+        uv_up[k / 4 * 2 + j % 2] = flag
+        uv_left[k / 4 * 2 + j / 2] = flag
+        let _ = settle4(plane, s, w / 2, mut b, at, inverse4(coef))
+    }
+
+    info.empty = !any_uv && !(if info.fine { any4 } else { any16 })
+    let f: [u8; 9] = [ups[0], ups[1], ups[2], ups[3], uv_up[0], uv_up[1], uv_up[2], uv_up[3], edge_up[8]]
+    let g: [u8; 9] = [lefts[0], lefts[1], lefts[2], lefts[3], uv_left[0], uv_left[1], uv_left[2], uv_left[3], edge_left[8]]
+    if !info.fine {
+        let flag: u8 = if any_level(out[24]) { 1 } else { 0 }
+        f[8] = flag
+        g[8] = flag
+    }
+    let c = Coded { info: info, levels: out, above: Above { y: [0; 16], u: [0; 8], v: [0; 8], modes: [0; 4], f: f }, left: Left { y: [0; 17], u: [0; 9], v: [0; 9], modes: [0; 4], f: g } }
+    for x in 0..16u64 { c.above.y[x] = b[16 * 32 + 8 + x] }
+    for x in 0..8u64 { c.above.u[x] = b[25 * 32 + 8 + x]; c.above.v[x] = b[25 * 32 + 24 + x] }
+    for y in 0..17u64 { c.left.y[y] = b[y * 32 + 23] }
+    for y in 0..9u64 { c.left.u[y] = b[(17 + y) * 32 + 15]; c.left.v[y] = b[(17 + y) * 32 + 31] }
+    for k in 0..4u64 {
+        c.above.modes[k] = info.modes[12 + k]
+        c.left.modes[k] = info.modes[k * 4 + 3]
+    }
+    c
+}
+
+priv fn encode_vp8(img: Image, quality: u64) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let mbw = (img.w + 15) / 16
+    let mbh = (img.h + 15) / 16
+    let c = quality.to_f64() / 100.0
+    let linear = if c < 0.75 { c * 2.0 / 3.0 } else { 2.0 * c - 1.0 }
+    let q = std.num.clamp((127.0 * (1.0 - std.f64.pow(linear, 1.0 / 3.0))).to_i64(), 0, 127).to_u64()
+    let dc = VP8_DEQUANT_DC[q].to_i32()
+    let ac = VP8_DEQUANT_AC[q].to_i32()
+    let luma4 = Step { dc: dc, ac: ac, dc_bias: 96, ac_bias: 110, sharpen: true }
+    let luma16 = Step { dc: dc * 2, ac: std.num.max(ac * 155 / 100, 8), dc_bias: 96, ac_bias: 108, sharpen: false }
+    let chroma = Step { dc: VP8_DEQUANT_DC[std.num.min(q, 117)].to_i32(), ac: ac, dc_bias: 110, ac_bias: 115, sharpen: false }
+    let prob = VP8_DEFAULT_TOKEN_PROB[0..1056].to_vec()
+    let mean = ((dc + 15 * ac + 8) >> 4).to_i64()
+    let lambda4 = std.num.max((3 * mean * mean) >> 7, 1)
+    let lambda_mode = std.num.max((mean * mean) >> 7, 1)
+
+    let e = Encoder { pic: to_420(img, mbw, mbh), mbw: mbw, luma4: luma4, luma16: luma16, chroma: chroma, prob: prob.clone(), costs: Costs.new(prob), mean: mean, lambda4: lambda4, lambda_mode: lambda_mode }
+    let infos = Vec.filled<Block16>(mbw * mbh, Block16 { fine: false, y: 0, modes: [0; 16], uv: 0, empty: true })
+    let levels = Vec.filled<i16>(mbw * mbh * 400, 0i16)
+    let above = Vec.filled<Above>(mbw, Above { y: [127; 16], u: [127; 8], v: [127; 8], modes: [0; 4], f: [0; 9] })
+    let left = Vec.filled<Left>(mbh, Left { y: [129; 17], u: [129; 9], v: [129; 9], modes: [0; 4], f: [0; 9] })
+    // A macroblock needs those to its left, above, and above to the right. So all with the same
+    // `mx + 2 * my` can be coded at once.
+    let small = mbw * mbh < 200
+    for d in 0..mbw + 2 * (mbh - 1) {
+        let spots: Vec<(u64, u64)> = []
+        for my in 0..std.num.min(d / 2 + 1, mbh) { if d - 2 * my < mbw { spots.push((d - 2 * my, my)) } }
+        let up = above.view_of()
+        let beside = left.view_of()
+        let done: Vec<Coded> = if small || spots.len() < 4 {
+            let list: Vec<Coded> = []
+            for s in spots { list.push(encode_block(e, s.0, s.1, up, beside[s.1])) }
+            list
+        } else { std.tasks.par_map_dynamic<(u64, u64), Coded>(spots, 4) { s => encode_block(e, s.0, s.1, up, beside[s.1]) } }
+        for i in 0..spots.len() {
+            let at = spots[i].1 * mbw + spots[i].0
+            infos[at] = done[i].info
+            above[spots[i].0] = done[i].above
+            left[spots[i].1] = done[i].left
+            for k in 0..25u64 { for n in 0..16u64 { levels[at * 400 + k * 16 + n] = done[i].levels[k][n] } }
+        }
+    }
+    vp8_frame(img.w, img.h, mbw, mbh, q, infos, levels)?
+}
+
+priv fn any_level(l: [i16; 16]) -> bool {
+    for v in l { if v != 0 { return true } }
+    false
+}
+
+/// Either counts bits by probability or writes them.
+priv struct TokenSink { counting: bool, zero: Vec<u32>, one: Vec<u32>, coder: BoolCoder }
+
+@overflow(wrap) @inline priv fn TokenSink.bit(mut s: TokenSink, prob: [u8], k: u64, bit: bool) -> bool {
+    if s.counting { if bit { s.one[k] += 1 } else { s.zero[k] += 1 } } else { s.coder.put(bit, prob[k]) }
+    bit
+}
+
+@inline priv fn TokenSink.fixed(mut s: TokenSink, p: u8, bit: bool) -> bool {
+    if !s.counting { s.coder.put(bit, p) }
+    bit
+}
+
+@overflow(wrap) priv fn TokenSink.block(mut s: TokenSink, prob: [u8], kind: u64, ctx: u64, l: [i16], from: u64) -> bool {
+    let last: i64 = -1
+    for n in from..16 { if l[n] != 0 { last = n.to_i64() } }
+    let k = ((kind * 8 + VP8_BANDS[from].to_u64()) * 3 + ctx) * 11
+    if !s.bit(prob, k, last >= 0) { return false }
+    let n = from
+    while n < 16 {
+        let c = l[n].to_i32()
+        n += 1
+        let v = c.abs()
+        let next = (kind * 8 + VP8_BANDS[n].to_u64()) * 3
+        if !s.bit(prob, k + 1, v != 0) {
+            k = next * 11
+            continue
+        }
+        if !s.bit(prob, k + 2, v > 1) { k = (next + 1) * 11 } else {
+            if !s.bit(prob, k + 3, v > 4) {
+                if s.bit(prob, k + 4, v != 2) { s.bit(prob, k + 5, v == 4) }
+            } else if !s.bit(prob, k + 6, v > 10) {
+                if !s.bit(prob, k + 7, v > 6) { s.fixed(159, v == 6) } else {
+                    s.fixed(165, v >= 9)
+                    s.fixed(145, v & 1 == 0)
+                }
+            } else {
+                let cat: u64 = if v < 19 { 0 } else if v < 35 { 1 } else if v < 67 { 2 } else { 3 }
+                s.bit(prob, k + 8, cat >= 2)
+                s.bit(prob, k + (if cat >= 2 { 10u64 } else { 9 }), cat % 2 == 1)
+                let rest = v - (match cat { 0 => 11, 1 => 19, 2 => 35, _ => 67 })
+                let bits: i32 = match cat { 0 => 3, 1 => 4, 2 => 5, _ => 11 }
+                for i in 0..bits { s.fixed(VP8_CAT3456[cat * 12 + i.to_u64()], (rest >> (bits - 1 - i)) & 1 == 1) }
+            }
+            k = (next + 2) * 11
+        }
+        s.fixed(128, c < 0)
+        if n == 16 || !s.bit(prob, k, n.to_i64() <= last) { return true }
+    }
+    true
+}
+
+/// Every macroblock row in a set: those of one partition, or all of them.
+priv fn write_tokens(infos: Vec<Block16>, levels: [i16], mbw: u64, mbh: u64, first: u64, step: u64, prob: [u8], mut s: TokenSink) {
+    let my = first
+    while my < mbh {
+        let left: [u8; 9] = [0; 9]
+        for mx in 0..mbw {
+            let i = my * mbw + mx
+            let up = if my > 0 { edges(infos, levels, mbw, mx, my - 1) } else { [0u8; 9] }
+            if infos[i].empty {
+                let dc = left[8]
+                left = [0; 9]
+                if infos[i].fine { left[8] = dc }
+                continue
+            }
+            let l = levels[i * 400..i * 400 + 400]
+            let first_n: u64 = if infos[i].fine { 0 } else { 1 }
+            let kind: u64 = if infos[i].fine { 3 } else { 0 }
+            if !infos[i].fine { left[8] = if s.block(prob, 1, (up[8] + left[8]).to_u64(), l[384..400], 0) { 1 } else { 0 } }
+            for k in 0..16u64 {
+                let y = s.block(prob, kind, (up[k % 4] + left[k / 4]).to_u64(), l[k * 16..k * 16 + 16], first_n)
+                up[k % 4] = if y { 1 } else { 0 }
+                left[k / 4] = up[k % 4]
+            }
+            for k in 0..8u64 {
+                let a = 4 + k / 4 * 2 + k % 2
+                let b = 4 + k / 4 * 2 + k % 4 / 2
+                let y = s.block(prob, 2, (up[a] + left[b]).to_u64(), l[256 + k * 16..256 + k * 16 + 16], 0)
+                up[a] = if y { 1 } else { 0 }
+                left[b] = up[a]
+            }
+        }
+        my += step
+    }
+}
+
+/// The flags that the macroblock at (`mx`, `my`) leaves for the one below it.
+priv fn edges(infos: Vec<Block16>, levels: [i16], mbw: u64, mx: u64, my: u64) -> [u8; 9] {
+    let i = my * mbw + mx
+    let out: [u8; 9] = [0; 9]
+    let l = levels[i * 400..i * 400 + 400]
+    if !infos[i].empty {
+        let from: u64 = if infos[i].fine { 0 } else { 1 }
+        for k in 0..4u64 { out[k] = holds(l[(12 + k) * 16 + from..(13 + k) * 16]) }
+        for k in 0..2u64 {
+            out[4 + k] = holds(l[(18 + k) * 16..(19 + k) * 16])
+            out[6 + k] = holds(l[(22 + k) * 16..(23 + k) * 16])
+        }
+    }
+    // Macroblocks in small blocks have no DC block and pass on the flag from further up.
+    let y = my
+    loop {
+        let j = y * mbw + mx
+        if !infos[j].fine {
+            out[8] = if infos[j].empty { 0 } else { holds(levels[j * 400 + 384..j * 400 + 400]) }
+            break
+        }
+        if y == 0 { break }
+        y -= 1
+    }
+    out
+}
+
+@inline priv fn holds(l: [i16]) -> u8 {
+    for v in l { if v != 0 { return 1 } }
+    0
+}
+
+priv fn vp8_frame(w: u64, h: u64, mbw: u64, mbh: u64, q: u64, infos: Vec<Block16>, levels: Vec<i16>) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    let prob = VP8_DEFAULT_TOKEN_PROB[0..1056].to_vec()
+    let l = levels.view_of()
+    // Large pictures split their rows over eight partitions, which are written at the same time.
+    let log: u64 = if mbh >= 64 { 3 } else { 0 }
+    let n = 1u64 << log
+    let which: Vec<u64> = []
+    for i in 0..n { which.push(i) }
+    let counts = std.tasks.par_map_dynamic<u64, (Vec<u32>, Vec<u32>)>(which, 1) { i =>
+        let s = TokenSink { counting: true, zero: Vec.filled<u32>(1056, 0u32), one: Vec.filled<u32>(1056, 0u32), coder: BoolCoder.new() }
+        write_tokens(infos, l, mbw, mbh, i, n, prob, mut s)
+        (s.zero, s.one)
+    }
+    let t = bit_costs()
+    let head = BoolCoder.new()
+    head.number(0, 2)
+    head.number(0, 1)
+    // The loop filter, stronger the coarser the quantiser.
+    let level = (VP8_DEQUANT_AC[q].to_u32() >> 2) * 300 / 256
+    head.number(0, 1)
+    head.number(if level < 2 { 0 } else { std.num.min(level, 63) }, 6)
+    head.number(0, 3)
+    head.number(0, 1)
+    head.number(log.to_u32(), 2)
+    head.number(q.to_u32(), 7)
+    head.number(0, 5)
+    head.number(0, 1)
+    let base = prob.clone()
+    for k in 0..1056 {
+        let zero: u64 = 0
+        let one: u64 = 0
+        for c in counts { zero += c.0[k].to_u64(); one += c.1[k].to_u64() }
+        let total = zero + one
+        let p: u8 = if total == 0 { base[k] } else { std.num.clamp((zero * 255 + total / 2) / total, 1, 255).to_u8() }
+        let was = zero.to_i64() * cost_of(t, false, base[k]).to_i64() + one.to_i64() * cost_of(t, true, base[k]).to_i64() + cost_of(t, false, VP8_TOKEN_UPDATE[k]).to_i64()
+        let now = zero.to_i64() * cost_of(t, false, p).to_i64() + one.to_i64() * cost_of(t, true, p).to_i64() + cost_of(t, true, VP8_TOKEN_UPDATE[k]).to_i64() + 2048
+        let better = p != base[k] && now < was
+        head.put(better, VP8_TOKEN_UPDATE[k])
+        if better {
+            head.number(p.to_u32(), 8)
+            prob[k] = p
+        }
+    }
+    let empties: u64 = 0
+    for i in infos { if i.empty { empties += 1 } }
+    let skip = empties > 0
+    let skip_prob = std.num.clamp(((infos.len() - empties) * 255) / std.num.max(infos.len(), 1), 1, 255).to_u8()
+    head.number(if skip { 1 } else { 0 }, 1)
+    if skip { head.number(skip_prob.to_u32(), 8) }
+    for my in 0..mbh {
+        for mx in 0..mbw {
+            let i = infos[my * mbw + mx]
+            if skip { head.put(i.empty, skip_prob) }
+            head.put(!i.fine, 145)
+            if i.fine {
+                for k in 0..16u64 {
+                    let up = if k >= 4 { i.modes[k - 4] } else if my > 0 { infos[(my - 1) * mbw + mx].modes[12 + k] } else { 0 }
+                    let left = if k % 4 > 0 { i.modes[k - 1] } else if mx > 0 { infos[my * mbw + mx - 1].modes[k + 3] } else { 0 }
+                    write_mode4(mut head, i.modes[k], up.to_u64(), left.to_u64())
+                }
+            } else {
+                let far = i.y == 1 || i.y == 3
+                head.put(far, 156)
+                if far { head.put(i.y == 1, 128) } else { head.put(i.y == 2, 163) }
+            }
+            head.put(i.uv != 0, 142)
+            if i.uv != 0 {
+                head.put(i.uv != 2, 114)
+                if i.uv != 2 { head.put(i.uv == 1, 183) }
+            }
+        }
+    }
+    head.finish()
+    if head.out.len() >= 524_288 { fail Stop.Say("image has too much detail for one WebP frame: use a lower size") }
+    let parts = std.tasks.par_map_dynamic<u64, Vec<u8>>(which, 1) { i =>
+        let s = TokenSink { counting: false, zero: [], one: [], coder: BoolCoder.new() }
+        write_tokens(infos, l, mbw, mbh, i, n, prob, mut s)
+        s.coder.finish()
+        s.coder.out
+    }
+    let out: Vec<u8> = []
+    // A key frame, version 0, shown, and the size of the first partition.
+    let tag = (1u32 << 4) | (head.out.len().to_u32() << 5)
+    out.push((tag & 255).to_u8())
+    out.push(((tag >> 8) & 255).to_u8())
+    out.push(((tag >> 16) & 255).to_u8())
+    out.push_bytes(b"\x9d\x01\x2a")
+    out.push_u16_le(w.to_u16())
+    out.push_u16_le(h.to_u16())
+    out.push_bytes(head.out)
+    for i in 0..n - 1 { for s in 0..3 { out.push(((parts[i].len() >> (s * 8)) & 255).to_u8()) } }
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+priv fn write_mode4(mut c: BoolCoder, mode: u8, up: u64, left: u64) {
+    let p = VP8_PRED_PROB[(up * 10 + left) * 9..(up * 10 + left) * 9 + 9]
+    c.put(mode != 0, p[0])
+    if mode == 0 { return }
+    c.put(mode != 1, p[1])
+    if mode == 1 { return }
+    c.put(mode != 2, p[2])
+    if mode == 2 { return }
+    c.put(mode >= 6, p[3])
+    if mode < 6 {
+        c.put(mode != 3, p[4])
+        if mode != 3 { c.put(mode == 5, p[5]) }
+        return
+    }
+    c.put(mode != 6, p[6])
+    if mode == 6 { return }
+    c.put(mode != 7, p[7])
+    if mode == 7 { return }
+    c.put(mode == 9, p[8])
+}

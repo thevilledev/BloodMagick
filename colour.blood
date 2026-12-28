@@ -1,0 +1,447 @@
+/// Colours as written on the command line, and conversion between colour spaces.
+namespace bloodmagick
+
+/// A colour on the 0 to 65535 scale. `a` is 65535 when opaque.
+@derive(Copy, Eq, Show) pub struct Colour { pub r: f32 = 0.0, pub g: f32 = 0.0, pub b: f32 = 0.0, pub a: f32 = 65535.0 }
+
+pub const BLACK: Colour = Colour { r: 0.0, g: 0.0, b: 0.0, a: 65535.0 }
+pub const WHITE: Colour = Colour { r: 65535.0, g: 65535.0, b: 65535.0, a: 65535.0 }
+pub const CLEAR: Colour = Colour { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+pub fn Colour.from_rgba(v: u32) -> Colour {
+    Colour {
+        r: ((v >> 24) & 255).to_f32() * 257.0
+        g: ((v >> 16) & 255).to_f32() * 257.0
+        b: ((v >> 8) & 255).to_f32() * 257.0
+        a: (v & 255).to_f32() * 257.0
+    }
+}
+
+pub fn Colour.is_gray(c: Colour) -> bool { c.r == c.g && c.g == c.b }
+
+/// Rec. 709 luma, which ImageMagick uses wherever it needs one number for a colour.
+@inline pub fn luma(r: f32, g: f32, b: f32) -> f64 {
+    0.212656 * r.to_f64() + 0.715158 * g.to_f64() + 0.072186 * b.to_f64()
+}
+
+@inline pub fn clamp(x: f32) -> f32 {
+    if !(x > 0.0) { return 0.0 }
+    if x > FULL { FULL } else { x }
+}
+
+@inline pub fn clamp_unit(x: f64) -> f64 {
+    if !(x > 0.0) { return 0.0 }
+    if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u32() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u32() + 10) }
+    .None
+}
+
+priv fn parse_hex(d: [u8]) -> Option<Colour> {
+    let n = d.len()
+    let parts: u64 = if n % 3 == 0 && n <= 12 { 3 } else if n == 4 || n == 8 || n == 16 { 4 } else { 0 }
+    if n == 0 || parts == 0 { return .None }
+    let each = n / parts
+    let top = ((1u64 << (each * 4)) - 1).to_f64()
+    let v: [f32; 4] = [0.0, 0.0, 0.0, FULL]
+    for i in 0..parts {
+        let x: u64 = 0
+        for k in 0..each {
+            let .Some(h) = hex_digit(d[i * each + k]) else { return .None }
+            x = x * 16 + h.to_u64()
+        }
+        v[i] = (x.to_f64() * 65535.0 / top).to_f32()
+    }
+    .Some(Colour { r: v[0], g: v[1], b: v[2], a: v[3] })
+}
+
+/// Reads a colour in any of ImageMagick's notations, or says that it can't.
+pub fn parse_colour(text: str) -> Colour fails { Stop } {
+    let name = std.text.ascii_lower_str(text.trim())
+    if try_colour(name) is .Some(c) { return c }
+    fail Stop.Say("unrecognized color '$text'")
+}
+
+pub fn try_colour(raw: str) -> Option<Colour> {
+    let name = std.text.ascii_lower_str(raw.trim())
+    let d: [u8] = name
+    if d.len() == 0 { return .None }
+    if d[0] == '#' { return parse_hex(d[1..d.len()]) }
+    if d.len() > 4 && (name.starts_with("gray") || name.starts_with("grey")) && d[4] >= '0' && d[4] <= '9' {
+        let level = std.num.parse_f64(name[4..d.len()].clone()) catch { std.Malformed => { return .None } }
+        if level > 100.0 { return .None }
+        let v = if level == 50.0 { 127.0 } else { std.f64.floor(level * 2.55 + 0.5) }
+        let q = (v * 257.0).to_f32()
+        return .Some(Colour { r: q, g: q, b: q, a: FULL })
+    }
+    if named_colour(name) is .Some(v) { return .Some(Colour.from_rgba(v)) }
+    let open = std.bytes.find_byte(d, 0, d.len(), '(')
+    if open == d.len() || d[d.len() - 1] != ')' { return .None }
+    let kind = name[0..open].trim().clone()
+    let args = numbers(name[open + 1..d.len() - 1].clone())
+    colour_call(kind, args)
+}
+
+/// An opacity from 0 to 1 or a percentage; opaque when it's missing.
+priv fn arg_alpha(args: Vec<Num>, i: u64) -> f32 {
+    if i >= args.len() { return FULL }
+    let a = args[i]
+    (clamp_unit(if a.percent { a.v / 100.0 } else { a.v }) * 65535.0).to_f32()
+}
+
+/// A level from 0 to 255 or a percentage, on the 0 to 65535 scale.
+priv fn arg_level(args: Vec<Num>, i: u64) -> f64 { if args[i].percent { args[i].v * 655.35 } else { args[i].v * 257.0 } }
+
+priv fn arg_share(args: Vec<Num>, i: u64) -> f64 { if args[i].percent { args[i].v / 100.0 } else { args[i].v / 255.0 } }
+
+priv fn colour_call(kind: str, args: Vec<Num>) -> Option<Colour> {
+    let n = args.len()
+    match kind {
+        "rgb" | "rgba" | "srgb" | "srgba" => {
+            if n < 3 { return .None }
+            .Some(Colour { r: arg_level(args, 0).to_f32(), g: arg_level(args, 1).to_f32(), b: arg_level(args, 2).to_f32(), a: arg_alpha(args, 3) })
+        },
+        "gray" | "grey" | "graya" | "greya" => {
+            if n < 1 { return .None }
+            let v = arg_level(args, 0).to_f32()
+            .Some(Colour { r: v, g: v, b: v, a: arg_alpha(args, 1) })
+        },
+        "hsl" | "hsla" => {
+            if n < 3 { return .None }
+            let c = hsl_to_rgb(args[0].v / (if args[0].percent { 100.0 } else { 360.0 }), arg_share(args, 1), arg_share(args, 2))
+            .Some(Colour { r: c.0, g: c.1, b: c.2, a: arg_alpha(args, 3) })
+        },
+        "hsb" | "hsba" | "hsv" | "hsva" => {
+            if n < 3 { return .None }
+            let c = hsb_to_rgb(args[0].v / (if args[0].percent { 100.0 } else { 360.0 }), arg_share(args, 1), arg_share(args, 2))
+            .Some(Colour { r: c.0, g: c.1, b: c.2, a: arg_alpha(args, 3) })
+        },
+        "cmyk" | "cmyka" => {
+            if n < 4 { return .None }
+            let k = 1.0 - arg_share(args, 3)
+            .Some(Colour {
+                r: ((1.0 - arg_share(args, 0)) * k * 65535.0).to_f32()
+                g: ((1.0 - arg_share(args, 1)) * k * 65535.0).to_f32()
+                b: ((1.0 - arg_share(args, 2)) * k * 65535.0).to_f32()
+                a: arg_alpha(args, 4)
+            })
+        },
+        _ => .None,
+    }
+}
+
+/// One number from a list such as `10%,90` or `2x1`.
+@derive(Copy, Eq, Show) pub struct Num { pub v: f64, pub percent: bool }
+
+/// The numbers in `text`, whatever separates them. A sign directly before a digit belongs to it.
+pub fn numbers(text: str) -> Vec<Num> {
+    let d: [u8] = text
+    let out: Vec<Num> = []
+    let i: u64 = 0
+    let n = d.len()
+    while i < n {
+        let b = d[i]
+        let digit = (b >= '0' && b <= '9') || b == '.'
+        let sign = (b == '-' || b == '+') && i + 1 < n && ((d[i + 1] >= '0' && d[i + 1] <= '9') || d[i + 1] == '.')
+        if !digit && !sign {
+            i += 1
+            continue
+        }
+        let from = if b == '+' { i + 1 } else { i }
+        i += 1
+        while i < n {
+            let c = d[i]
+            let exponent = (c == 'e' || c == 'E') && i + 1 < n && (d[i + 1] == '-' || (d[i + 1] >= '0' && d[i + 1] <= '9'))
+            if exponent {
+                i += 2
+                continue
+            }
+            if !((c >= '0' && c <= '9') || c == '.') { break }
+            i += 1
+        }
+        let v = std.num.parse_f64(text[from..i].clone()) catch { std.Malformed => 0.0 }
+        let percent = i < n && d[i] == '%'
+        if percent { i += 1 }
+        out.push(Num { v: v, percent: percent })
+    }
+    out
+}
+
+pub fn hsl_to_rgb(h0: f64, s: f64, l: f64) -> (f32, f32, f32) {
+    let h = (h0 - std.f64.floor(h0)) * 6.0
+    let c = if l <= 0.5 { 2.0 * l * s } else { (2.0 - 2.0 * l) * s }
+    let m = l - 0.5 * c
+    hue_to_rgb(h, c, m)
+}
+
+pub fn hsb_to_rgb(h0: f64, s: f64, b: f64) -> (f32, f32, f32) {
+    let h = (h0 - std.f64.floor(h0)) * 6.0
+    let c = b * s
+    hue_to_rgb(h, c, b - c)
+}
+
+priv fn hue_to_rgb(h: f64, c: f64, m: f64) -> (f32, f32, f32) {
+    let half = h - 2.0 * std.f64.floor(h / 2.0)
+    let x = c * (1.0 - (half - 1.0).abs())
+    let v: (f64, f64, f64) = if h < 1.0 { (c, x, 0.0) } else if h < 2.0 { (x, c, 0.0) } else if h < 3.0 { (0.0, c, x) }
+        else if h < 4.0 { (0.0, x, c) } else if h < 5.0 { (x, 0.0, c) } else { (c, 0.0, x) }
+    (((v.0 + m) * 65535.0).to_f32(), ((v.1 + m) * 65535.0).to_f32(), ((v.2 + m) * 65535.0).to_f32())
+}
+
+priv fn hue_of(r: f64, g: f64, b: f64, max: f64, c: f64) -> f64 {
+    let h = if max == r {
+        let t = (g - b) / c
+        if t < 0.0 { t + 6.0 } else { t }
+    } else if max == g { 2.0 + (b - r) / c } else { 4.0 + (r - g) / c }
+    h / 6.0
+}
+
+/// Hue, saturation and lightness, each 0 to 1.
+pub fn rgb_to_hsl(r0: f32, g0: f32, b0: f32) -> (f64, f64, f64) {
+    let r = r0.to_f64() / 65535.0
+    let g = g0.to_f64() / 65535.0
+    let b = b0.to_f64() / 65535.0
+    let max = std.num.max(r, std.num.max(g, b))
+    let min = std.num.min(r, std.num.min(g, b))
+    let c = max - min
+    let l = (max + min) / 2.0
+    if c <= 0.0 { return (0.0, 0.0, l) }
+    let s = if l <= 0.5 { c * reciprocal(2.0 * l) } else { c * reciprocal(2.0 - 2.0 * l) }
+    (hue_of(r, g, b, max, c), s, l)
+}
+
+pub fn rgb_to_hsb(r0: f32, g0: f32, b0: f32) -> (f64, f64, f64) {
+    let r = r0.to_f64() / 65535.0
+    let g = g0.to_f64() / 65535.0
+    let b = b0.to_f64() / 65535.0
+    let max = std.num.max(r, std.num.max(g, b))
+    let min = std.num.min(r, std.num.min(g, b))
+    let c = max - min
+    if max <= 0.0 || c <= 0.0 { return (0.0, 0.0, max) }
+    (hue_of(r, g, b, max, c), c / max, max)
+}
+
+/// sRGB to linear light, both 0 to 1.
+pub fn to_linear(x: f64) -> f64 {
+    if x <= 0.0404482362771082 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+/// Linear light to sRGB, both 0 to 1.
+pub fn from_linear(x: f64) -> f64 {
+    if x <= 0.0031306684425005883 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+/// A function on 0 to 65535 as a table with linear interpolation, for costly per-sample functions.
+pub struct Curve { priv at: Vec<f32> }
+
+pub fn Curve.new(f: |f64| -> f64) -> Curve {
+    let at = Vec.with_capacity<f32>(65537)
+    for i in 0..65536 { at.push((f(i.to_f64() / 65535.0) * 65535.0).to_f32()) }
+    let last = at[65535]
+    at.push(last)
+    Curve { at: at }
+}
+
+@inline pub fn Curve.get(c: Curve, x: f32) -> f32 {
+    let v = clamp(x)
+    let i = v.to_u64()
+    let t = v - i.to_f32()
+    let a = c.at[i]
+    if t == 0.0 { a } else { a + (c.at[i + 1] - a) * t }
+}
+
+priv const WHITE_X: f64 = 0.95047
+priv const WHITE_Z: f64 = 1.08883
+
+/// Linear RGB to XYZ, both 0 to 1.
+priv fn to_xyz(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    (0.4124564 * r + 0.3575761 * g + 0.1804375 * b, 0.2126729 * r + 0.7151522 * g + 0.0721750 * b,
+        0.0193339 * r + 0.1191920 * g + 0.9503041 * b)
+}
+
+priv fn from_xyz(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    (3.2404541621141054 * x - 1.5371385127977166 * y - 0.4985314095560162 * z,
+        -0.9692660305051868 * x + 1.8760108454466942 * y + 0.0415560175303498 * z,
+        0.0556434309591147 * x - 0.2040259135167538 * y + 1.0572251882231791 * z)
+}
+
+priv fn lab_f(t: f64) -> f64 { if t > 216.0 / 24389.0 { std.f64.pow(t, 1.0 / 3.0) } else { (24389.0 / 27.0 * t + 16.0) / 116.0 } }
+
+priv fn lab_g(t: f64) -> f64 { if t * t * t > 216.0 / 24389.0 { t * t * t } else { (116.0 * t - 16.0) / (24389.0 / 27.0) } }
+
+/// One sRGB pixel to `space`, written over it.
+priv fn encode_pixel(mut p: [f32], space: Space, curve: Curve) {
+    match space {
+        .Linear => for c in 0..3 { p[c] = curve.get(p[c]) },
+        .Hsl => {
+            let v = rgb_to_hsl(p[0], p[1], p[2])
+            p[0] = (v.0 * 65535.0).to_f32()
+            p[1] = (v.1 * 65535.0).to_f32()
+            p[2] = (v.2 * 65535.0).to_f32()
+        },
+        .Hsb => {
+            let v = rgb_to_hsb(p[0], p[1], p[2])
+            p[0] = (v.0 * 65535.0).to_f32()
+            p[1] = (v.1 * 65535.0).to_f32()
+            p[2] = (v.2 * 65535.0).to_f32()
+        },
+        .Xyz | .Lab => {
+            let x = to_xyz(curve.get(p[0]).to_f64() / 65535.0, curve.get(p[1]).to_f64() / 65535.0, curve.get(p[2]).to_f64() / 65535.0)
+            if space == .Xyz {
+                p[0] = (x.0 * 65535.0).to_f32()
+                p[1] = (x.1 * 65535.0).to_f32()
+                p[2] = (x.2 * 65535.0).to_f32()
+            } else {
+                let fx = lab_f(x.0 / WHITE_X)
+                let fy = lab_f(x.1)
+                let fz = lab_f(x.2 / WHITE_Z)
+                p[0] = ((116.0 * fy - 16.0) / 100.0 * 65535.0).to_f32()
+                p[1] = ((500.0 * (fx - fy) / 255.0 + 0.5) * 65535.0).to_f32()
+                p[2] = ((200.0 * (fy - fz) / 255.0 + 0.5) * 65535.0).to_f32()
+            }
+        },
+        .YCbCr => {
+            let r = p[0].to_f64()
+            let g = p[1].to_f64()
+            let b = p[2].to_f64()
+            p[0] = (0.298839 * r + 0.586811 * g + 0.114350 * b).to_f32()
+            p[1] = (-0.1687367 * r - 0.331264 * g + 0.5 * b + 32767.5).to_f32()
+            p[2] = (0.5 * r - 0.418688 * g - 0.081312 * b + 32767.5).to_f32()
+        },
+        .Srgb | .Gray | .LinearGray => {},
+    }
+}
+
+/// The reverse of `encode_pixel`.
+priv fn decode_pixel(mut p: [f32], space: Space, curve: Curve) {
+    match space {
+        .Linear => for c in 0..3 { p[c] = curve.get(p[c]) },
+        .Hsl | .Hsb => {
+            let h = p[0].to_f64() / 65535.0
+            let s = p[1].to_f64() / 65535.0
+            let l = p[2].to_f64() / 65535.0
+            let v = if space == .Hsl { hsl_to_rgb(h, s, l) } else { hsb_to_rgb(h, s, l) }
+            p[0] = v.0
+            p[1] = v.1
+            p[2] = v.2
+        },
+        .Xyz | .Lab => {
+            let x = p[0].to_f64() / 65535.0
+            let y = p[1].to_f64() / 65535.0
+            let z = p[2].to_f64() / 65535.0
+            if space == .Lab {
+                let fy = (x * 100.0 + 16.0) / 116.0
+                let fx = fy + (y - 0.5) * 255.0 / 500.0
+                let fz = fy - (z - 0.5) * 255.0 / 200.0
+                x = lab_g(fx) * WHITE_X
+                y = lab_g(fy)
+                z = lab_g(fz) * WHITE_Z
+            }
+            let v = from_xyz(x, y, z)
+            p[0] = curve.get((v.0 * 65535.0).to_f32())
+            p[1] = curve.get((v.1 * 65535.0).to_f32())
+            p[2] = curve.get((v.2 * 65535.0).to_f32())
+        },
+        .YCbCr => {
+            let y = p[0].to_f64()
+            let u = p[1].to_f64() - 32767.5
+            let v = p[2].to_f64() - 32767.5
+            p[0] = (y + 1.4019995886561440468 * v).to_f32()
+            p[1] = (y - 0.34413567816504303521 * u - 0.71413649331646789076 * v).to_f32()
+            p[2] = (y + 1.7719999994750401 * u).to_f32()
+        },
+        .Srgb | .Gray | .LinearGray => {},
+    }
+}
+
+priv struct Encode { space: Space, curve: Curve }
+impl Pixel for Encode { fn apply(k: Self, mut p: [f32]) { encode_pixel(mut p, k.space, k.curve) } }
+
+priv struct Decode { space: Space, curve: Curve }
+impl Pixel for Decode { fn apply(k: Self, mut p: [f32]) { decode_pixel(mut p, k.space, k.curve) } }
+
+priv struct Bend { curve: Curve }
+impl Pixel for Bend { fn apply(k: Self, mut p: [f32]) { p[0] = k.curve.get(p[0]) } }
+
+/// Intensity of every pixel of an image without alpha.
+priv fn all_to_gray(mut img: Image) needs { std.tasks.Tasks } {
+    let n = img.w * img.h
+    let out = Vec.filled<f32>(n, 0.0)
+    let src = img.data.view_of()
+    let step = if n < 100_000 { n + 1 } else { 32_768 }
+    std.tasks.par_for_chunks_mut<f32>(mut out, step) { i: u64, mut part: [f32] => luma_row(src[i * step * 3..(i * step + part.len()) * 3], mut part) }
+    img.data = out
+    img.channels = 1
+}
+
+@overflow(wrap) @inline(never) priv fn luma_row(s: [f32], mut d: [f32]) {
+    let n = d.len()
+    let p = s[0..n * 3]
+    for i in 0..n { d[i] = luma(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]).to_f32() }
+}
+
+@derive(Copy) priv struct ToGray { alpha: bool }
+impl Recast for ToGray {
+    fn recast(k: Self, s: [f32], mut d: [f32]) {
+        d[0] = luma(s[0], s[1], s[2]).to_f32()
+        if k.alpha { d[1] = s[3] }
+    }
+}
+
+/// Converts the pixels to another colour space, by way of sRGB.
+pub fn Image.to_space(mut img: Image, to: Space) needs { std.tasks.Tasks } {
+    if img.space == to { return }
+    match img.space {
+        .Srgb | .Gray => {},
+        .LinearGray => {
+            par_pixels(mut img, Bend { curve: Curve.new({ x => from_linear(x) }) })
+            img.space = .Gray
+        },
+        _ => {
+            par_pixels(mut img, Decode { space: img.space, curve: Curve.new({ x => from_linear(x) }) })
+            img.space = .Srgb
+        },
+    }
+    if img.space == to { return }
+    if to == .Gray || to == .LinearGray {
+        if img.space == .Srgb {
+            if img.alpha { par_recast(mut img, 2, ToGray { alpha: true }) } else { all_to_gray(mut img) }
+            img.space = .Gray
+        }
+        if to == .LinearGray {
+            par_pixels(mut img, Bend { curve: Curve.new({ x => to_linear(x) }) })
+            img.space = to
+        }
+        return
+    }
+    img.to_colour()
+    if to == .Srgb { return }
+    par_pixels(mut img, Encode { space: to, curve: Curve.new({ x => to_linear(x) }) })
+    img.space = to
+}
+
+pub fn space_named(name: str) -> Option<Space> {
+    match std.text.ascii_lower_str(name) {
+        "srgb" => .Some(.Srgb),
+        "rgb" | "scrgb" | "linear" => .Some(.Linear),
+        "gray" | "grey" => .Some(.Gray),
+        "lineargray" => .Some(.LinearGray),
+        "hsl" => .Some(.Hsl),
+        "hsb" | "hsv" => .Some(.Hsb),
+        "lab" | "cielab" => .Some(.Lab),
+        "xyz" => .Some(.Xyz),
+        "ycbcr" | "yuv" | "rec601ycbcr" => .Some(.YCbCr),
+        _ => .None,
+    }
+}
+
+pub fn space_name(s: Space) -> str {
+    match s {
+        .Srgb => "sRGB", .Gray => "Gray", .Linear => "RGB", .LinearGray => "LinearGray", .Hsl => "HSL",
+        .Hsb => "HSB", .Lab => "CIELab", .Xyz => "XYZ", .YCbCr => "YCbCr",
+    }
+}

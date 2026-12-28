@@ -1,0 +1,34 @@
+/// Resizing with any filter, choosing one when none is named.
+namespace bloodmagick
+
+pub fn filter_named(name: str) -> Option<Filter> {
+    match std.text.ascii_lower_str(name) {
+        "lanczos" => .Some(.Lanczos), "mitchell" => .Some(.Mitchell), "catrom" => .Some(.Catrom), "triangle" | "bilinear" => .Some(.Triangle),
+        "box" => .Some(.Box), "point" => .Some(.Point), "hermite" => .Some(.Hermite), "cubic" | "spline" => .Some(.Cubic), "robidoux" => .Some(.Robidoux),
+        "robidouxsharp" => .Some(.RobidouxSharp), "gaussian" => .Some(.Gaussian), "quadratic" => .Some(.Quadratic), "lanczos2" => .Some(.Lanczos2), "sinc" | "sincfast" => .Some(.Sinc),
+        _ => .None,
+    }
+}
+
+/// The filter ImageMagick picks when none is named.
+pub fn default_filter(img: Image, to: Size) -> Filter {
+    if img.alpha || factor(img.w, to.w) * factor(img.h, to.h) > 1.0 { .Mitchell } else { .Lanczos }
+}
+
+pub fn resize_any(img: Image, w: u64, h: u64, filter: Option<Filter>) -> Image needs { std.tasks.Tasks } requires w > 0 && h > 0 {
+    if filter.is_none() && w == img.w && h == img.h { return img.clone() }
+    let f = filter ?? default_filter(img, Size { w: w, h: h })
+    let out = if f == .Point { sample(img, w, h) } else { resize_fast(img, w, h, f) }
+    out.space = img.space
+    out.meta = img.meta.clone()
+    // The canvas shrinks or grows with the image.
+    if img.page != (Page {}) {
+        let kx = w.to_f64() / img.w.to_f64()
+        let ky = h.to_f64() / img.h.to_f64()
+        out.page = Page {
+            w: std.f64.floor(img.page.w.to_f64() * kx + 0.5).to_u64(), h: std.f64.floor(img.page.h.to_f64() * ky + 0.5).to_u64()
+            x: std.f64.floor(img.page.x.to_f64() * kx + 0.5).to_i64(), y: std.f64.floor(img.page.y.to_f64() * ky + 0.5).to_i64()
+        }
+    }
+    out
+}

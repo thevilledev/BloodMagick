@@ -1,0 +1,411 @@
+/// The `-fx` expression language, also used by `%[fx:...]` and `%[pixel:...]`.
+namespace bloodmagick
+
+/// One step of a parsed expression. Children are positions in the program.
+priv enum Node {
+    Num { v: f64 },
+    Var { name: str },
+    /// An image: 0 is `u`, 1 is `v`; others by index. With a channel, and a place if one was given.
+    Look { image: i64, index: Option<u64>, channel: str, at: Option<(u64, u64, bool)> },
+    Op { op: str, a: u64, b: u64 },
+    Not { a: u64, minus: bool },
+    If { c: u64, a: u64, b: u64 },
+    Call { name: str, args: Vec<u64> },
+    Set { name: str, a: u64 },
+    Seq { a: u64, b: u64 },
+}
+
+priv struct Parser { d: Vec<u8>, i: u64, nodes: Vec<Node>, depth: u64 }
+
+pub struct Fx { priv nodes: Vec<Node>, priv root: u64 }
+
+priv fn Parser.skip(mut p: Parser) { while p.i < p.d.len() && (p.d[p.i] == ' ' || p.d[p.i] == '\n' || p.d[p.i] == '\t') { p.i += 1 } }
+
+priv fn Parser.add(mut p: Parser, move n: Node) -> u64 {
+    p.nodes.push(n)
+    p.nodes.len() - 1
+}
+
+priv fn Parser.eat(mut p: Parser, s: [u8]) -> bool {
+    p.skip()
+    if p.i + s.len() > p.d.len() || !std.bytes.eq(p.d[p.i..p.i + s.len()], s) { return false }
+    p.i += s.len()
+    true
+}
+
+pub fn parse_fx(text: str) -> Fx fails { Stop } {
+    let p = Parser { d: std.bytes.of_str(text), i: 0, nodes: [], depth: 0 }
+    let r = p.sequence()?
+    p.skip()
+    if p.i < p.d.len() { fail Stop.Say("unable to parse expression '$text'") }
+    Fx { nodes: p.nodes, root: r }
+}
+
+priv fn Parser.sequence(mut p: Parser) -> u64 fails { Stop } {
+    let a = p.ternary()?
+    while p.eat(";") {
+        p.skip()
+        if p.i >= p.d.len() || p.d[p.i] == ')' { break }
+        let b = p.ternary()?
+        a = p.add(.Seq { a: a, b: b })
+    }
+    a
+}
+
+priv fn Parser.ternary(mut p: Parser) -> u64 fails { Stop } {
+    p.depth += 1
+    if p.depth > 200 { fail Stop.Say("expression nests too deeply") }
+    // `name = value` sets a variable.
+    p.skip()
+    let j = p.i
+    while j < p.d.len() && ((p.d[j] >= 'a' && p.d[j] <= 'z') || (p.d[j] >= 'A' && p.d[j] <= 'Z')) { j += 1 }
+    let k = j
+    while k < p.d.len() && p.d[k] == ' ' { k += 1 }
+    if j > p.i && k + 1 < p.d.len() && p.d[k] == '=' && p.d[k + 1] != '=' {
+        let name = std.text.from_utf8_lossy(p.d[p.i..j])
+        p.i = k + 1
+        let v = p.ternary()?
+        p.depth -= 1
+        return p.add(.Set { name: name, a: v })
+    }
+    let c = p.binary(0)?
+    let out = c
+    if p.eat("?") {
+        let a = p.ternary()?
+        if !p.eat(":") { fail Stop.Say("expression is missing ':'") }
+        let b = p.ternary()?
+        out = p.add(.If { c: c, a: a, b: b })
+    }
+    p.depth -= 1
+    out
+}
+
+priv fn Parser.binary(mut p: Parser, level: u64) -> u64 fails { Stop } {
+    if level == 9 { return p.unary()? }
+    let ops: Vec<str> = match level {
+        0 => ["||"], 1 => ["&&"], 2 => ["|"], 3 => ["&"], 4 => ["==", "!=", "~="], 5 => ["<=", ">=", "<<", ">>", "<", ">"], 6 => ["+", "-"], 7 => ["*", "/", "%"], _ => ["^"],
+    }
+    let a = p.binary(level + 1)?
+    loop {
+        p.skip()
+        let hit = ""
+        for o in ops {
+            let t: [u8] = o
+            if hit.len() == 0 && p.i + t.len() <= p.d.len() && std.bytes.eq(p.d[p.i..p.i + t.len()], t) {
+                // `|` and `&` must not split `||` and `&&`.
+                if t.len() == 1 && (t[0] == '|' || t[0] == '&') && p.i + 1 < p.d.len() && p.d[p.i + 1] == t[0] { continue }
+                hit = o.clone()
+            }
+        }
+        if hit.len() == 0 { break }
+        p.i += hit.len()
+        let b = p.binary(level + 1)?
+        a = p.add(.Op { op: hit, a: a, b: b })
+    }
+    a
+}
+
+priv fn Parser.unary(mut p: Parser) -> u64 fails { Stop } {
+    if p.eat("-") { let a = p.binary(8)?; return p.add(.Not { a: a, minus: true }) }
+    if p.eat("+") { return p.unary()? }
+    if p.eat("!") { let a = p.unary()?; return p.add(.Not { a: a, minus: false }) }
+    if p.eat("(") {
+        let a = p.sequence()?
+        if !p.eat(")") { fail Stop.Say("expression is missing ')'") }
+        return a
+    }
+    p.skip()
+    if p.i >= p.d.len() { fail Stop.Say("expression ends too soon") }
+    let b = p.d[p.i]
+    if (b >= '0' && b <= '9') || b == '.' {
+        let from = p.i
+        while p.i < p.d.len() {
+            let c = p.d[p.i]
+            if (c == 'e' || c == 'E') && p.i + 1 < p.d.len() && (p.d[p.i + 1] == '-' || (p.d[p.i + 1] >= '0' && p.d[p.i + 1] <= '9')) { p.i += 2; continue }
+            if !((c >= '0' && c <= '9') || c == '.') { break }
+            p.i += 1
+        }
+        let v = std.num.parse_f64(std.text.from_utf8_lossy(p.d[from..p.i])) catch { _ => { fail Stop.Say("bad number in expression") } }
+        if p.i < p.d.len() && p.d[p.i] == '%' && !(p.i + 1 < p.d.len() && ((p.d[p.i + 1] >= '0' && p.d[p.i + 1] <= '9') || p.d[p.i + 1] == '(')) { p.i += 1; v = v / 100.0 }
+        return p.add(.Num { v: v })
+    }
+    if b == '#' {
+        let from = p.i
+        p.i += 1
+        while p.i < p.d.len() && ((p.d[p.i] >= '0' && p.d[p.i] <= '9') || (p.d[p.i] >= 'a' && p.d[p.i] <= 'f') || (p.d[p.i] >= 'A' && p.d[p.i] <= 'F')) { p.i += 1 }
+        return p.add(.Var { name: std.text.from_utf8_lossy(p.d[from..p.i]) })
+    }
+    let from = p.i
+    while p.i < p.d.len() && ((p.d[p.i] >= 'a' && p.d[p.i] <= 'z') || (p.d[p.i] >= 'A' && p.d[p.i] <= 'Z') || p.d[p.i] == '_' || (p.i > from && p.d[p.i] >= '0' && p.d[p.i] <= '9')) { p.i += 1 }
+    if p.i == from { fail Stop.Say("unexpected '${std.text.from_utf8_lossy(p.d[from..from + 1])}' in expression") }
+    let name = std.text.from_utf8_lossy(p.d[from..p.i])
+    if name == "u" || name == "v" || name == "s" || name == "p" {
+        let image: i64 = if name == "u" { 0 } else if name == "v" { 1 } else { -1 }
+        let index: Option<u64> = .None
+        if name == "u" && p.eat("[") {
+            index = .Some(p.sequence()?)
+            if !p.eat("]") { fail Stop.Say("expression is missing ']'") }
+        }
+        let at: Option<(u64, u64, bool)> = .None
+        let place_next = name == "p"
+        if !place_next && p.i + 2 < p.d.len() && p.d[p.i] == '.' && p.d[p.i + 1] == 'p' && (p.d[p.i + 2] == '{' || p.d[p.i + 2] == '[') {
+            p.i += 2
+            place_next = true
+        }
+        if place_next && p.i < p.d.len() && (p.d[p.i] == '{' || p.d[p.i] == '[') {
+            let square = p.d[p.i] == '['
+            p.i += 1
+            let x = p.ternary()?
+            if !p.eat(",") { fail Stop.Say("expression is missing ','") }
+            let y = p.ternary()?
+            if !(p.eat("}") || p.eat("]")) { fail Stop.Say("expression is missing a closing bracket") }
+            at = .Some((x, y, square))
+        }
+        let channel = ""
+        while p.i < p.d.len() && p.d[p.i] == '.' {
+            p.i += 1
+            let s = p.i
+            while p.i < p.d.len() && ((p.d[p.i] >= 'a' && p.d[p.i] <= 'z') || (p.d[p.i] >= 'A' && p.d[p.i] <= 'Z') || p.d[p.i] == '_') { p.i += 1 }
+            if channel.len() > 0 { channel.push(".") }
+            channel.push(std.text.ascii_lower_str(std.text.from_utf8_lossy(p.d[s..p.i])))
+        }
+        return p.add(.Look { image: image, index: index, channel: channel, at: at })
+    }
+    if p.i < p.d.len() && p.d[p.i] == '(' {
+        p.i += 1
+        let args: Vec<u64> = []
+        if !p.eat(")") {
+            loop {
+                let a = p.sequence()?
+                args.push(a)
+                if p.eat(")") { break }
+                if !p.eat(",") { fail Stop.Say("expression is missing ')'") }
+            }
+        }
+        return p.add(.Call { name: std.text.ascii_lower_str(name), args: args })
+    }
+    if name == "page" && p.i < p.d.len() && p.d[p.i] == '.' {
+        let s = p.i
+        p.i += 1
+        while p.i < p.d.len() && p.d[p.i] >= 'a' && p.d[p.i] <= 'z' { p.i += 1 }
+        name.push(std.text.from_utf8_lossy(p.d[s..p.i]))
+    }
+    p.add(.Var { name: name })
+}
+
+/// Where an expression is being worked out.
+pub struct Spot { x: u64, y: u64, channel: u64, image: u64, vars: Vec<(str, f64)>, seed: u64 }
+
+priv fn channel_value(c: Colour, name: str, channel: u64) -> f64 {
+    let v: f64 = match name {
+        "r" | "red" | "c" | "cyan" => c.r.to_f64(), "g" | "green" | "m" | "magenta" => c.g.to_f64(), "b" | "blue" | "y" | "yellow" => c.b.to_f64(), "a" | "alpha" | "o" | "opacity" => c.a.to_f64(),
+        "intensity" | "luma" | "luminance" => luma(c.r, c.g, c.b),
+        "hue" => rgb_to_hsl(c.r, c.g, c.b).0 * 65535.0, "saturation" => rgb_to_hsl(c.r, c.g, c.b).1 * 65535.0, "lightness" => rgb_to_hsl(c.r, c.g, c.b).2 * 65535.0,
+        _ => match channel { 0 => c.r.to_f64(), 1 => c.g.to_f64(), 2 => c.b.to_f64(), _ => c.a.to_f64() },
+    }
+    v / 65535.0
+}
+
+/// A sample between pixels, as in `u.p{1.5,2}`. Outside the image, the nearest edge.
+priv fn between(img: Image, x: f64, y: f64) -> Colour {
+    let cx = std.num.clamp(x, 0.0, (img.w - 1).to_f64())
+    let cy = std.num.clamp(y, 0.0, (img.h - 1).to_f64())
+    let x0 = cx.to_u64()
+    let y0 = cy.to_u64()
+    let tx = cx - x0.to_f64()
+    let ty = cy - y0.to_f64()
+    let a = img.colour_at(x0, y0)
+    if tx == 0.0 && ty == 0.0 { return a }
+    let x1 = std.num.min(x0 + 1, img.w - 1)
+    let y1 = std.num.min(y0 + 1, img.h - 1)
+    let b = img.colour_at(x1, y0)
+    let c = img.colour_at(x0, y1)
+    let d = img.colour_at(x1, y1)
+    Colour {
+        r: lerp(lerp(a.r, b.r, tx), lerp(c.r, d.r, tx), ty), g: lerp(lerp(a.g, b.g, tx), lerp(c.g, d.g, tx), ty)
+        b: lerp(lerp(a.b, b.b, tx), lerp(c.b, d.b, tx), ty), a: lerp(lerp(a.a, b.a, tx), lerp(c.a, d.a, tx), ty)
+    }
+}
+
+/// Values such as `u.mean` that need the whole image are worked out before the pixels.
+priv fn whole_image(img: Image, name: str, channel: u64) -> Option<f64> {
+    let cut_at = name.find(".") ?? name.len()
+    let head = name[0..cut_at].clone()
+    match head { "mean" | "minima" | "maxima" | "standard_deviation" | "kurtosis" | "skewness" => {}, _ => { return .None } }
+    let which = if cut_at < name.len() { match name[cut_at + 1..name.len()] { "r" => 0, "g" => 1, "b" => 2, "a" => 3, _ => 9 } } else { 9 }
+    let s = if which == 9 { overall_stats(img) } else { channel_stats(img, std.num.min(which, img.channels - 1)) }
+    let _ = channel
+    .Some(match head { "mean" => s.mean / 65535.0, "minima" => s.min / 65535.0, "maxima" => s.max / 65535.0, "standard_deviation" => s.sd / 65535.0, "kurtosis" => s.kurtosis, _ => s.skew })
+}
+
+priv fn eval(f: Fx, at: u64, images: Vec<Image>, mut s: Spot) -> f64 {
+    match f.nodes[at] {
+        .Num { v } => v,
+        .Set { name, a } => {
+            let v = eval(f, a, images, mut s)
+            for i in 0..s.vars.len() { if s.vars[i].0 == name { s.vars[i].1 = v; return v } }
+            s.vars.push((name.clone(), v))
+            v
+        },
+        .Seq { a, b } => { let _ = eval(f, a, images, mut s); eval(f, b, images, mut s) },
+        .If { c, a, b } => if eval(f, c, images, mut s) != 0.0 { eval(f, a, images, mut s) } else { eval(f, b, images, mut s) },
+        .Not { a, minus } => { let v = eval(f, a, images, mut s); if minus { -v } else if v == 0.0 { 1.0 } else { 0.0 } },
+        .Look { image: which, index, channel, at: spot } => {
+            let k = if index is .Some(e) { eval(f, e, images, mut s).to_i64() } else if which < 0 { s.image.to_i64() } else { which }
+            let n = images.len().to_i64()
+            if k < 0 { k += n }
+            let img = images[std.num.clamp(k, 0, n - 1).to_u64()]
+            if channel == "w" || channel == "width" { return img.w.to_f64() }
+            if channel == "h" || channel == "height" { return img.h.to_f64() }
+            if channel == "page.x" { return img.page.x.to_f64() }
+            if channel == "page.y" { return img.page.y.to_f64() }
+            if whole_image(img, channel, s.channel) is .Some(v) { return v }
+            let x = s.x.to_f64()
+            let y = s.y.to_f64()
+            if spot is .Some(p) {
+                let dx = eval(f, p.0, images, mut s)
+                let dy = eval(f, p.1, images, mut s)
+                x = if p.2 { x + dx } else { dx }
+                y = if p.2 { y + dy } else { dy }
+            }
+            channel_value(between(img, x, y), channel, s.channel)
+        },
+        .Var { name } => {
+            for v in s.vars { if v.0 == name { return v.1 } }
+            let img = images[s.image]
+            if name.starts_with("#") { return channel_value(try_colour(name) ?? BLACK, "", s.channel) }
+            match name {
+                "i" => s.x.to_f64(), "j" => s.y.to_f64(), "w" => img.w.to_f64(), "h" => img.h.to_f64(), "n" => images.len().to_f64(), "t" => s.image.to_f64(), "z" => img.depth.to_f64(),
+                "pi" | "Pi" | "PI" => PI, "e" | "E" => 2.718281828459045, "phi" => 1.618033988749895, "epsilon" => 0.000000000001, "QuantumRange" | "quantumrange" => 65535.0, "QuantumScale" | "quantumscale" => 1.0 / 65535.0,
+                "Opaque" | "opaque" => 1.0, "Transparent" | "transparent" => 0.0, "page.x" => img.page.x.to_f64(), "page.y" => img.page.y.to_f64(), "page.width" => img.page.w.to_f64(), "page.height" => img.page.h.to_f64(),
+                "resolution" => img.meta.density_x,
+                _ => {
+                    if whole_image(img, name, s.channel) is .Some(v) { return v }
+                    let one = match name { "r" | "g" | "b" | "a" | "c" | "m" | "y" | "o" | "intensity" | "luma" | "luminance" | "hue" | "saturation" | "lightness" => true, _ => false }
+                    if one { return channel_value(img.colour_at(s.x, s.y), name, s.channel) }
+                    channel_value(try_colour(name) ?? BLACK, "", s.channel)
+                },
+            }
+        },
+        .Op { op, a, b } => {
+            let x = eval(f, a, images, mut s)
+            if op == "&&" { return if x != 0.0 && eval(f, b, images, mut s) != 0.0 { 1.0 } else { 0.0 } }
+            if op == "||" { return if x != 0.0 || eval(f, b, images, mut s) != 0.0 { 1.0 } else { 0.0 } }
+            let y = eval(f, b, images, mut s)
+            match op {
+                "+" => x + y, "-" => x - y, "*" => x * y, "/" => if y == 0.0 { x * 1.0e12 } else { x / y }, "^" => std.f64.pow(x, y),
+                "%" => if y == 0.0 { 0.0 } else { x - y * std.f64.trunc(x / y) },
+                "<" => flag(x < y), ">" => flag(x > y), "<=" => flag(x <= y), ">=" => flag(x >= y), "==" | "~=" => flag((x - y).abs() < 0.000000000001), "!=" => flag((x - y).abs() >= 0.000000000001),
+                "|" => ((x + 0.5).to_i64() | (y + 0.5).to_i64()).to_f64(), "&" => ((x + 0.5).to_i64() & (y + 0.5).to_i64()).to_f64(),
+                "<<" => x * std.f64.pow(2.0, y), _ => std.f64.floor(x / std.f64.pow(2.0, y)),
+            }
+        },
+        .Call { name, args } => {
+            let v: [f64; 3] = [0.0; 3]
+            if name == "if" && args.len() == 3 { return if eval(f, args[0], images, mut s) != 0.0 { eval(f, args[1], images, mut s) } else { eval(f, args[2], images, mut s) } }
+            if (name == "for" && args.len() == 3) || ((name == "while" || name == "do") && args.len() == 2) {
+                let last: f64 = 0.0
+                if name == "for" { let _ = eval(f, args[0], images, mut s) }
+                let c = if name == "for" { args[1] } else if name == "while" { args[0] } else { args[1] }
+                let body = if name == "for" { args[2] } else if name == "while" { args[1] } else { args[0] }
+                for turn_no in 0..1_000_000 {
+                    if !(name == "do" && turn_no == 0) && eval(f, c, images, mut s) == 0.0 { break }
+                    last = eval(f, body, images, mut s)
+                }
+                return last
+            }
+            for i in 0..std.num.min(args.len(), 3) { v[i] = eval(f, args[i], images, mut s) }
+            let x = v[0]
+            let y = v[1]
+            match name {
+                "abs" => x.abs(), "min" => std.num.min(x, y), "max" => std.num.max(x, y), "sqrt" => std.f64.sqrt(std.num.max(x, 0.0)), "pow" => std.f64.pow(x, y), "exp" => std.f64.exp(x), "ln" => std.f64.ln(x), "log" => std.f64.log10(x), "logtwo" => std.f64.ln(x) / 0.6931471805599453,
+                "sin" => std.f64.sin(x), "cos" => std.f64.cos(x), "tan" => std.f64.tan(x), "asin" => std.f64.asin(x), "acos" => std.f64.acos(x), "atan" => std.f64.atan(x), "atan2" => std.f64.atan2(x, y), "sinh" => std.f64.sinh(x), "cosh" => std.f64.cosh(x), "tanh" => std.f64.tanh(x),
+                "floor" => std.f64.floor(x), "ceil" => std.f64.ceil(x), "int" => std.f64.floor(x), "trunc" => std.f64.trunc(x), "round" => std.f64.floor(x + 0.5), "mod" => if y == 0.0 { 0.0 } else { x - y * std.f64.floor(x / y) }, "hypot" => std.f64.sqrt(x * x + y * y), "sign" => if x < 0.0 { -1.0 } else { 1.0 },
+                "clamp" => clamp_unit(x), "not" => flag(x == 0.0), "isnan" => flag(std.f64.is_nan(x)), "sinc" => if x == 0.0 { 1.0 } else { std.f64.sin(PI * x) / (PI * x) }, "gauss" => std.f64.exp(-x * x / 2.0) / 2.5066282746310002, "squish" => 1.0 / (1.0 + std.f64.exp(-x)), "drc" => x / (y * (x - 1.0) + 1.0),
+                "rand" => {
+                    s.seed = (s.seed * 48271) % 2147483647
+                    s.seed.to_f64() / 2147483647.0
+                },
+                "debug" => x, "channel" => match s.channel { 0 => x, 1 => y, 2 => v[2], _ => 1.0 },
+                "rgb" | "srgb" => v[std.num.min(s.channel, 2)] / 255.0,
+                _ => std.f64.NAN,
+            }
+        },
+    }
+}
+
+@inline priv fn flag(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+/// `-fx`: works out every selected sample of the first image.
+pub fn apply_fx(images: Vec<Image>, text: str, c0: Channels, seed: u64) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    if images.len() == 0 { fail Stop.Say("no images for '-fx'") }
+    let f = parse_fx(text)?
+    let c = c0
+    let parts: Vec<Image> = []
+    for i in images { parts.push(i.clone()) }
+    // Whole-image statistics would be worked out again for every pixel, so they become numbers.
+    let out = parts[0].clone()
+    let colour = text.contains("u.") || text.contains("#") || text.contains("rgb") || parts.len() > 1
+    if colour || out.is_gray() { out.to_colour() }
+    let ch = out.channels
+    let n = out.colours()
+    let g = settle(f, parts, n)
+    let w = out.w
+    let stride = w * ch
+    let rows = rows_per(out.data.len() * 32, stride)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
+        let s = Spot { x: 0, y: 0, channel: 0, image: 0, vars: [], seed: (seed * 7919 + i * 104729) % 2147483646 + 1 }
+        each_row(mut part, stride, i * rows) { y: u64, mut row: [f32] =>
+            for x in 0..w {
+                for k in 0..ch {
+                    if !c.has(k, n) { continue }
+                    s.x = x
+                    s.y = y
+                    s.channel = if k >= n { 3 } else { k }
+                    row[x * ch + k] = (eval(g[k], g[k].root, parts, mut s) * 65535.0).to_f32()
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A copy of the program for each channel, with whole-image statistics filled in.
+priv fn settle(f: Fx, images: Vec<Image>, colours: u64) -> Vec<Fx> {
+    let out: Vec<Fx> = []
+    for c in 0..4 {
+        let g = Fx { nodes: f.nodes.clone(), root: f.root }
+        for i in 0..g.nodes.len() {
+            let v: Option<f64> = match f.nodes[i] {
+                .Look { image: which, index, channel, .. } => if index.is_none() { whole_image(images[std.num.clamp(which, 0, images.len().to_i64() - 1).to_u64()], channel, if c == 3 { colours } else { c }) } else { .None },
+                .Var { name } => whole_image(images[0], name, c),
+                _ => .None,
+            }
+            if v is .Some(x) { g.nodes[i] = .Num { v: x } }
+        }
+        out.push(g)
+    }
+    out
+}
+
+/// The value of an expression at the first pixel, for `%[fx:...]`.
+priv fn fx_text(text: str, img: Image, colour: bool) -> str {
+    if colour {
+        if try_colour(text) is .Some(c) { return colour_words(c, if text.starts_with("gray") || text.starts_with("grey") { .Gray } else { .Srgb }, c.a < FULL) }
+        return call_colour(fx_colour(text, img), img)
+    }
+    let f = parse_fx(text) catch { _ => { return "" } }
+    let s = Spot { x: 0, y: 0, channel: 0, image: 0, vars: [], seed: 1 }
+    six(eval(f, f.root, [img.clone()], mut s))
+}
+
+priv fn fx_colour(text: str, img: Image) -> Colour {
+    let f = parse_fx(text) catch { _ => { return BLACK } }
+    let list: Vec<Image> = [img.clone()]
+    let v: [f32; 4] = [0.0; 4]
+    for c in 0..4 {
+        let s = Spot { x: 0, y: 0, channel: c, image: 0, vars: [], seed: 1 }
+        v[c] = (eval(f, f.root, list, mut s) * 65535.0).to_f32()
+    }
+    Colour { r: v[0], g: v[1], b: v[2], a: v[3] }
+}

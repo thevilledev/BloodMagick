@@ -1,0 +1,55 @@
+bloodmagick
+Copyright 2026 The bloodmagick authors
+
+Licensed under the Apache License, Version 2.0; see LICENSE. Parts come from
+other projects and stay under those projects' licences as well, as listed here.
+
+bloodmagick is not affiliated with or endorsed by ImageMagick Studio LLC.
+
+Parts of this repository are derived from ImageMagick 7.1.2-40, commit
+e68ac92 of https://github.com/ImageMagick/ImageMagick:
+
+  Copyright 1999 ImageMagick Studio LLC, a non-profit organization dedicated
+  to making software imaging solutions freely available.
+
+Its licence is in LICENSES/ImageMagick.txt. The derived code was translated
+from C to Blood and changed:
+
+  filter.blood, resize.blood, resize_fast.blood
+      from MagickCore/resize.c and MagickCore/statistic-private.h
+  geometry.blood
+      from MagickCore/geometry.c
+  pnm.blood
+      sample scaling from MagickCore/quantum.h and quantum-private.h, and the
+      header layout from coders/pnm.c
+  colour.blood, colour_names.blood
+      from MagickCore/colorspace.c, colorspace-private.h, gem.c and color.c
+  compose.blood
+      from MagickCore/composite.c
+  distort.blood
+      from MagickCore/distort.c and resample.c
+  engine.blood, ops_colour.blood, ops_extra.blood, ops_filter.blood,
+  ops_geometry.blood
+      formulas from MagickCore/attribute.c, decorate.c, effect.c, enhance.c,
+      fx.c, morphology.c, segment.c, shear.c, statistic.c, threshold.c,
+      transform.c and visual-effects.c
+  info.blood
+      output layout from MagickCore/identify.c, histogram.c and property.c
+  options.blood
+      from MagickCore/option.c
+  main.blood
+      comparison metrics from MagickCore/compare.c
+
+Other sources:
+
+  jpeg.blood
+      The transform, the quantiser tables, the chroma averaging and the
+      choice of Huffman codes follow the arithmetic of the Independent JPEG
+      Group's libjpeg. "This software is based in part on the work of the
+      Independent JPEG Group."
+  webp_encode.blood
+      The transforms, rounding and quality scale follow libwebp, Copyright (c)
+      2010 Google Inc., under the BSD licence in LICENSES/libwebp.txt.
+  webp_tables.blood
+      Tables from Blood's image package, Copyright (c) 2026 Anomaly, under the
+      MIT licence in LICENSES/Blood.txt.

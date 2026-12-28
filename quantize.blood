@@ -1,0 +1,300 @@
+/// Reducing an image to a palette. ImageMagick uses an octree; this uses median cut refined by
+/// k-means, which is faster and at least as close to the original. Colours therefore differ
+/// slightly from ImageMagick's unless the image already has few enough.
+namespace bloodmagick
+
+@derive(Copy, Eq) pub enum Dither { None, FloydSteinberg }
+
+/// An image as palette indices. Palette entries are 0xRRGGBBAA.
+pub struct Indexed { pub w: u64, pub h: u64, pub palette: Vec<u32>, pub at: Vec<u8> }
+
+@derive(Copy) priv struct Bin { r: u64 = 0, g: u64 = 0, b: u64 = 0, a: u64 = 0, n: u64 = 0 }
+
+priv fn packed_pixel(p: [f32], gray: bool, alpha: bool) -> u32 {
+    let r = byte_of(p[0]).to_u32()
+    let g = if gray { r } else { byte_of(p[1]).to_u32() }
+    let b = if gray { r } else { byte_of(p[2]).to_u32() }
+    let a: u32 = if alpha { byte_of(p[p.len() - 1]).to_u32() } else { 255 }
+    if a == 0 { 0 } else { (r << 24) | (g << 16) | (b << 8) | a }
+}
+
+/// The distinct colours if there are at most `limit`, in order of first use.
+pub fn few_colours(px: [u32], limit: u64) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    let seen: Map<u32, bool> = Map.new()
+    let last: u32 = 0
+    for i in 0..px.len() {
+        let v = px[i]
+        if i > 0 && v == last { continue }
+        last = v
+        if seen.contains(v) { continue }
+        if out.len() == limit { return .None }
+        seen.insert(v, true)
+        out.push(v)
+    }
+    .Some(out)
+}
+
+/// Sorts colours the way ImageMagick walks its colour tree: by the bits of all channels together.
+pub fn tree_order(mut p: Vec<u32>) {
+    p.sort_by { (a: u32, b: u32) -> std.Ordering =>
+        let x = tree_key(a)
+        let y = tree_key(b)
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    }
+}
+
+priv fn tree_key(c: u32) -> u64 {
+    let k: u64 = 0
+    for i in 0..8u32 {
+        let s = 7 - i
+        k = k * 16 + ((c >> (24 + s)) & 1).to_u64() + ((c >> (16 + s)) & 1).to_u64() * 2 + ((c >> (8 + s)) & 1).to_u64() * 4 + ((c >> s) & 1).to_u64() * 8
+    }
+    k
+}
+
+pub fn packed_pixels(img: Image) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(img.w * img.h)
+    let ch = img.channels
+    let gray = img.is_gray()
+    let i: u64 = 0
+    while i < img.data.len() {
+        out.push(packed_pixel(img.data[i..i + ch], gray, img.alpha))
+        i += ch
+    }
+    out
+}
+
+@inline priv fn part(v: u32, c: u32) -> i32 { ((v >> (24 - c * 8)) & 255).to_i32() }
+
+@inline priv fn distance(a: u32, b: u32) -> i32 {
+    let d: i32 = 0
+    for c in 0..4 {
+        let x = part(a, c.to_u32()) - part(b, c.to_u32())
+        d += x * x
+    }
+    d
+}
+
+priv fn nearest(palette: Vec<u32>, v: u32) -> u64 {
+    let best: u64 = 0
+    let least: i32 = std.i32.MAX
+    for i in 0..palette.len() {
+        let d = distance(palette[i], v)
+        if d < least {
+            least = d
+            best = i
+        }
+    }
+    best
+}
+
+@derive(Copy) priv struct Point { v: u32, n: u64 }
+@derive(Copy) priv struct Box4 { from: u64, to: u64, axis: u32, score: u64 }
+
+priv fn measure(pts: Vec<Point>, from: u64, to: u64) -> Box4 {
+    let best: u64 = 0
+    let axis: u32 = 0
+    for c in 0..4 {
+        let k = c.to_u32()
+        let n: u64 = 0
+        let sum: u64 = 0
+        let sq: u64 = 0
+        for i in from..to {
+            let x = part(pts[i].v, k).to_u64()
+            n += pts[i].n
+            sum += x * pts[i].n
+            sq += x * x * pts[i].n
+        }
+        // Total squared distance from the mean along this axis.
+        let spread = sq - sum * sum / std.num.max(n, 1)
+        if spread > best {
+            best = spread
+            axis = k
+        }
+    }
+    Box4 { from: from, to: to, axis: axis, score: best }
+}
+
+/// The palette of at most `n` colours that best covers `px`.
+priv fn choose_palette(px: [u32], n: u64) -> Vec<u32> {
+    let bins = Vec.filled<Bin>(32 * 32 * 32 * 4, Bin {})
+    for v in px {
+        let k = ((v >> 27) << 10 | ((v >> 19) & 31) << 5 | ((v >> 11) & 31)).to_u64() * 4 + ((v & 255) / 64).to_u64()
+        let b = bins[k]
+        bins[k] = Bin {
+            r: b.r + (v >> 24).to_u64()
+            g: b.g + ((v >> 16) & 255).to_u64()
+            b: b.b + ((v >> 8) & 255).to_u64()
+            a: b.a + (v & 255).to_u64()
+            n: b.n + 1
+        }
+    }
+    let pts: Vec<Point> = []
+    for b in bins {
+        if b.n == 0 { continue }
+        let h = b.n / 2
+        pts.push(Point {
+            v: (((b.r + h) / b.n) << 24 | ((b.g + h) / b.n) << 16 | ((b.b + h) / b.n) << 8 | ((b.a + h) / b.n)).to_u32()
+            n: b.n
+        })
+    }
+    let boxes: Vec<Box4> = []
+    boxes.push(measure(pts, 0, pts.len()))
+    while boxes.len() < n {
+        let pick: u64 = 0
+        let most: u64 = 0
+        for i in 0..boxes.len() {
+            if boxes[i].score > most && boxes[i].to - boxes[i].from > 1 {
+                most = boxes[i].score
+                pick = i
+            }
+        }
+        if most == 0 { break }
+        let b = boxes[pick]
+        let axis = b.axis
+        let part_pts = pts[b.from..b.to].to_vec()
+        part_pts.sort_by { (x: Point, y: Point) -> std.Ordering => part(x.v, axis).cmp(part(y.v, axis)) }
+        let total: u64 = 0
+        let sum: u64 = 0
+        for i in 0..part_pts.len() {
+            pts[b.from + i] = part_pts[i]
+            total += part_pts[i].n
+            sum += part_pts[i].n * part(part_pts[i].v, axis).to_u64()
+        }
+        // Cut at the mean, which separates clusters better than the median does.
+        let mean = sum / std.num.max(total, 1)
+        let cut = b.from + 1
+        while cut < b.to - 1 && part(pts[cut].v, axis).to_u64() <= mean { cut += 1 }
+        boxes[pick] = measure(pts, b.from, cut)
+        boxes.push(measure(pts, cut, b.to))
+    }
+    let palette: Vec<u32> = []
+    for b in boxes { palette.push(average(pts, b.from, b.to)) }
+    // Three rounds of k-means move each colour to the middle of the points it serves.
+    for _round in 0..3 {
+        let acc = Vec.filled<Bin>(palette.len(), Bin {})
+        for p in pts {
+            let k = nearest(palette, p.v)
+            let b = acc[k]
+            acc[k] = Bin {
+                r: b.r + part(p.v, 0).to_u64() * p.n
+                g: b.g + part(p.v, 1).to_u64() * p.n
+                b: b.b + part(p.v, 2).to_u64() * p.n
+                a: b.a + part(p.v, 3).to_u64() * p.n
+                n: b.n + p.n
+            }
+        }
+        for k in 0..palette.len() {
+            let b = acc[k]
+            if b.n == 0 { continue }
+            let h = b.n / 2
+            palette[k] = (((b.r + h) / b.n) << 24 | ((b.g + h) / b.n) << 16 | ((b.b + h) / b.n) << 8 | ((b.a + h) / b.n)).to_u32()
+        }
+    }
+    palette
+}
+
+priv fn average(pts: Vec<Point>, from: u64, to: u64) -> u32 {
+    let s: [u64; 4] = [0; 4]
+    let n: u64 = 0
+    for i in from..to {
+        for c in 0..4 { s[c] += part(pts[i].v, c.to_u32()).to_u64() * pts[i].n }
+        n += pts[i].n
+    }
+    let m = std.num.max(n, 1)
+    (((s[0] + m / 2) / m) << 24 | ((s[1] + m / 2) / m) << 16 | ((s[2] + m / 2) / m) << 8 | ((s[3] + m / 2) / m)).to_u32()
+}
+
+/// Maps the pixels to `palette`.
+pub fn map_to_palette(px: [u32], w: u64, h: u64, move palette: Vec<u32>, dither: Dither) -> Indexed {
+    let at = Vec.zeroed_u8(px.len())
+    // Answers by the top six bits of each channel, so most pixels need no search.
+    let memo = Vec.filled<u16>(1 << 18, 0u16)
+    let clear: Option<u64> = .None
+    for i in 0..palette.len() { if palette[i] & 255 == 0 { clear = .Some(i) } }
+    let err = Vec.filled<i32>((w + 2) * 3, 0)
+    let next = Vec.filled<i32>((w + 2) * 3, 0)
+    for y in 0..h {
+        if dither == .FloydSteinberg {
+            std.mem.swap(mut err, mut next)
+            for i in 0..next.len() { next[i] = 0 }
+        }
+        for i in 0..w {
+            let forward = y % 2 == 0
+            let x = if forward { i } else { w - 1 - i }
+            let v = px[y * w + x]
+            if v & 255 == 0 && clear is .Some(k) {
+                at[y * w + x] = k.to_u8()
+                continue
+            }
+            let c: [i32; 3] = [part(v, 0), part(v, 1), part(v, 2)]
+            if dither == .FloydSteinberg {
+                for k in 0..3 { c[k] = std.num.clamp(c[k] + (err[(x + 1) * 3 + k] + 8) / 16, 0, 255) }
+            }
+            let want = (c[0].to_u32() << 24) | (c[1].to_u32() << 16) | (c[2].to_u32() << 8) | (v & 255)
+            let key = ((c[0].to_u32() >> 2) << 12 | (c[1].to_u32() >> 2) << 6 | (c[2].to_u32() >> 2)).to_u64()
+            let got = if v & 255 == 255 && memo[key] > 0 { (memo[key] - 1).to_u64() } else {
+                let n = nearest(palette, want)
+                if v & 255 == 255 { memo[key] = (n + 1).to_u16() }
+                n
+            }
+            at[y * w + x] = got.to_u8()
+            if dither == .FloydSteinberg {
+                let ahead = if forward { x + 2 } else { x }
+                let behind = if forward { x } else { x + 2 }
+                for k in 0..3 {
+                    let e = c[k] - part(palette[got], k.to_u32())
+                    err[ahead * 3 + k] += e * 7
+                    next[behind * 3 + k] += e * 3
+                    next[(x + 1) * 3 + k] += e * 5
+                    next[ahead * 3 + k] += e
+                }
+            }
+        }
+    }
+    Indexed { w: w, h: h, palette: palette, at: at }
+}
+
+/// Reduces an image to at most `n` colours, exactly if it already has no more.
+pub fn quantize(img: Image, n: u64, dither: Dither) -> Indexed requires n > 0 && n <= 256 {
+    let px = packed_pixels(img)
+    if few_colours(px, n) is .Some(p) { return map_to_palette(px, img.w, img.h, p, .None) }
+    let clear = false
+    if img.alpha { for v in px { if v & 255 == 0 { clear = true; break } } }
+    let palette = if clear && n > 1 {
+        // Fully transparent pixels get their own entry and don't influence the others.
+        let solid: Vec<u32> = []
+        for v in px { if v & 255 != 0 { solid.push(v) } }
+        let p = choose_palette(solid, n - 1)
+        p.push(0)
+        p
+    } else { choose_palette(px, n) }
+    map_to_palette(px, img.w, img.h, palette, dither)
+}
+
+/// The image an index describes.
+pub fn Indexed.expand(x: Indexed, like: Image) -> Image {
+    let alpha = false
+    let gray = true
+    for v in x.palette {
+        if v & 255 != 255 { alpha = true }
+        if part(v, 0) != part(v, 1) || part(v, 1) != part(v, 2) { gray = false }
+    }
+    gray = gray && like.is_gray()
+    let ch: u64 = (if gray { 1 } else { 3 }) + (if alpha { 1 } else { 0 })
+    let out = Image.blank(x.w, x.h, ch, alpha, 8)
+    out.page = like.page
+    out.meta = like.meta.clone()
+    for i in 0..x.at.len() {
+        let c = Colour.from_rgba(x.palette[x.at[i].to_u64()])
+        let o = i * ch
+        out.data[o] = c.r
+        if !gray {
+            out.data[o + 1] = c.g
+            out.data[o + 2] = c.b
+        }
+        if alpha { out.data[o + ch - 1] = c.a }
+    }
+    out
+}
