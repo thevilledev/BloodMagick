@@ -216,9 +216,9 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
             let hint = s.define("jpeg:size")
             if hint.len() > 0 {
                 let z = size_of(hint)?
-                let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("JPEG", e) } }
+                let head = incantation.jpeg.inspect(d, JPEG_LIMITS) catch { e => { fail jpeg_error(e) } }
                 for k in [1u32, 2, 4] {
-                    if eighths == 8 && head.w.to_u64() * k.to_u64() >= z.0 * 8 && head.h.to_u64() * k.to_u64() >= z.1 * 8 && z.0 + z.1 > 0 { eighths = k }
+                    if eighths == 8 && head.width.to_u64() * k.to_u64() >= z.0 * 8 && head.height.to_u64() * k.to_u64() >= z.1 * 8 && z.0 + z.1 > 0 { eighths = k }
                 }
             }
             [decode_jpeg(d, eighths)?]

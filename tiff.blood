@@ -189,7 +189,7 @@ priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>) -> Image fails {
         let raw = match compress {
             1 => s.to_vec(),
             5 => unlzw(s, want),
-            8 | 32946 => std.compress.deflate.inflate_zlib(s, .{ max_out: want + 65_536, max_blocks: 100_000_000 }) catch { _ => { fail Stop.Say("corrupt TIFF image") } },
+            8 | 32946 => incantation.deflate.decompress_zlib(s, .{ max_out: want + 65_536, max_blocks: 100_000_000 }) catch { _ => { fail Stop.Say("corrupt TIFF image") } },
             32773 => unpack_bits(s, want),
             _ => { fail Stop.Say("TIFF compression $compress isn't supported") },
         }
@@ -286,7 +286,7 @@ pub fn encode_tiff(pages: Vec<Image>, compress: TiffCompress) -> Vec<u8> {
         }
         let body: Vec<u8> = match compress {
             .None => raw,
-            .Zip => std.compress.deflate.deflate_zlib_level(raw, 6),
+            .Zip => incantation.deflate.compress_zlib_level(raw, 6),
             .Lzw => {
                 let z: Vec<u8> = []
                 lzw(raw, 8, true, mut z)

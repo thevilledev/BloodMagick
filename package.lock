@@ -18,6 +18,25 @@ Lock {
       path: "pkg/image"
     }
     LockedDep {
+      name: "incantation.deflate"
+      url: "https://github.com/thevilledev/blood-incantation.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "06efe979cb6ae87aa97eef02fb7c0bdb7a779d67"
+      hash: "blake3:bfc06000eaa8a90aef14ccdd9d200999b410028f9d8613d5d3f21b1fbded597e"
+      path: "pkg/deflate"
+    }
+    LockedDep {
+      name: "incantation.jpeg"
+      url: "https://github.com/thevilledev/blood-incantation.git"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "6c25b3699781b8396987046ce730b98471aad78f"
+      hash: "blake3:38fff91d13754c45493805a6acf48c2c64204ca9751021b6188500b045ffe4fb"
+      path: "pkg/jpeg"
+      caps: [.Scheduler]
+    }
+    LockedDep {
       name: "svg"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

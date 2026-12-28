@@ -1,350 +1,350 @@
 {
- "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
- "cores": 2,
- "runs": 7,
- "reference": "Version: ImageMagick 7.1.2-40 (Beta) Q16-HDRI x86_64 c3c401152:20261225 https://imagemagick.org",
+ "cpu": "Intel(R) Xeon(R) Processor",
+ "cores": 8,
+ "runs": 5,
+ "reference": "Version: ImageMagick 6.9.11-60 Q16 x86_64 2021-01-25 https://imagemagick.org",
  "inputs": {
-  "big.png": 18956695,
-  "big.jpg": 2653466,
-  "small.png": 62464
+  "big.png": 18952990,
+  "big.jpg": 2647290,
+  "small.png": 62217
  },
  "cases": [
   {
    "command": "big.jpg null:",
    "one": {
-    "imagemagick_ms": 125.4,
-    "bloodmagick_ms": 124.9,
-    "ratio": 1.0
+    "imagemagick_ms": 151.4,
+    "bloodmagick_ms": 156.3,
+    "ratio": 0.97
    },
    "all": {
-    "imagemagick_ms": 123.2,
-    "bloodmagick_ms": 102.0,
-    "ratio": 1.21
+    "imagemagick_ms": 151.5,
+    "bloodmagick_ms": 90.8,
+    "ratio": 1.67
    }
   },
   {
    "command": "big.png null:",
    "one": {
-    "imagemagick_ms": 249.1,
-    "bloodmagick_ms": 159.7,
-    "ratio": 1.56
+    "imagemagick_ms": 266.4,
+    "bloodmagick_ms": 162.7,
+    "ratio": 1.64
    },
    "all": {
-    "imagemagick_ms": 249.2,
-    "bloodmagick_ms": 139.6,
-    "ratio": 1.79
+    "imagemagick_ms": 275.2,
+    "bloodmagick_ms": 116.7,
+    "ratio": 2.36
    }
   },
   {
    "command": "big.jpg -resize 50% o.jpg",
    "one": {
-    "imagemagick_ms": 490.2,
-    "bloodmagick_ms": 246.0,
-    "ratio": 1.99
+    "imagemagick_ms": 477.7,
+    "bloodmagick_ms": 259.9,
+    "ratio": 1.84
    },
    "all": {
-    "imagemagick_ms": 350.8,
-    "bloodmagick_ms": 176.6,
-    "ratio": 1.99
+    "imagemagick_ms": 257.0,
+    "bloodmagick_ms": 116.7,
+    "ratio": 2.2
    }
   },
   {
    "command": "big.jpg -resize 1600x1200 -quality 80 o.jpg",
    "one": {
-    "imagemagick_ms": 408.9,
-    "bloodmagick_ms": 215.3,
-    "ratio": 1.9
+    "imagemagick_ms": 417.7,
+    "bloodmagick_ms": 233.8,
+    "ratio": 1.79
    },
    "all": {
-    "imagemagick_ms": 283.3,
-    "bloodmagick_ms": 154.3,
-    "ratio": 1.84
+    "imagemagick_ms": 228.5,
+    "bloodmagick_ms": 110.8,
+    "ratio": 2.06
    }
   },
   {
    "command": "big.jpg -thumbnail 200x200 o.jpg",
    "one": {
-    "imagemagick_ms": 156.2,
-    "bloodmagick_ms": 183.4,
-    "ratio": 0.85
+    "imagemagick_ms": 171.4,
+    "bloodmagick_ms": 204.7,
+    "ratio": 0.84
    },
    "all": {
-    "imagemagick_ms": 142.0,
-    "bloodmagick_ms": 133.1,
-    "ratio": 1.07
+    "imagemagick_ms": 159.4,
+    "bloodmagick_ms": 107.0,
+    "ratio": 1.49
    }
   },
   {
    "command": "big.jpg -resize 1600x o.webp",
    "one": {
-    "imagemagick_ms": 593.4,
-    "bloodmagick_ms": 396.4,
-    "ratio": 1.5
+    "imagemagick_ms": 551.1,
+    "bloodmagick_ms": 320.5,
+    "ratio": 1.72
    },
    "all": {
-    "imagemagick_ms": 468.3,
-    "bloodmagick_ms": 263.5,
-    "ratio": 1.78
+    "imagemagick_ms": 377.1,
+    "bloodmagick_ms": 142.1,
+    "ratio": 2.65
    }
   },
   {
    "command": "big.jpg -quality 85 o.jpg",
    "one": {
-    "imagemagick_ms": 358.9,
-    "bloodmagick_ms": 358.2,
-    "ratio": 1.0
+    "imagemagick_ms": 328.7,
+    "bloodmagick_ms": 435.1,
+    "ratio": 0.76
    },
    "all": {
-    "imagemagick_ms": 356.4,
-    "bloodmagick_ms": 229.9,
-    "ratio": 1.55
+    "imagemagick_ms": 442.8,
+    "bloodmagick_ms": 208.9,
+    "ratio": 2.12
    }
   },
   {
    "command": "big.jpg -quality 80 o.webp",
    "one": {
-    "imagemagick_ms": 1247.2,
-    "bloodmagick_ms": 1370.5,
-    "ratio": 0.91
+    "imagemagick_ms": 951.8,
+    "bloodmagick_ms": 868.1,
+    "ratio": 1.1
    },
    "all": {
-    "imagemagick_ms": 1248.0,
-    "bloodmagick_ms": 798.3,
-    "ratio": 1.56
+    "imagemagick_ms": 960.3,
+    "bloodmagick_ms": 251.9,
+    "ratio": 3.81
    }
   },
   {
    "command": "big.jpg o.png",
    "one": {
-    "imagemagick_ms": 2811.5,
-    "bloodmagick_ms": 1975.1,
-    "ratio": 1.42
+    "imagemagick_ms": 6707.2,
+    "bloodmagick_ms": 1550.4,
+    "ratio": 4.33
    },
    "all": {
-    "imagemagick_ms": 2694.8,
-    "bloodmagick_ms": 1109.7,
-    "ratio": 2.43
+    "imagemagick_ms": 7079.8,
+    "bloodmagick_ms": 1634.7,
+    "ratio": 4.33
    }
   },
   {
    "command": "big.png -resize 50% o.png",
    "one": {
-    "imagemagick_ms": 1140.3,
-    "bloodmagick_ms": 693.1,
-    "ratio": 1.65
+    "imagemagick_ms": 2058.6,
+    "bloodmagick_ms": 501.2,
+    "ratio": 4.11
    },
    "all": {
-    "imagemagick_ms": 963.1,
-    "bloodmagick_ms": 434.4,
-    "ratio": 2.22
+    "imagemagick_ms": 1865.9,
+    "bloodmagick_ms": 363.2,
+    "ratio": 5.14
    }
   },
   {
    "command": "big.png -resize 25% o.png",
    "one": {
-    "imagemagick_ms": 577.1,
-    "bloodmagick_ms": 336.8,
-    "ratio": 1.71
+    "imagemagick_ms": 875.2,
+    "bloodmagick_ms": 273.7,
+    "ratio": 3.2
    },
    "all": {
-    "imagemagick_ms": 489.4,
-    "bloodmagick_ms": 236.4,
-    "ratio": 2.07
+    "imagemagick_ms": 736.5,
+    "bloodmagick_ms": 192.6,
+    "ratio": 3.82
    }
   },
   {
    "command": "big.jpg -resize 800x600^ -gravity center -extent 800x600 o.jpg",
    "one": {
-    "imagemagick_ms": 293.4,
-    "bloodmagick_ms": 191.8,
-    "ratio": 1.53
+    "imagemagick_ms": 355.4,
+    "bloodmagick_ms": 201.1,
+    "ratio": 1.77
    },
    "all": {
-    "imagemagick_ms": 219.3,
-    "bloodmagick_ms": 140.0,
-    "ratio": 1.57
+    "imagemagick_ms": 209.3,
+    "bloodmagick_ms": 108.3,
+    "ratio": 1.93
    }
   },
   {
    "command": "big.jpg -auto-orient -strip -resize 1200x1200> -unsharp 0x0.75 -quality 82 o.jpg",
    "one": {
-    "imagemagick_ms": 398.6,
-    "bloodmagick_ms": 205.7,
-    "ratio": 1.94
+    "imagemagick_ms": 427.5,
+    "bloodmagick_ms": 207.8,
+    "ratio": 2.06
    },
    "all": {
-    "imagemagick_ms": 275.3,
-    "bloodmagick_ms": 153.0,
-    "ratio": 1.8
+    "imagemagick_ms": 248.3,
+    "bloodmagick_ms": 107.0,
+    "ratio": 2.32
    }
   },
   {
    "command": "big.jpg -blur 0x5 ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 1180.8,
-    "bloodmagick_ms": 611.2,
-    "ratio": 1.93
+    "imagemagick_ms": 2386.0,
+    "bloodmagick_ms": 497.7,
+    "ratio": 4.79
    },
    "all": {
-    "imagemagick_ms": 689.8,
-    "bloodmagick_ms": 393.6,
-    "ratio": 1.75
+    "imagemagick_ms": 1288.0,
+    "bloodmagick_ms": 156.1,
+    "ratio": 8.25
    }
   },
   {
    "command": "big.jpg -unsharp 0x1 ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 938.3,
-    "bloodmagick_ms": 456.2,
-    "ratio": 2.06
+    "imagemagick_ms": 1270.5,
+    "bloodmagick_ms": 409.3,
+    "ratio": 3.1
    },
    "all": {
-    "imagemagick_ms": 572.4,
-    "bloodmagick_ms": 358.3,
-    "ratio": 1.6
+    "imagemagick_ms": 561.8,
+    "bloodmagick_ms": 143.8,
+    "ratio": 3.91
    }
   },
   {
    "command": "big.jpg -colorspace Gray ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 241.1,
-    "bloodmagick_ms": 267.2,
-    "ratio": 0.9
+    "imagemagick_ms": 317.7,
+    "bloodmagick_ms": 338.9,
+    "ratio": 0.94
    },
    "all": {
-    "imagemagick_ms": 223.2,
-    "bloodmagick_ms": 205.8,
-    "ratio": 1.08
+    "imagemagick_ms": 201.0,
+    "bloodmagick_ms": 151.6,
+    "ratio": 1.33
    }
   },
   {
    "command": "big.jpg -modulate 110,120 ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 990.7,
-    "bloodmagick_ms": 442.5,
-    "ratio": 2.24
+    "imagemagick_ms": 598.9,
+    "bloodmagick_ms": 394.6,
+    "ratio": 1.52
    },
    "all": {
-    "imagemagick_ms": 596.7,
-    "bloodmagick_ms": 273.2,
-    "ratio": 2.18
+    "imagemagick_ms": 237.7,
+    "bloodmagick_ms": 132.0,
+    "ratio": 1.8
    }
   },
   {
    "command": "big.jpg -level 5%,95%,1.2 ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 1038.6,
-    "bloodmagick_ms": 322.9,
-    "ratio": 3.22
+    "imagemagick_ms": 742.7,
+    "bloodmagick_ms": 306.5,
+    "ratio": 2.42
    },
    "all": {
-    "imagemagick_ms": 622.5,
-    "bloodmagick_ms": 228.5,
-    "ratio": 2.72
+    "imagemagick_ms": 445.0,
+    "bloodmagick_ms": 202.5,
+    "ratio": 2.2
    }
   },
   {
    "command": "big.jpg -negate ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 236.9,
-    "bloodmagick_ms": 173.2,
-    "ratio": 1.37
+    "imagemagick_ms": 263.1,
+    "bloodmagick_ms": 327.8,
+    "ratio": 0.8
    },
    "all": {
-    "imagemagick_ms": 214.9,
-    "bloodmagick_ms": 135.6,
-    "ratio": 1.58
+    "imagemagick_ms": 262.2,
+    "bloodmagick_ms": 170.5,
+    "ratio": 1.54
    }
   },
   {
    "command": "big.jpg -rotate 90 ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 277.8,
-    "bloodmagick_ms": 280.2,
-    "ratio": 0.99
+    "imagemagick_ms": 290.0,
+    "bloodmagick_ms": 507.2,
+    "ratio": 0.57
    },
    "all": {
-    "imagemagick_ms": 275.4,
-    "bloodmagick_ms": 195.7,
-    "ratio": 1.41
+    "imagemagick_ms": 310.3,
+    "bloodmagick_ms": 215.4,
+    "ratio": 1.44
    }
   },
   {
    "command": "big.jpg -rotate 10 ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 2795.5,
-    "bloodmagick_ms": 3070.9,
-    "ratio": 0.91
+    "imagemagick_ms": 1744.5,
+    "bloodmagick_ms": 895.0,
+    "ratio": 1.95
    },
    "all": {
-    "imagemagick_ms": 1523.3,
-    "bloodmagick_ms": 1673.8,
-    "ratio": 0.91
+    "imagemagick_ms": 492.0,
+    "bloodmagick_ms": 285.9,
+    "ratio": 1.72
    }
   },
   {
    "command": "big.jpg -crop 2000x2000+500+500 +repage ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 175.0,
-    "bloodmagick_ms": 176.8,
-    "ratio": 0.99
+    "imagemagick_ms": 174.6,
+    "bloodmagick_ms": 223.4,
+    "ratio": 0.78
    },
    "all": {
-    "imagemagick_ms": 160.6,
-    "bloodmagick_ms": 147.3,
-    "ratio": 1.09
+    "imagemagick_ms": 166.3,
+    "bloodmagick_ms": 135.2,
+    "ratio": 1.23
    }
   },
   {
    "command": "big.jpg small.png -gravity southeast -composite ppm:/dev/null",
    "one": {
-    "imagemagick_ms": 200.1,
-    "bloodmagick_ms": 161.6,
-    "ratio": 1.24
+    "imagemagick_ms": 179.7,
+    "bloodmagick_ms": 194.6,
+    "ratio": 0.92
    },
    "all": {
-    "imagemagick_ms": 200.8,
-    "bloodmagick_ms": 133.1,
-    "ratio": 1.51
+    "imagemagick_ms": 191.2,
+    "bloodmagick_ms": 103.8,
+    "ratio": 1.84
    }
   },
   {
    "command": "big.jpg -resize 25% -colors 64 o.gif",
    "one": {
-    "imagemagick_ms": 408.5,
-    "bloodmagick_ms": 250.6,
-    "ratio": 1.63
+    "imagemagick_ms": 543.0,
+    "bloodmagick_ms": 248.9,
+    "ratio": 2.18
    },
    "all": {
-    "imagemagick_ms": 319.1,
-    "bloodmagick_ms": 202.4,
-    "ratio": 1.58
+    "imagemagick_ms": 397.1,
+    "bloodmagick_ms": 163.4,
+    "ratio": 2.43
    }
   },
   {
    "command": "small.png -resize 50% o.png",
    "one": {
-    "imagemagick_ms": 12.2,
-    "bloodmagick_ms": 6.0,
-    "ratio": 2.03
+    "imagemagick_ms": 9.7,
+    "bloodmagick_ms": 5.4,
+    "ratio": 1.8
    },
    "all": {
-    "imagemagick_ms": 10.7,
-    "bloodmagick_ms": 4.8,
-    "ratio": 2.23
+    "imagemagick_ms": 8.7,
+    "bloodmagick_ms": 5.4,
+    "ratio": 1.61
    }
   },
   {
    "command": "small.png o.jpg",
    "one": {
-    "imagemagick_ms": 10.4,
-    "bloodmagick_ms": 5.3,
-    "ratio": 1.96
+    "imagemagick_ms": 7.5,
+    "bloodmagick_ms": 4.5,
+    "ratio": 1.67
    },
    "all": {
-    "imagemagick_ms": 9.2,
-    "bloodmagick_ms": 4.0,
-    "ratio": 2.3
+    "imagemagick_ms": 6.9,
+    "bloodmagick_ms": 3.9,
+    "ratio": 1.77
    }
   }
  ]

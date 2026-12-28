@@ -62,6 +62,7 @@ test "deflate gives back what went in" (seed: u64) {
             for level in [1u8, 4, 6, 9] {
                 let z = compress_parallel(d, level)
                 assert std.compress.deflate.inflate_zlib(z, .{ max_out: n })? == d
+                assert incantation.deflate.decompress_zlib(z, .{ max_out: n })? == d
             }
         }
     }
