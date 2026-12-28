@@ -541,7 +541,7 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
     let out = Image.blank(w, h, ch, alpha, parts[0].depth)
     if cmyk { out.space = .Cmyk }
     out.meta = parts[0].meta.clone()
-    if parts[0].space != out.space { out.meta.icc = [] }
+    if colour && parts[0].space != out.space { out.meta.icc = [] }
     out.meta.pseudo_class = false
     out.meta.palette = 0
     for p in parts { if p.meta.alpha_on { out.meta.alpha_on = true } }
