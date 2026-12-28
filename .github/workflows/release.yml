@@ -58,19 +58,24 @@ jobs:
           sh install.sh --version 0.0.25 --archive "$BLOOD_ARCHIVE" --checksums SHA256SUMS.txt
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Install patchelf
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y patchelf
+
       - name: Fetch dependencies and verify
         run: |
           blood pkg fetch
           blood check
           blood test
 
-      - name: Build release binary
+      - name: Build release binary and C FFI library
         run: |
           mkdir -p dist
           blood build --release bloodmagick.main -o dist/bloodmagick
           ./dist/bloodmagick --version
+          ./scripts/build-shared.sh build
 
-      - name: Package release archive
+      - name: Package release archives and .deb packages
         env:
           TARGET: ${{ matrix.target }}
           REF_NAME: ${{ github.ref_name }}
@@ -80,19 +85,24 @@ jobs:
           if [ "$REF_TYPE" != "tag" ]; then
             version="dev-$(printf '%.7s' "$GITHUB_SHA")"
           fi
-          safe_version="${version//\//-}"
-          name="bloodmagick-${safe_version}-${TARGET}"
-          stage="dist/${name}"
-          mkdir -p "$stage"
-          cp dist/bloodmagick README.md LICENSE "$stage/"
-          cp -R LICENSES "$stage/"
-          tar -C dist -czf "dist/${name}.tar.gz" "$name"
+          ./scripts/package-release.sh \
+            --version "$version" \
+            --target "$TARGET" \
+            --bin dist/bloodmagick \
+            --lib-dir build \
+            --out-dir dist
 
-      - name: Upload build artifact
+      - name: Verify .deb packages in clean containers
+        if: runner.os == 'Linux'
+        run: ./scripts/verify-deb-container.sh dist mirror.gcr.io/library/debian:bookworm-slim mirror.gcr.io/library/ubuntu:24.04
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bloodmagick-${{ matrix.target }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
           if-no-files-found: error
 
   publish:
@@ -113,7 +123,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          sha256sum *.tar.gz *.deb > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
