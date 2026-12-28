@@ -163,6 +163,105 @@ pub fn to_rgba8(img: Image) -> image.Image {
     image.Image { w: img.w.to_u32(), h: img.h.to_u32(), pixels: out }
 }
 
+priv fn le24(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16)
+}
+
+priv fn decode_webp_frame_payload(payload: [u8], fw: u64, fh: u64) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    // Wrap ANMF sub-chunks (ALPH + VP8 , or VP8L) into a standalone RIFF WEBP container.
+    let has_alph = false
+    let at: u64 = 0
+    while at + 8 <= payload.len() {
+        let len = le32(payload, at + 4)
+        if at + 8 + len > payload.len() { break }
+        if std.bytes.eq(payload[at..at + 4], b"ALPH") { has_alph = true }
+        at += 8 + len + len % 2
+    }
+    let body: Vec<u8> = b"WEBP"
+    if has_alph {
+        let x: Vec<u8> = [0x10u8, 0, 0, 0]
+        for v in [fw - 1, fh - 1] {
+            x.push((v & 255).to_u8())
+            x.push(((v >> 8) & 255).to_u8())
+            x.push(((v >> 16) & 255).to_u8())
+        }
+        body.push_bytes(b"VP8X")
+        body.push_u32_le(10)
+        body.push_bytes(x)
+    }
+    body.push_bytes(payload)
+    if body.len() % 2 == 1 { body.push(0) }
+    let riff: Vec<u8> = b"RIFF"
+    riff.push_u32_le(body.len().to_u32())
+    riff.push_bytes(body)
+    decode_webp(riff)?
+}
+
+pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+    if d.len() < 12 || !std.bytes.eq(d[0..4], b"RIFF") || !std.bytes.eq(d[8..12], b"WEBP") {
+        fail Stop.Say("not a WebP file")
+    }
+    let canvas_w: u64 = 0
+    let canvas_h: u64 = 0
+    let loops: i64 = 0
+    let total_samples: u64 = 0
+    let exif: Vec<u8> = []
+    let icc: Vec<u8> = []
+    let xmp: Vec<u8> = []
+    let frames: Vec<Image> = []
+    let at: u64 = 12
+    while at + 8 <= d.len() {
+        let len = le32(d, at + 4)
+        if at + 8 + len > d.len() { break }
+        let b = d[at + 8..at + 8 + len]
+        let kind = d[at..at + 4]
+        if std.bytes.eq(kind, b"VP8X") && b.len() >= 10 {
+            canvas_w = le24(b, 4) + 1
+            canvas_h = le24(b, 7) + 1
+            if canvas_w > MAX_SAMPLES / 4 || canvas_h > MAX_SAMPLES / 4 / canvas_w {
+                fail Stop.Say("WebP canvas exceeds the size limit")
+            }
+        } else if std.bytes.eq(kind, b"ANIM") && b.len() >= 6 {
+            loops = (b[4].to_u64() | (b[5].to_u64() << 8)).to_i64()
+        } else if std.bytes.eq(kind, b"ANMF") && b.len() >= 16 {
+            let fx = le24(b, 0) * 2
+            let fy = le24(b, 3) * 2
+            let fw = le24(b, 6) + 1
+            let fh = le24(b, 9) + 1
+            if fw > 16_383 || fh > 16_383 { fail Stop.Say("WebP frame exceeds the size limit") }
+            total_samples += fw * fh * 4
+            if total_samples > MAX_SAMPLES { fail Stop.Say("animation exceeds the size limit") }
+            let dur_ms = le24(b, 12)
+            let flags = b[15]
+            let frame = decode_webp_frame_payload(b[16..b.len()], fw, fh)?
+            let pw = if canvas_w > 0 { canvas_w } else { fw }
+            let ph = if canvas_h > 0 { canvas_h } else { fh }
+            frame.page = Page { w: pw, h: ph, x: fx.to_i64(), y: fy.to_i64() }
+            frame.meta.delay = (dur_ms + 5) / 10
+            frame.meta.loops = loops
+            frame.meta.dispose = if (flags & 1) != 0 { .Background } else { .None }
+            frame.meta.replace = (flags & 2) != 0
+            frames.push(frame)
+        } else if std.bytes.eq(kind, b"EXIF") {
+            exif = (if std.bytes.starts_with(b, b"Exif\x00\x00") { b[6..b.len()] } else { b }).to_vec()
+        } else if std.bytes.eq(kind, b"ICCP") {
+            icc = b.to_vec()
+        } else if std.bytes.eq(kind, b"XMP ") {
+            xmp = b.to_vec()
+        }
+        at += 8 + len + len % 2
+    }
+    if frames.len() > 0 {
+        for f in mut frames {
+            if exif.len() > 0 { f.meta.exif = exif.clone() }
+            if icc.len() > 0 { f.meta.icc = icc.clone() }
+            if xmp.len() > 0 { f.meta.xmp = xmp.clone() }
+        }
+        return frames
+    }
+    [decode_webp(d)?]
+}
+
 pub fn decode_webp(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
     let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("WebP", e) } }
     let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("WebP", e) } }

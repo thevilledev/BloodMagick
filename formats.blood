@@ -60,7 +60,7 @@ priv fn known_prefix(p: str) -> bool {
     match p {
         "png" | "png8" | "png24" | "png32" | "png48" | "png64" | "png00" | "jpg" | "jpeg" | "pjpeg" | "gif" | "gif87" | "webp" | "bmp" | "bmp2" | "bmp3" | "tif" | "tiff" | "ico" | "icon"
         | "ppm" | "pgm" | "pnm" | "pam" | "pbm" | "pdf" | "svg" | "msvg" | "xc" | "canvas" | "gradient" | "radial-gradient" | "label" | "caption" | "pattern" | "null" | "info" | "txt"
-        | "json" | "histogram" | "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" | "fd" | "mpr" | "tile" | "samples" | "qoi" | "inline" | "text" | "rose" | "logo" | "mpc" | "ptif" | "plasma" | "fractal" | "hald" | "miff" | "wizard" | "granite" | "netscape" => true,
+        | "json" | "histogram" | "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" | "fd" | "mpr" | "tile" | "samples" | "qoi" | "inline" | "text" | "rose" | "logo" | "mpc" | "ptif" | "plasma" | "fractal" | "hald" | "miff" | "wizard" | "granite" | "netscape" | "psd" => true,
         _ => false,
     }
 }
@@ -116,6 +116,7 @@ priv fn sniff(d: [u8]) -> str {
     if std.bytes.starts_with(d, b"BM") { return "BMP" }
     if std.bytes.starts_with(d, b"II\x2a\x00") || std.bytes.starts_with(d, b"MM\x00\x2a") { return "TIFF" }
     if std.bytes.starts_with(d, b"qoif") { return "QOI" }
+    if std.bytes.starts_with(d, b"8BPS") { return "PSD" }
     if d[0] == 'P' && d[1] == '5' { return "PGM" }
     if d[0] == 'P' && d[1] == '6' { return "PPM" }
     if d[0] == 'P' && d[1] == '7' { return "PAM" }
@@ -225,10 +226,11 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
             [decode_jpeg(d, eighths)?]
         },
         "GIF" => decode_gif(d)?,
-        "WEBP" => [decode_webp(d)?],
+        "WEBP" => decode_webp_all(d)?,
         "BMP" => [decode_bmp(d)?],
         "TIFF" => decode_tiff(d)?,
         "ICO" => decode_ico(d)?,
+        "PSD" => [decode_psd(d)?],
         "QOI" => {
             let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("QOI", e) } }
             [from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, true)]
@@ -493,7 +495,7 @@ pub fn page_from(text: str, img: Image) -> Page fails { Stop } {
 }
 
 /// Whether a format can hold several images in one file.
-priv fn holds_many(kind: str) -> bool { match kind { "gif" | "tif" | "tiff" | "ptif" | "pdf" | "ico" | "icon" | "info" | "txt" | "json" | "null" | "histogram" | "samples" => true, _ => false } }
+priv fn holds_many(kind: str) -> bool { match kind { "gif" | "webp" | "tif" | "tiff" | "ptif" | "pdf" | "ico" | "icon" | "info" | "txt" | "json" | "null" | "histogram" | "samples" => true, _ => false } }
 
 /// Puts a number into `name-%03d.png`, or before the extension.
 pub fn scene_name(path: str, n: u64, force: bool) -> str {
@@ -653,7 +655,7 @@ priv fn encode_ready(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs
             encode_jpeg(first, o)?
         },
         "gif" | "gif87" => encode_gif(parts, s.dither)?,
-        "webp" => encode_webp(first, if s.quality > 0 { s.quality } else if first.meta.quality > 0 { first.meta.quality } else { 75 }, (s.quality >= 100 && s.define("webp:lossless").len() == 0) || s.define("webp:lossless") == "true" || s.define("webp:lossless") == "1")?,
+        "webp" => encode_webp_anim(parts, if s.quality > 0 { s.quality } else if first.meta.quality > 0 { first.meta.quality } else { 75 }, (s.quality >= 100 && s.define("webp:lossless").len() == 0) || s.define("webp:lossless") == "true" || s.define("webp:lossless") == "1")?,
         "bmp" | "bmp2" | "bmp3" | "dib" => encode_bmp(first),
         "tif" | "tiff" | "ptif" => encode_tiff(parts, match std.text.ascii_lower_str(s.compress) { "lzw" => .Lzw, "zip" | "deflate" => .Zip, _ => .None }),
         "ico" | "icon" => {

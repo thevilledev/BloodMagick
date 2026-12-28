@@ -28,6 +28,7 @@ pub struct Meta {
     /// -1 when the file has no loop count.
     pub loops: i64 = -1
     pub dispose: Dispose = .Undefined
+    pub replace: bool = false
     /// EXIF orientation, 0 when unknown.
     pub orientation: u64 = 0
     pub interlaced: bool = false

@@ -3,6 +3,73 @@
 /// simpler search and a single segment.
 namespace bloodmagick
 
+priv fn push_u24_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+}
+
+pub fn encode_webp_anim(frames: Vec<Image>, quality: u64, lossless: bool) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    if frames.len() == 0 { fail Stop.Say("no images to encode") }
+    if frames.len() == 1 { return encode_webp(frames[0], quality, lossless)? }
+    let cw: u64 = 0
+    let ch: u64 = 0
+    let any_alpha = false
+    for f in frames {
+        let fx = if f.page.x > 0 { f.page.x.to_u64() } else { 0 }
+        let fy = if f.page.y > 0 { f.page.y.to_u64() } else { 0 }
+        cw = std.num.max(cw, std.num.max(f.page.w, fx + f.w))
+        ch = std.num.max(ch, std.num.max(f.page.h, fy + f.h))
+        if f.alpha && !f.opaque() { any_alpha = true }
+    }
+    if cw == 0 || ch == 0 || cw > 16_383 || ch > 16_383 { fail Stop.Say("image too large for WebP") }
+    let m = frames[0].meta
+    let body: Vec<u8> = b"WEBP"
+    let flags: u8 = 0x02u8
+        + (if m.icc.len() > 0 { 0x20u8 } else { 0 })
+        + (if any_alpha { 0x10u8 } else { 0 })
+        + (if m.exif.len() > 0 { 0x08u8 } else { 0 })
+        + (if m.xmp.len() > 0 { 0x04u8 } else { 0 })
+    let x: Vec<u8> = [flags, 0, 0, 0]
+    push_u24_le(mut x, cw - 1)
+    push_u24_le(mut x, ch - 1)
+    riff_chunk(mut body, "VP8X", x)
+    if m.icc.len() > 0 { riff_chunk(mut body, "ICCP", m.icc) }
+
+    let loops: u64 = if m.loops > 0 { std.num.min(m.loops.to_u64(), 65535) } else { 0 }
+    let anim: Vec<u8> = [0u8, 0, 0, 0, (loops & 255).to_u8(), ((loops >> 8) & 255).to_u8()]
+    riff_chunk(mut body, "ANIM", anim)
+
+    for f in frames {
+        if f.w > 16_383 || f.h > 16_383 { fail Stop.Say("image too large for WebP") }
+        let fx = if f.page.x > 0 { f.page.x.to_u64() / 2 } else { 0 }
+        let fy = if f.page.y > 0 { f.page.y.to_u64() / 2 } else { 0 }
+        let dur_ms = f.meta.delay * 10
+        let f_flags: u8 = (if f.meta.dispose == .Background { 1u8 } else { 0 }) + (if f.meta.replace { 2u8 } else { 0 })
+        let payload: Vec<u8> = []
+        push_u24_le(mut payload, fx)
+        push_u24_le(mut payload, fy)
+        push_u24_le(mut payload, f.w - 1)
+        push_u24_le(mut payload, f.h - 1)
+        push_u24_le(mut payload, dur_ms)
+        payload.push(f_flags)
+        let alpha = f.alpha && !f.opaque()
+        if lossless {
+            riff_chunk(mut payload, "VP8L", vp8l_chunk(to_rgba8(f))?)
+        } else {
+            if alpha { riff_chunk(mut payload, "ALPH", alpha_chunk(f)?) }
+            riff_chunk(mut payload, "VP8 ", encode_vp8(f, std.num.min(quality, 100))?)
+        }
+        riff_chunk(mut body, "ANMF", payload)
+    }
+    if m.exif.len() > 0 { riff_chunk(mut body, "EXIF", m.exif) }
+    if m.xmp.len() > 0 { riff_chunk(mut body, "XMP ", m.xmp) }
+    let out: Vec<u8> = b"RIFF"
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+    out
+}
+
 pub fn encode_webp(img: Image, quality: u64, lossless: bool) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
     if img.w > 16_383 || img.h > 16_383 { fail Stop.Say("image too large for WebP") }
     let chunks: Vec<(str, Vec<u8>)> = []

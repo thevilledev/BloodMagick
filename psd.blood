@@ -1,0 +1,223 @@
+/// Adobe Photoshop (PSD) reader: decodes the merged composite image and embedded ICC/EXIF/XMP resources.
+/// Supports Grayscale, Indexed, RGB, and CMYK in 8-bit, 16-bit, and 32-bit float, with Raw (0) and PackBits RLE (1) compression.
+namespace bloodmagick
+
+priv fn psd_u16(d: [u8], at: u64) -> u64 {
+    (d[at].to_u64() << 8) | d[at + 1].to_u64()
+}
+
+priv fn psd_u32(d: [u8], at: u64) -> u64 {
+    (d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64()
+}
+
+priv fn psd_unpack_bits(src: [u8], mut dst: [u8]) fails { Stop } {
+    let si: u64 = 0
+    let di: u64 = 0
+    let dlen = dst.len()
+    while di < dlen {
+        if si >= src.len() { fail Stop.Say("corrupt PSD PackBits stream") }
+        let b = src[si]
+        si += 1
+        if b < 128 {
+            let count = b.to_u64() + 1
+            if si + count > src.len() || di + count > dlen { fail Stop.Say("corrupt PSD PackBits literal") }
+            for _ in 0..count {
+                dst[di] = src[si]
+                di += 1
+                si += 1
+            }
+        } else if b > 128 {
+            let count = 257 - b.to_u64()
+            if si >= src.len() || di + count > dlen { fail Stop.Say("corrupt PSD PackBits run") }
+            let val = src[si]
+            si += 1
+            for _ in 0..count {
+                dst[di] = val
+                di += 1
+            }
+        }
+    }
+}
+
+priv fn psd_parse_resources(d: [u8], start: u64, end: u64, mut meta: Meta) {
+    let at = start
+    while at + 12 <= end {
+        if !std.bytes.eq(d[at..at + 4], b"8BIM") { break }
+        let id = psd_u16(d, at + 4)
+        let name_len = d[at + 6].to_u64()
+        let name_pad = if name_len % 2 == 0 { name_len + 2 } else { name_len + 1 }
+        let size_at = at + 6 + name_pad
+        if size_at + 4 > end { break }
+        let size = psd_u32(d, size_at)
+        let body_at = size_at + 4
+        if body_at + size > end { break }
+        if id == 1039 { meta.icc = d[body_at..body_at + size].to_vec() }
+        if id == 1058 { meta.exif = d[body_at..body_at + size].to_vec() }
+        if id == 1060 { meta.xmp = d[body_at..body_at + size].to_vec() }
+        at = body_at + size + (size % 2)
+    }
+}
+
+priv fn psd_f32_be(d: [u8], at: u64) -> f32 {
+    let bits: u32 = ((d[at].to_u32() << 24) | (d[at + 1].to_u32() << 16) | (d[at + 2].to_u32() << 8) | d[at + 3].to_u32())
+    std.f32.from_bits(bits)
+}
+
+pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
+    if d.len() < 26 || !std.bytes.eq(d[0..4], b"8BPS") { fail Stop.Say("not a PSD file") }
+    let version = psd_u16(d, 4)
+    if version != 1 { fail Stop.Say("unsupported PSD version $version") }
+    let channels = psd_u16(d, 12)
+    let h = psd_u32(d, 14)
+    let w = psd_u32(d, 18)
+    let depth = psd_u16(d, 22)
+    let mode = psd_u16(d, 24)
+    if w == 0 || h == 0 || w > 65535 || h > 65535 || channels == 0 || channels > 56 {
+        fail Stop.Say("invalid PSD dimensions or channel count")
+    }
+    if !(depth == 8 || depth == 16 || depth == 32) {
+        fail Stop.Say("unsupported PSD bit depth $depth")
+    }
+    if !(mode == 1 || mode == 2 || mode == 3 || mode == 4) {
+        fail Stop.Say("unsupported PSD color mode $mode")
+    }
+    if mode == 2 && depth != 8 { fail Stop.Say("unsupported indexed PSD bit depth $depth") }
+
+    // Color mode data section.
+    let at: u64 = 26
+    if at + 4 > d.len() { fail Stop.Say("truncated PSD color mode section") }
+    let cm_len = psd_u32(d, at)
+    at += 4
+    if at + cm_len > d.len() { fail Stop.Say("truncated PSD color mode data") }
+    let palette = d[at..at + cm_len]
+    if mode == 2 && palette.len() < 768 { fail Stop.Say("corrupt PSD indexed palette") }
+    at += cm_len
+
+    // Image resources section.
+    if at + 4 > d.len() { fail Stop.Say("truncated PSD resources section") }
+    let res_len = psd_u32(d, at)
+    at += 4
+    if at + res_len > d.len() { fail Stop.Say("truncated PSD resources data") }
+    let meta = Meta {}
+    psd_parse_resources(d, at, at + res_len, mut meta)
+    at += res_len
+
+    // Layer and mask information section: a negative layer_count or Mtrn/Mt16/Mt32 block signals merged transparency.
+    if at + 4 > d.len() { fail Stop.Say("truncated PSD layer section") }
+    let lm_len = psd_u32(d, at)
+    at += 4
+    if at + lm_len > d.len() { fail Stop.Say("truncated PSD layer data") }
+    let merged_has_alpha = false
+    if lm_len >= 6 {
+        let layer_info_len = psd_u32(d, at)
+        if layer_info_len >= 2 && 4 + 2 <= lm_len {
+            let raw_count = psd_u16(d, at + 4)
+            if raw_count >= 0x8000 { merged_has_alpha = true }
+        }
+    }
+    if !merged_has_alpha && lm_len >= 8 {
+        let lm_end = at + lm_len
+        for tag in [b"8BIMMtrn", b"8BIMMt16", b"8BIMMt32", b"8B64Mtrn", b"8B64Mt16", b"8B64Mt32"] {
+            if std.bytes.find(d, at, lm_end, tag) < lm_end { merged_has_alpha = true }
+        }
+    }
+    at += lm_len
+
+    // Merged composite image data.
+    if at + 2 > d.len() { fail Stop.Say("truncated PSD image data") }
+    let comp = psd_u16(d, at)
+    at += 2
+    if comp > 1 { fail Stop.Say("unsupported PSD compression $comp") }
+
+    let bytes_per_sample: u64 = depth / 8
+    let row_bytes = w * bytes_per_sample
+    let plane_bytes = row_bytes * h
+    let base_ch: u64 = match mode {
+        1 | 2 => 1,
+        3 => 3,
+        4 => 4,
+        _ => 3,
+    }
+    if channels < base_ch { fail Stop.Say("corrupt PSD channel count") }
+    let has_alpha = mode != 2 && channels > base_ch && merged_has_alpha
+    let use_planes = base_ch + (if has_alpha { 1 } else { 0 })
+    let out_ch: u64 = if mode == 2 { 3 } else { use_planes }
+    if w * h * out_ch > MAX_SAMPLES || w * h * use_planes * bytes_per_sample > MAX_SAMPLES {
+        fail Stop.Say("PSD image exceeds the size limit")
+    }
+
+    let planes: Vec<Vec<u8>> = []
+    if comp == 0 {
+        if at + channels * plane_bytes > d.len() { fail Stop.Say("truncated PSD raw image data") }
+        for c in 0..use_planes {
+            let start = at + c * plane_bytes
+            planes.push(d[start..start + plane_bytes].to_vec())
+        }
+    } else {
+        let total_rows = channels * h
+        if at + total_rows * 2 > d.len() { fail Stop.Say("truncated PSD RLE row table") }
+        let lengths_at = at
+        at += total_rows * 2
+        let check_at = at
+        for c in 0..use_planes {
+            for y in 0..h {
+                let row_len = psd_u16(d, lengths_at + (c * h + y) * 2)
+                if check_at + row_len > d.len() { fail Stop.Say("truncated PSD RLE scanline") }
+                check_at += row_len
+            }
+        }
+        for c in 0..use_planes {
+            let plane = Vec.filled<u8>(plane_bytes, 0)
+            for y in 0..h {
+                let row_len = psd_u16(d, lengths_at + (c * h + y) * 2)
+                psd_unpack_bits(d[at..at + row_len], mut plane.slice_mut(y * row_bytes, (y + 1) * row_bytes))?
+                at += row_len
+            }
+            planes.push(plane)
+        }
+    }
+
+    let out_depth: u64 = if depth > 8 { 16 } else { 8 }
+    let img = Image.blank(w, h, out_ch, has_alpha, out_depth)
+    img.meta = meta
+    img.space = match mode {
+        1 => .Gray,
+        4 => .Cmyk,
+        _ => .Srgb,
+    }
+
+    let n = w * h
+    if mode == 2 {
+        let p0 = planes[0].view_of()
+        for i in 0..n {
+            let idx = p0[i].to_u64()
+            img.data[i * 3] = palette[idx].to_f32() * 257.0
+            img.data[i * 3 + 1] = palette[256 + idx].to_f32() * 257.0
+            img.data[i * 3 + 2] = palette[512 + idx].to_f32() * 257.0
+        }
+        return img
+    }
+
+    let invert_cmyk = mode == 4
+    for c in 0..use_planes {
+        let p = planes[c].view_of()
+        let inv = invert_cmyk && c < 4
+        if depth == 8 {
+            for i in 0..n {
+                let v = p[i].to_f32() * 257.0
+                img.data[i * out_ch + c] = if inv { FULL - v } else { v }
+            }
+        } else if depth == 16 {
+            for i in 0..n {
+                let v = psd_u16(p, i * 2).to_f32()
+                img.data[i * out_ch + c] = if inv { FULL - v } else { v }
+            }
+        } else {
+            for i in 0..n {
+                let v = std.num.clamp(psd_f32_be(p, i * 4).to_f64(), 0.0, 1.0).to_f32() * FULL
+                img.data[i * out_ch + c] = if inv { FULL - v } else { v }
+            }
+        }
+    }
+    img
+}

@@ -270,9 +270,10 @@ pub fn coalesce(list: Vec<Image>) -> Vec<Image> needs { std.tasks.Tasks } {
     base.to_colour()
     for f in list {
         let shown = base.clone()
-        composite(mut shown, f, f.page.x, f.page.y, .Over, [0.0; 4])
+        composite(mut shown, f, f.page.x, f.page.y, if f.meta.replace { .Copy } else { .Over }, [0.0; 4])
         shown.meta = f.meta.clone()
         shown.meta.dispose = .None
+        shown.meta.replace = false
         shown.page = Page { w: w, h: h }
         match f.meta.dispose {
             .Previous => {},
