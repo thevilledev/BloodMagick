@@ -56,21 +56,19 @@ Compared with ImageMagick 7.1.2-40 on x86-64:
 
 ## How fast it is
 
-A 12-megapixel photo-like picture on a two-core Intel Xeon virtual machine:
+A 12-megapixel photo-like picture on an eight-core Intel Xeon virtual machine (vs ImageMagick 6.9.11-60 Q16, 5-run medians):
 
-| Task | ImageMagick | bloodmagick | Two cores | One core |
+| Task | ImageMagick | bloodmagick | Eight cores | One core |
 |---|---|---|---|---|
-| JPEG to half size | 351 ms | 177 ms | 2.0x | 2.0x |
-| Web photo: orient, strip, resize, sharpen | 275 ms | 153 ms | 1.8x | 1.9x |
-| JPEG to 1600-pixel WebP | 468 ms | 264 ms | 1.8x | 1.5x |
-| JPEG to PNG | 2695 ms | 1110 ms | 2.4x | 1.4x |
-| Blur | 690 ms | 394 ms | 1.8x | 1.9x |
-| JPEG saved again at quality 85 | 356 ms | 230 ms | 1.6x | 1.0x |
-| JPEG to 200-pixel thumbnail | 142 ms | 133 ms | 1.1x | 0.8x |
+| JPEG to half size | 257 ms | 117 ms | 2.2x | 1.8x |
+| Web photo: orient, strip, resize, sharpen | 248 ms | 107 ms | 2.3x | 2.1x |
+| JPEG to 1600-pixel WebP | 377 ms | 142 ms | 2.7x | 1.7x |
+| JPEG to PNG | 7080 ms | 1635 ms | 4.3x | 4.3x |
+| Blur | 1288 ms | 156 ms | 8.3x | 4.8x |
+| JPEG saved again at quality 85 | 443 ms | 209 ms | 2.1x | 0.8x |
+| JPEG to 200-pixel thumbnail | 159 ms | 107 ms | 1.5x | 0.8x |
 
-Over all 26 timed commands the median is 1.7x on two cores and 1.5x on one. It isn't always
-faster: rotating by 10 degrees was 10% slower on two cores, and six commands were up to 18% slower on
-one. All timings are in [evidence/speed.json](evidence/speed.json).
+Over all 26 timed commands the median is **2.1x** on eight cores (every command faster, from 1.2x to 8.3x, including `-rotate 10` at 1.7x) and **1.8x** on one core (0.6x to 4.8x). All timings are in [evidence/speed.json](evidence/speed.json).
 
 ## Check it yourself
 
