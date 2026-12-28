@@ -20,7 +20,12 @@ import suite  # noqa: E402
 READ = [
     ("rgb.png", "A", ""), ("rgba.png", "T", ""), ("gray.png", "G", ""), ("palette.png", "L", "-type palette"), ("deep.png", "T", "-depth 16 PNG64:"),
     ("one-bit.png", "M", "-threshold 50%"), ("interlaced.png", "A", "-interlace line"), ("rgb.jpg", "A", ""), ("gray.jpg", "G", ""), ("small-chroma.jpg", "A", "-quality 60"),
-    ("tall-chroma.jpg", "A", "-sampling-factor 2x1"), ("progressive.jpg", "A", "-interlace plane"), ("flat.gif", "L", ""), ("interlaced.gif", "L", "-interlace gif"), ("clear.gif", "T", ""),
+    ("tall-chroma.jpg", "A", "-sampling-factor 2x1"), ("progressive.jpg", "A", "-interlace plane"),
+    ("j1x1.jpg", "A", "-sampling-factor 1x1 -quality 85"), ("j2x1.jpg", "A", "-sampling-factor 2x1 -quality 85"),
+    ("j2x2.jpg", "A", "-sampling-factor 2x2 -quality 85"), ("j1x2.jpg", "A", "-sampling-factor 1x2 -quality 85"),
+    ("odd-2x2.jpg", "A", "-resize 123x97! -sampling-factor 2x2 -quality 85"), ("odd-1x2.jpg", "A", "-resize 123x97! -sampling-factor 1x2 -quality 85"),
+    ("odd-prog.jpg", "A", "-resize 123x97! -interlace plane -sampling-factor 2x2 -quality 85"), ("odd-gray.jpg", "G", "-resize 123x97! -quality 85"),
+    ("flat.gif", "L", ""), ("interlaced.gif", "L", "-interlace gif"), ("clear.gif", "T", ""),
     ("plain.tif", "A", "-compress none"), ("lzw.tif", "A", "-compress lzw"), ("zip.tif", "T", "-compress zip"), ("runs.tif", "L", "-compress rle"), ("gray.tif", "G", ""),
     ("rgb.bmp", "A", "BMP3:"), ("rgba.bmp", "T", ""), ("palette.bmp", "L", "-type palette BMP3:"), ("a.ico", "L", ""), ("clear.ico", "T", "-resize 32x32"),
     ("lossy.webp", "A", ""), ("lossless.webp", "T", "-define webp:lossless=true"), ("clear.webp", "T", ""), ("a.ppm", "A", ""), ("a.pgm", "G", ""), ("a.pam", "T", ""), ("a.qoi", "T", ""),
@@ -68,6 +73,18 @@ def main():
             if g != "exact":
                 bad += 1
                 print(f"READ   {name}: {g}, {worst / 257:.1f}")
+        # Exact JPEG decode with -define jpeg:size (scaled IDCT) on an odd-sized 401x303 photo.
+        run(ref, "A.png", "-resize", "401x303!", "-sampling-factor", "2x2", "-quality", "85", "scaled.jpg")
+        for sz in ("200x150", "100x75", "50x38"):
+            def scaled_pixels(prog, want):
+                run(prog, "-define", f"jpeg:size={want}", "scaled.jpg", "-depth", "16", "x.pam")
+                v = suite.read_pam(d + "/x.pam")
+                os.remove(d + "/x.pam")
+                return v
+            g, worst, _ = suite.grade(scaled_pixels(ref, sz), scaled_pixels(ours, sz))
+            if g != "exact":
+                bad += 1
+                print(f"READ   scaled.jpg (-define jpeg:size={sz}): {g}, {worst / 257:.1f}")
         for name, src, how, whole in WRITE:
             sides = []
             for prog in (ref, ours):
