@@ -638,9 +638,15 @@ priv fn set_property(mut img: Image, key: str, value: str, on: bool, s: Settings
         "units" => { img.meta.units = match std.text.ascii_lower_str(value) { "pixelsperinch" => 1, "pixelspercentimeter" => 2, _ => 0 } },
         "page" => { img.page = page_from(value, img)? },
         "colorspace" => {
-            // Changes the label, not the pixels.
+            // Changes the label, adapting channel count when crossing Gray/RGB/CMYK boundaries.
             let .Some(c) = space_named(value) else { fail Stop.Say("unrecognized colorspace '$value'") }
-            if (c == .Gray || c == .LinearGray) != img.is_gray() { if img.is_gray() { img.to_colour() } else { img.to_space(.Gray) } }
+            if c == .Cmyk && img.space != .Cmyk {
+                img.to_space(.Cmyk)
+            } else if img.space == .Cmyk && c != .Cmyk {
+                img.to_space(if c == .Gray || c == .LinearGray { .Gray } else { .Srgb })
+            } else if (c == .Gray || c == .LinearGray) != img.is_gray() {
+                if img.is_gray() { img.to_colour() } else { img.to_space(.Gray) }
+            }
             img.space = c
         },
         "orientation" => { img.meta.orientation = orientation_of(value) },
