@@ -550,6 +550,17 @@ priv fn ready(img0: Image, s: Settings, kind: str) -> Image needs { std.tasks.Ta
     img
 }
 
+/// Encodes `parts` into bytes in `kind` (e.g. `"png"`, `"jpeg"`, `"webp"`).
+pub fn encode_bytes(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    if parts.len() == 0 { fail Stop.Say("no images to encode") }
+    let fmt = std.text.ascii_lower_str(kind)
+    if fmt.len() == 0 {
+        let f = std.text.ascii_lower_str(parts[0].meta.format)
+        fmt = if can_write(f) { f } else { "png" }
+    }
+    encode(fmt, parts, s)?
+}
+
 priv fn encode(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
     let as_is = true
     for p in parts { if !is_ready(p, s, kind) { as_is = false } }

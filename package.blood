@@ -3,4 +3,5 @@ Package {
     version: "0.2.0"
     entry: "bloodmagick.main"
     deps: [Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }]
+    ffi: Ffi { symbols: ["bm_*", "malloc", "free", "memcpy"] }
 }

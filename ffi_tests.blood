@@ -1,0 +1,115 @@
+/// Unit tests for the C FFI layer.
+namespace bloodmagick
+
+test "ffi lifecycle, null safety and invalid handles" {
+    assert c_bm_abi_version() == BM_ABI_VERSION
+    assert c_bm_version().to_str()? == "0.2.0"
+
+    // Zero and bogus handles never trap.
+    c_bm_free(0)
+    c_bm_free(0xdeadbeef)
+    assert c_bm_clone(0) == 0
+    assert c_bm_clear(0) == BM_ERR_INVALID_ARG
+    assert c_bm_image_count(0) == 0
+    assert c_bm_width(0) == 0
+    assert c_bm_height(0) == 0
+    assert c_bm_channels(0) == 0
+    assert c_bm_depth(0) == 0
+    assert c_bm_has_alpha(0) == -1
+    assert c_bm_resize(0, 10, 10) == BM_ERR_INVALID_ARG
+
+    let w = c_bm_new()
+    assert w != 0
+    assert c_bm_image_count(w) == 0
+    assert c_bm_has_alpha(w) == -1
+
+    // Operations on an empty wand fail with BM_ERR_NO_IMAGE and record an error.
+    assert c_bm_resize(w, 8, 8) == BM_ERR_NO_IMAGE
+    assert c_bm_crop(w, 4, 4, 0, 0) == BM_ERR_NO_IMAGE
+    assert c_bm_rotate(w, 90.0) == BM_ERR_NO_IMAGE
+    assert c_bm_blur(w, 0.0, 1.0) == BM_ERR_NO_IMAGE
+    assert c_bm_strip(w) == BM_ERR_NO_IMAGE
+    assert c_bm_grayscale(w) == BM_ERR_NO_IMAGE
+
+    // Null pointers fail with BM_ERR_INVALID_ARG without trapping.
+    assert c_bm_load_file(w, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_save_file(w, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_load_bytes(w, .None, 16, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_encode_bytes(w, .None, .None, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_export_rgba8(w, .None, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_resize_geometry(w, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_crop_geometry(w, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_colorspace(w, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_set_background(w, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_set_define(w, .None, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_set_option(w, .None, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_apply_operator(w, .None, .None, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_wand_exec(w, -1, .None) == BM_ERR_INVALID_ARG
+    assert c_bm_wand_exec(w, 1, .None) == BM_ERR_INVALID_ARG
+
+    // Double free is a safe no-op; stale handle is rejected.
+    c_bm_free(w)
+    c_bm_free(w)
+    assert c_bm_clear(w) == BM_ERR_INVALID_ARG
+}
+
+test "ffi load, transform, clone and settings" {
+    let w = c_bm_new()
+    assert w != 0
+    defer c_bm_free(w)
+
+    provide { std.mem.Arena } {
+        assert c_bm_set_option(w, .Some(std.ffi.CStr.from_str("-size")?), .Some(std.ffi.CStr.from_str("20x12")?)) == BM_OK
+        assert c_bm_load_file(w, .Some(std.ffi.CStr.from_str("gradient:red-blue")?)) == BM_OK
+    }
+    assert c_bm_image_count(w) == 1
+    assert c_bm_width(w) == 20
+    assert c_bm_height(w) == 12
+    assert c_bm_channels(w) == 3
+    assert c_bm_has_alpha(w) == 0
+
+    // Clone is independent.
+    let w2 = c_bm_clone(w)
+    assert w2 != 0
+    defer c_bm_free(w2)
+
+    assert c_bm_resize(w, 10, 6) == BM_OK
+    assert c_bm_width(w) == 10
+    assert c_bm_height(w) == 6
+    assert c_bm_width(w2) == 20
+    assert c_bm_height(w2) == 12
+
+    assert c_bm_crop(w, 6, 4, 2, 1) == BM_OK
+    assert c_bm_width(w) == 6
+    assert c_bm_height(w) == 4
+
+    assert c_bm_rotate(w, 90.0) == BM_OK
+    assert c_bm_width(w) == 4
+    assert c_bm_height(w) == 6
+
+    assert c_bm_flip(w) == BM_OK
+    assert c_bm_flop(w) == BM_OK
+    assert c_bm_blur(w, 0.0, 1.0) == BM_OK
+    assert c_bm_unsharp(w, 0.0, 1.0, 1.0, 0.05) == BM_OK
+    assert c_bm_strip(w) == BM_OK
+    assert c_bm_grayscale(w) == BM_OK
+    assert c_bm_channels(w) == 1
+
+    assert c_bm_set_quality(w, 85) == BM_OK
+    assert c_bm_set_depth(w, 8) == BM_OK
+    assert c_bm_set_depth(w, 12) == BM_ERR_INVALID_ARG
+    provide { std.mem.Arena } {
+        assert c_bm_set_filter(w, .Some(std.ffi.CStr.from_str("Lanczos")?)) == BM_OK
+        assert c_bm_set_filter(w, .Some(std.ffi.CStr.from_str("NotAFilter")?)) == BM_ERR_INVALID_ARG
+        assert c_bm_set_background(w, .Some(std.ffi.CStr.from_str("#00ff00")?)) == BM_OK
+        assert c_bm_set_define(w, .Some(std.ffi.CStr.from_str("webp:lossless")?), .Some(std.ffi.CStr.from_str("true")?)) == BM_OK
+        assert c_bm_colorspace(w, .Some(std.ffi.CStr.from_str("sRGB")?)) == BM_OK
+        assert c_bm_apply_operator(w, .Some(std.ffi.CStr.from_str("-negate")?), .None, .None) == BM_OK
+    }
+    assert c_bm_channels(w) == 3
+
+    // Invalid floating-point arguments are rejected.
+    assert c_bm_blur(w, -1.0, 1.0) == BM_ERR_INVALID_ARG
+    assert c_bm_clear(w) == BM_OK
+    assert c_bm_image_count(w) == 0
+}

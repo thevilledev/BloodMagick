@@ -1,0 +1,80 @@
+# C FFI (`libbloodmagick`)
+
+BloodMagick exports a versioned, memory-safe C11 ABI in [include/bloodmagick.h](../include/bloodmagick.h)
+for embedding image decoding, editing, and encoding in-process from C, C++, Python, Go, Rust, Node.js,
+and other hosts.
+
+## Building
+
+Shared library:
+
+```sh
+blood build bloodmagick --emit cdylib -o build/libbloodmagick.so
+```
+
+Static library:
+
+```sh
+blood build bloodmagick --emit staticlib -o build/libbloodmagick.a
+```
+
+Compile and run the C smoke test:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c \
+   -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test
+./build/ffi_test
+```
+
+## Ownership and safety
+
+- **Opaque wand handles (`bm_wand_t`):** created with `bm_new()` or `bm_clone()`, released with
+  `bm_free()`. Handles are type-checked; `0`, double-free, and stale handles never trap or crash.
+- **Byte buffers (`uint8_t *`):** returned by `bm_encode_bytes()` and `bm_export_rgba8()`, released
+  with `bm_bytes_free()`.
+- **Heap strings (`char *`):** returned by `bm_last_error_dup()` and `bm_format_dup()`, released
+  with `bm_string_free()`.
+- **Static strings:** `bm_version()` returns a static string; do not free it.
+- **Error reporting:** functions return `BM_OK` (`0`) on success or a negative `bm_status_t` code on
+  failure. Read details with `bm_last_error()` (caller buffer) or `bm_last_error_dup()`.
+
+## C example
+
+```c
+#include <stdio.h>
+#include "bloodmagick.h"
+
+int main(void) {
+    bm_wand_t w = bm_new();
+    if (bm_load_file(w, "photo.jpg") != BM_OK) {
+        char *err = bm_last_error_dup(w);
+        fprintf(stderr, "load failed: %s\n", err ? err : "unknown");
+        bm_string_free(err);
+        bm_free(w);
+        return 1;
+    }
+
+    bm_auto_orient(w);
+    bm_strip(w);
+    bm_resize_geometry(w, "1200x1200>");
+    bm_set_quality(w, 85);
+
+    uint8_t *webp = NULL;
+    uint64_t webp_len = 0;
+    if (bm_encode_bytes(w, "webp", &webp, &webp_len) == BM_OK) {
+        /* use webp[0..webp_len] */
+        bm_bytes_free(webp);
+    }
+
+    bm_free(w);
+    return 0;
+}
+```
+
+## Full operator pipelines
+
+To invoke any BloodMagick operator sequence without writing individual wrapper calls:
+
+- `bm_wand_exec(wand, argc, argv)` runs ImageMagick settings/operators directly on the wand's
+  in-memory image list (e.g. `{"-strip", "-resize", "50%", "-unsharp", "0x1"}`).
+- `bm_run(argc, argv, err_buf, err_len, &err_needed)` runs a full CLI invocation in-process.
