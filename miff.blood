@@ -144,7 +144,7 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
                 "matte" => { matte = std.text.ascii_lower_str(val) == "true" },
                 "alpha-trait" => { matte = std.text.ascii_lower_str(val) == "blend" },
                 "colorspace" => { sp = miff_space_from(val) },
-                "quantum-format" => { is_float = std.text.ascii_lower_str(val) == "floating-point" },
+                "quantum:format" | "quantum-format" => { is_float = std.text.ascii_lower_str(val) == "floating-point" },
                 "compression" => { comp = std.text.ascii_lower_str(val) },
                 "delay" => { delay = miff_parse_u64(val) },
                 "iterations" => { loops = miff_parse_i64(val) },
