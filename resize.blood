@@ -20,6 +20,7 @@ priv fn filter_axis(src: Image, plan: Weights, vertical: bool) -> Image {
     } else {
         Image.blank(n, src.h, src.channels, src.alpha, src.depth)
     }
+    out.space = src.space
     let ch = src.channels
     let step = if vertical { src.w * ch } else { ch }
     for y in 0..out.h {
