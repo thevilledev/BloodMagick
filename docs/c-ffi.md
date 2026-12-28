@@ -90,3 +90,39 @@ To invoke any BloodMagick operator sequence without writing individual wrapper c
 - `bm_wand_exec(wand, argc, argv)` runs ImageMagick settings/operators directly on the wand's
   in-memory image list (e.g. `{"-strip", "-resize", "50%", "-unsharp", "0x1"}`).
 - `bm_run(argc, argv, err_buf, err_len, &err_needed)` runs a full CLI invocation in-process.
+
+## Rust and Go examples
+
+Self-contained examples demonstrating wand lifecycle, image generation/loading, transforms,
+`bm_wand_exec` pipelines, quality/encoding, error reporting, and buffer/string cleanup live under
+[examples/rust](../examples/rust) and [examples/go](../examples/go).
+
+Build the shared library first:
+
+```sh
+./scripts/build-shared.sh build
+```
+
+### Rust
+
+[examples/rust/src/main.rs](../examples/rust/src/main.rs) wraps `libbloodmagick` with RAII (`Drop`),
+typed `Result` errors, and no external crate dependencies. [examples/rust/build.rs](../examples/rust/build.rs)
+links against `../../build` by default (override with `BLOODMAGICK_LIB_DIR`) and embeds an `rpath`:
+
+```sh
+cargo run --manifest-path examples/rust/Cargo.toml
+# Or pass an input image path:
+cargo run --manifest-path examples/rust/Cargo.toml -- photo.jpg
+```
+
+### Go
+
+[examples/go/main.go](../examples/go/main.go) uses `cgo` against `include/bloodmagick.h` and links
+against `../../build` with an embedded `rpath` (override with `CGO_CFLAGS` / `CGO_LDFLAGS` if
+`libbloodmagick` is installed elsewhere):
+
+```sh
+(cd examples/go && go run .)
+# Or pass an input image path:
+(cd examples/go && go run . ../../photo.jpg)
+```
