@@ -851,7 +851,10 @@ pub fn c_bm_blur(wand: u64, radius: f64, sigma: f64) -> i32 {
         }
         provide { std.tasks.PoolTasks } {
             for i in 0..w.engine.images.len() {
-                w.engine.images[i] = blur(w.engine.images[i], radius, sigma)
+                let out = blur(w.engine.images[i], radius, sigma)
+                out.meta.pseudo_class = false
+                out.meta.palette = 0
+                w.engine.images[i] = out
             }
         }
         BM_OK
@@ -873,7 +876,10 @@ pub fn c_bm_unsharp(wand: u64, radius: f64, sigma: f64, amount: f64, threshold_v
         }
         provide { std.tasks.PoolTasks } {
             for i in 0..w.engine.images.len() {
-                w.engine.images[i] = unsharp(w.engine.images[i], radius, sigma, amount, threshold_val)
+                let out = unsharp(w.engine.images[i], radius, sigma, amount, threshold_val)
+                out.meta.pseudo_class = false
+                out.meta.palette = 0
+                w.engine.images[i] = out
             }
         }
         BM_OK
@@ -904,7 +910,13 @@ pub fn c_bm_grayscale(wand: u64) -> i32 {
             return BM_ERR_NO_IMAGE
         }
         provide { std.tasks.PoolTasks } {
-            for img in mut w.engine.images { img.to_space(.Gray) }
+            for img in mut w.engine.images {
+                if img.space != .Gray {
+                    img.to_space(.Gray)
+                    img.meta.pseudo_class = false
+                    img.meta.palette = 0
+                }
+            }
         }
         BM_OK
     }
@@ -931,7 +943,13 @@ pub fn c_bm_colorspace(wand: u64, space_str: Option<std.ffi.CStr>) -> i32 {
             return BM_ERR_NO_IMAGE
         }
         provide { std.tasks.PoolTasks } {
-            for img in mut w.engine.images { img.to_space(sp) }
+            for img in mut w.engine.images {
+                if img.space != sp {
+                    img.to_space(sp)
+                    img.meta.pseudo_class = false
+                    img.meta.palette = 0
+                }
+            }
         }
         BM_OK
     }
