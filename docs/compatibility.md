@@ -70,9 +70,25 @@ fits, decoding stops with the requested family in the error. SVG names are
 never opened as paths. Font reads obey the application's path policy.
 
 The font package supports Latin or default OpenType pair positioning,
-mark-to-base attachment, ligatures and legacy kerning. Complex scripts,
-right-to-left and vertical layout, colour emoji, `tref`, nested text paths,
-stretching or reversing text on a path, and font shorthand are unsupported.
+mark-to-base attachment, ligatures and legacy kerning. Direction and
+anchors apply to single-line chunks. The implicit Unicode bidi rules
+keep numbers in order and mirror paired punctuation. Arabic uses joining
+forms, lam-alef and individual mark attachments. Devanagari support
+covers basic consonants, half forms, selected conjuncts and vowel signs
+including pre-base i. Complex contextual substitutions and positioning
+remain incomplete and may change letter forms or spacing.
+
+Vertical text uses sideways Latin, upright CJK, vertical variants and
+available vertical metrics. Single-strike CBDT/CBLC colour fonts with
+PNG format 17 can supply emoji, including complete GSUB composition
+ligatures. The PNG coder must be permitted. Each document is limited to
+128 bitmap glyphs and 32 MiB for their encoded and decoded data.
+
+The CLI refuses explicit bidi controls, cross-span shaping, complex
+vertical text, stacked Arabic marks, Devanagari reph, other Indic
+scripts, unsupported joiner sequences, `tref`, nested text paths,
+stretching or reversing text on a path, and font shorthand. COLR layers
+and SVG-in-OpenType colour glyphs are outside the bitmap subset.
 The byte-only decoder has no font catalogue and refuses visible text.
 
 ### Painting and styling

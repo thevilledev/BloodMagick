@@ -31,8 +31,8 @@ Lock {
       name: "incantation.font"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.2.0"
-      commit: "30d8661af1c082692b4ff7bfef6d81173a309fbf"
-      hash: "blake3:93eed5bc13d3c0adf8dacbc92dbd0fd6fa2a30c768568e79c53e360cab4a1f08"
+      commit: "9e146daba5fee4b8c87f849009c022562ab952fb"
+      hash: "blake3:49fc5a37c3c76e5135c3f3119359009ab0714b8620b944d479840a87ed60563d"
       path: "pkg/font"
       deps: ["incantation.paint"]
     }
@@ -57,7 +57,7 @@ Lock {
       name: "incantation.paint"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.2.0"
-      commit: "30d8661af1c082692b4ff7bfef6d81173a309fbf"
+      commit: "9e146daba5fee4b8c87f849009c022562ab952fb"
       hash: "blake3:7e24278ed98d966ce65ca5353d642ad53b74ba33d4c0198b587643a48a366e3a"
       path: "pkg/paint"
     }
@@ -65,8 +65,8 @@ Lock {
       name: "incantation.svg"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.2.0"
-      commit: "30d8661af1c082692b4ff7bfef6d81173a309fbf"
-      hash: "blake3:bd2feeaaebc283ce5609c5e1238c5a88a551ce47fde6d909bde44163e68748c6"
+      commit: "9e146daba5fee4b8c87f849009c022562ab952fb"
+      hash: "blake3:43a72dd5cc7dc34e008e41362f61174b49dbb42ae36666f9d29ba0b1b0432e6f"
       path: "pkg/svg"
       deps: ["color", "incantation.font", "incantation.paint", "xml"]
     }

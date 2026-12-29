@@ -26,17 +26,29 @@ def main():
     rng = random.Random(127)
     inputs = {"svg": sorted((args.suite / "tests").rglob("*.svg")),
               "ttf": sorted((args.suite / "fonts").glob("*.ttf"))}
+    inputs["layout"] = [args.suite / "fonts" / name for name in (
+        "Amiri-Regular.ttf", "NotoSansDevanagari-Regular.ttf",
+        "NotoColorEmoji.ttf", "MPLUS1p-Regular.ttf")]
     if args.cff:
         inputs["otf"] = [args.cff]
     with tempfile.TemporaryDirectory() as directory:
         for ext, seeds in inputs.items():
             results = collections.Counter()
-            tmp = Path(directory) / f"case.{ext}"
+            tmp = Path(directory) / ("layout.ttf" if ext == "layout" else f"case.{ext}")
             for i in range(args.count):
                 seed = rng.choice(seeds)
                 tmp.write_bytes(mutate(seed.read_bytes(), rng, i % 2 == 0))
                 cmd = [args.executable.resolve(), "-limit", "time", "2", "-size", "64x64"]
-                if ext == "svg":
+                if ext == "layout":
+                    sample = {"Amiri-Regular": "سلام بَب", "NotoSansDevanagari-Regular": "नमस्ते कि",
+                              "NotoColorEmoji": "😀🏳️‍🌈", "MPLUS1p-Regular": "「日本」"}[seed.stem]
+                    mode = "tb" if seed.stem.startswith("MPLUS") else "lr"
+                    doc = (f'<svg width="64" height="64"><text x="10" y="20" '
+                           f'font-family="Layout" writing-mode="{mode}">{sample}</text></svg>')
+                    source = Path(directory) / "layout.svg"
+                    source.write_text(doc)
+                    cmd += ["-define", f"svg:font-dir={directory}", source]
+                elif ext == "svg":
                     cmd += ["-define", f"svg:font-dir={args.suite / 'fonts'}", tmp]
                 else:
                     cmd += ["-font", tmp, "label:AVé"]
