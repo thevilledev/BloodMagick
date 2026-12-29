@@ -70,7 +70,7 @@ priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
         }
     }
     for key in ["clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end",
-                "stroke-dasharray", "mix-blend-mode", "fill", "stroke", "color", "stop-color"] {
+                "stroke-dasharray", "mix-blend-mode", "fill", "stroke", "color", "stop-color", "display"] {
         if props.get_cloned(key) is .Some(value) {
             if std.text.ascii_lower_str(value).ends_with("!important") {
                 props.insert(key.clone(), value[0..value.len() - 10].trim().clone())
@@ -111,14 +111,16 @@ pub fn check_svg(data: [u8]) fails { Stop } {
                 style = el == "style" && open
                 let parent = stack[stack.len() - 1]
                 let at = parent
+                let props = svg_attributes(token, buf)
+                let hidden = std.text.ascii_lower_str((props.get_cloned("display") ?? "").trim()) == "none"
                 let paint = el == "radialGradient" || el == "pattern" || el == "linearGradient"
-                let detached = paint || el == "defs" || el == "symbol" || el == "clipPath" || el == "mask" || el == "marker" || el == "filter"
+                let detached = hidden || paint || el == "defs" || el == "symbol" || el == "clipPath" || el == "mask" || el == "marker" || el == "filter"
                 let id = token.attr_qualified(buf, "id")
                 if detached || id.is_some() {
                     at = scopes.len()
                     scopes.push(SvgScope {})
                     if !detached { scopes[parent].children.push(at) }
-                    if id is .Some(a) {
+                    if id is .Some(a) && (!hidden || paint) {
                         let key = "#${a.value(buf)}"
                         ids.insert(if paint { "paint:$key" } else { key }, at)
                     }
@@ -138,7 +140,6 @@ pub fn check_svg(data: [u8]) fails { Stop } {
                     },
                     _ => {},
                 }
-                let props = svg_attributes(token, buf)
                 for (key, value) in props.entries() { svg_property(mut scopes[at], key, value) }
             },
             .EndTag => {

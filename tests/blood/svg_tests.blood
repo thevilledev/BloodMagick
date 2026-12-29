@@ -38,6 +38,16 @@ test "SVG honors inline overrides before following paint references" {
     }
 }
 
+test "SVG ignores display none without losing externally used descendants" {
+    provide { std.tasks.PoolTasks } {
+        let hidden = "<g display='none'><text id='t'>Hidden</text></g>"
+        assert svg_result("$hidden<rect width='8' height='8'/>") == ""
+        assert svg_result("<g style='display:none'><image/></g>") == ""
+        assert svg_result("$hidden<use href='#t'/>") == "SVG: <text> isn't supported"
+        assert svg_result("<g display='none' style='display:inline'><text>x</text></g>") == "SVG: <text> isn't supported"
+    }
+}
+
 test "SVG follows use references through groups and nested definitions" {
     provide { std.tasks.PoolTasks } {
         assert svg_result("<text>x</text>") == "SVG: <text> isn't supported"
