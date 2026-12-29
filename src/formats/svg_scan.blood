@@ -57,6 +57,18 @@ priv fn svg_property(mut scope: SvgScope, name: str, raw: str, hsl_color: bool) 
     }
 }
 
+/// Ignore invalid overrides just as the renderer does, but keep HSL for explicit refusal.
+priv fn svg_valid_override(key: str, value: str) -> bool {
+    if key != "fill" && key != "stroke" && key != "color" && key != "stop-color" { return true }
+    let lower = std.text.ascii_lower_str(value)
+    if lower == "inherit" || lower == "currentcolor" || svg_hsl(lower) { return true }
+    let span = svg.Span { start: 0, end: value.len() }
+    if key == "fill" || key == "stroke" {
+        return svg.parse_paint(std.bytes.of_str(value), span).is_some()
+    }
+    svg.parse_color(std.bytes.of_str(value), span).is_some()
+}
+
 /// Inline declarations override presentation attributes, regardless of XML attribute order.
 priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
     let props: Map<str, str> = Map.new()
@@ -79,6 +91,7 @@ priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
                 let value = if important { raw[0..bang].trim().clone() } else { raw.clone() }
                 if value.len() == 0 { continue }
                 let key = std.text.ascii_lower_str(part[0..c].trim())
+                if !svg_valid_override(key, value) { continue }
                 props.insert(key, value)
             }
         }

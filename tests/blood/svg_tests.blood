@@ -35,6 +35,9 @@ test "SVG honors inline overrides before following paint references" {
         assert svg_result("$defs<rect width='8' height='8' fill='url(#g)' style='fill:red'/>") == ""
         assert svg_result("$defs<rect style='fill:url(#g) ! important;fill:red'/>") == "SVG: <radialGradient> isn't supported"
         assert svg_result("$defs<rect style='fill:url(#g) !IMPORTANT;fill:red ! important'/>") == ""
+        assert svg_result("$defs<rect fill='url(#g)' style='fill:invalid'/>") == "SVG: <radialGradient> isn't supported"
+        assert svg_result("$defs<rect style='stroke:url(#g);stroke:bad !important'/>") == "SVG: <radialGradient> isn't supported"
+        assert svg_result("<rect fill='red' style='fill:hsl(20,50%,50%)'/>") == "SVG: hsl() isn't supported"
         assert svg_result("<path style='filter:url(#x);filter:none' stroke-dasharray='1'/>") == "SVG: stroke-dasharray isn't supported"
         assert svg_result("<path mask='url(#x)' style='mask:none'/>") == ""
     }
