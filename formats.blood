@@ -286,18 +286,18 @@ pub fn pnm_text(e: PnmError) -> str {
 
 /// Images that aren't files: `xc:`, `gradient:`, `label:` and so on.
 priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
+    match n.prefix {
+        "wizard" | "granite" | "netscape" | "inline" | "text" | "mpc" => { fail Stop.Say("'${n.prefix}:' isn't supported") },
+        "rose" | "logo" | "plasma" | "fractal" | "xc" | "canvas" | "null" | "hald" | "gradient" | "radial-gradient" | "pattern" | "label" | "caption" => {},
+        _ => { return .None },
+    }
     let z = size_of(s.size)?
     let w = if z.0 > 0 { z.0 } else { 1 }
     let h = if z.1 > 0 { z.1 } else { 1 }
     if !size_ok(w, h, 4) { fail Stop.Say("image size ${s.size} exceeds the size limit") }
     s.limits.check_image(w, h, 4)?
-    let is_made = match n.prefix {
-        "rose" | "logo" | "plasma" | "fractal" | "xc" | "canvas" | "null" | "hald" | "gradient" | "radial-gradient" | "pattern" | "label" | "caption" => true,
-        _ => false,
-    }
-    if is_made { s.limits.check_coder(n.prefix, "read")? }
+    s.limits.check_coder(n.prefix, "read")?
     match n.prefix {
-        "wizard" | "granite" | "netscape" | "inline" | "text" | "mpc" => { fail Stop.Say("'${n.prefix}:' isn't supported") },
         "rose" => .Some(builtin_rose()),
         "logo" => .Some(builtin_logo()),
         "plasma" | "fractal" => .Some(builtin_plasma(n.path, if z.0 > 0 { w } else { 100 }, if z.1 > 0 { h } else { 100 }, s.seed)?),
