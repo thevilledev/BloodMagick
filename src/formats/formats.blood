@@ -263,15 +263,23 @@ priv fn decode_svg(d: [u8], s: Settings) -> Image needs { std.tasks.Tasks } fail
     let w = z.0
     let h = z.1
     if w == 0 && h == 0 && s.density_x > 0.0 {
-        let v = svg.probe_svg_viewport(d, 0, 0) catch { e => { fail Stop.Say("SVG: ${svg.error_message(e)}") } }
+        let v = incantation.svg.probe_svg_viewport(d, 0, 0) catch { e => { fail Stop.Say("SVG: ${incantation.svg.error_message(e)}") } }
         w = std.f64.ceil(v.width.to_f64() * s.density_x / 96.0).to_u64()
         h = std.f64.ceil(v.height.to_f64() * s.density_x / 96.0).to_u64()
     }
-    let vp = svg.probe_svg_viewport(d, w, h) catch { e => { fail Stop.Say("SVG: ${svg.error_message(e)}") } }
+    let vp = incantation.svg.probe_svg_viewport(d, w, h) catch { e => { fail Stop.Say("SVG: ${incantation.svg.error_message(e)}") } }
     let cw = if w > 0 { w } else { vp.width }
     let ch = if h > 0 { h } else { vp.height }
     if cw > 0 && ch > 0 { s.limits.check_image(cw, ch, 4)? }
-    let r = svg.render(d, w, h) catch { e => { fail Stop.Say("SVG: ${svg.error_message(e)}") } }
+    let options = incantation.svg.Options {
+        max_pixels: s.limits.area
+        max_layer_bytes: std.num.min(s.limits.ram_ceiling(), 536_870_912)
+        time_ns: s.limits.time_ns
+    }
+    let r = incantation.svg.render_with(d, w, h, options) catch {
+        incantation.paint.Error.LimitExceeded => { fail Stop.Say("SVG: XML, rendering work, memory or time limit exceeded") },
+        e => { fail Stop.Say("SVG: ${incantation.svg.error_message(e)}") },
+    }
     let img = from_rgba8(r.pixels, r.width, r.height, false, true)
     blend_over(mut img, s.background)
     if s.background.a >= FULL { img.drop_alpha() }
@@ -329,7 +337,7 @@ priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std
                 text = s.limits.read_at_file(text)?
             }
             let f = find_font(s.style.font, s.limits)?
-            .Some(label(f, text, s.style, z.0, z.1, n.prefix == "caption", s.define("bloodmagick:fixed-size") == "1", s.background))
+            .Some(label(f, text, s.style, z.0, z.1, n.prefix == "caption", s.define("bloodmagick:fixed-size") == "1", s.background)?)
         },
         _ => .None,
     }

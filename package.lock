@@ -4,6 +4,7 @@ Lock {
       name: "color"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
       commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
       hash: "blake3:4e9d1afb0cf5799e6a700e3724412e211031b3ce37aa2a5ae4a3024f2fbf1aea"
       path: "pkg/color"
@@ -27,6 +28,15 @@ Lock {
       path: "pkg/deflate"
     }
     LockedDep {
+      name: "incantation.font"
+      url: "https://github.com/thevilledev/blood-incantation.git"
+      version: "0.2.0"
+      commit: "293cc3e7b4d6ae4d0de376b9b1bf1ede87a87ff5"
+      hash: "blake3:b04748558ec5382813206a3b72785c2236c749ca57fc999453e0968690b400db"
+      path: "pkg/font"
+      deps: ["incantation.paint"]
+    }
+    LockedDep {
       name: "incantation.icc"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.1.0"
@@ -44,14 +54,21 @@ Lock {
       caps: [.Scheduler]
     }
     LockedDep {
-      name: "svg"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:45277e5ba294bd0140a07bb9bdaef091de3788e51bb379673c4f806debc62db7"
+      name: "incantation.paint"
+      url: "https://github.com/thevilledev/blood-incantation.git"
+      version: "0.2.0"
+      commit: "293cc3e7b4d6ae4d0de376b9b1bf1ede87a87ff5"
+      hash: "blake3:e4d92ca77d814ad86339e018d2f97f1f1f2de5f27103113a3518bf53ad8c1614"
+      path: "pkg/paint"
+    }
+    LockedDep {
+      name: "incantation.svg"
+      url: "https://github.com/thevilledev/blood-incantation.git"
+      version: "0.2.0"
+      commit: "293cc3e7b4d6ae4d0de376b9b1bf1ede87a87ff5"
+      hash: "blake3:ac2dda6b36de8c50bd908c2156bde8744abf0a38781d570aa04b8445680c8147"
       path: "pkg/svg"
-      deps: ["color", "xml"]
+      deps: ["color", "incantation.paint", "xml"]
     }
     LockedDep {
       name: "xml"

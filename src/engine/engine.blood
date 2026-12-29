@@ -1079,7 +1079,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
             let indirect: Option<str> = if second.starts_with("@") && second.len() > 1 { s.limits.read_at_text(second)? } else { .None }
             let label = indirect ?? format_text(second, img, index, count)
             let f = find_font(s.style.font, s.limits)?
-            annotate(mut img, f, label, s.style, g.x ?? 0.0, g.y ?? 0.0, g.w ?? 0.0, g.h ?? g.w ?? 0.0)
+            annotate(mut img, f, label, s.style, g.x ?? 0.0, g.y ?? 0.0, g.w ?? 0.0, g.h ?? g.w ?? 0.0)?
             if label.trim().len() > 0 { img.meta.alpha_on = true }
         },
         "draw" => {
@@ -1495,7 +1495,7 @@ priv fn vignette(src: Image, radius: f64, sigma: f64, x: Option<f64>, y: Option<
     let mx = x ?? w * 0.1
     let my = y ?? h * 0.1
     let mask = Image.blank(src.w, src.h, 1, false, 8)
-    let o = Outline.new()
+    let o = incantation.paint.Outline.new()
     o.arc(w / 2.0, h / 2.0, std.num.max(w / 2.0 - mx, 1.0), std.num.max(h / 2.0 - my, 1.0), 0.0, 360.0, 1.0, false)
     o.close()
     paint_cover(mut mask, fill_cover(o, false, src.w, src.h, true), WHITE)

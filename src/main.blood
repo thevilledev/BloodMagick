@@ -387,7 +387,7 @@ priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     if cols == 0 && rows == 0 { rows = std.num.max(std.f64.floor(std.f64.sqrt(n.to_f64())).to_u64(), 1) }
     if cols == 0 { cols = (n + rows - 1) / rows }
     if rows == 0 { rows = (n + cols - 1) / cols }
-    let fonts: Option<Font> = if labelled || title.len() > 0 { .Some(find_font(e.st.style.font, e.st.limits)?) } else { .None }
+    let fonts: Option<incantation.font.Font> = if labelled || title.len() > 0 { .Some(find_font(e.st.style.font, e.st.limits)?) } else { .None }
     let text_h: u64 = if labelled && fonts is .Some(f) { std.f64.ceil(line_height(f, e.st.style)).to_u64() + 4 } else { 0 }
     let title_style = copy_style(e.st.style)
     title_style.size = e.st.style.size * 2.0
@@ -411,7 +411,7 @@ priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
         for r in 0..used_rows { full_h += tall[r] + gy * 2 + text_h }
         let page = solid(full_w, full_h, e.st.background)
         page.depth = 8
-        if title.len() > 0 && fonts is .Some(f) { title_style.gravity = .North; annotate(mut page, f, title, title_style, 0.0, 0.0, 0.0, 0.0) }
+        if title.len() > 0 && fonts is .Some(f) { title_style.gravity = .North; annotate(mut page, f, title, title_style, 0.0, 0.0, 0.0, 0.0)? }
         for k in 0..here {
             let c = cells[at + k]
             let cw = wide[k % cols]
@@ -430,7 +430,7 @@ priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
                     let s = copy_style(e.st.style)
                     s.gravity = .Undefined
                     s.align = 1
-                    annotate(mut page, f, l, s, x0.to_f64() + cw.to_f64() / 2.0, (y0 + ch).to_f64() + std.f64.ceil(f.ascent * s.em()) + 2.0, 0.0, 0.0)
+                    annotate(mut page, f, l, s, x0.to_f64() + cw.to_f64() / 2.0, (y0 + ch).to_f64() + std.f64.ceil(f.ascent * s.em()) + 2.0, 0.0, 0.0)?
                 }
             }
         }

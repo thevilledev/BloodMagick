@@ -30,6 +30,15 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood build bloodmagick.main -o build/bloodmagick
+      - name: Fetch pinned SVG tests and fonts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: linebender/resvg-test-suite
+          ref: d8e064337faf01bc5a9579187a56dbdbe3eacc72
+          path: .blood/resvg
+          persist-credentials: false
+      - name: Test SVG and font decoders against mutations and cuts
+        run: python3 tests/compat/fuzz_svg.py build/bloodmagick .blood/resvg
       - name: Install patchelf
         run: sudo apt-get update && sudo apt-get install -y patchelf
       - name: Build and test C FFI library
