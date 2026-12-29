@@ -55,6 +55,7 @@ test "SVG tracks inherited HSL for currentColor on used gradient stops" {
         let shape = "<rect width='8' height='8' fill='url(#g)'/>"
         let stop = "<stop stop-color='currentColor'/>"
         assert svg_result("$start$stop$end$shape") == "SVG: hsl() isn't supported"
+        assert svg_result("$start<stop display='none' stop-color='hsl(0,50%,50%)'/>$end$shape") == "SVG: hsl() isn't supported"
         assert svg_result("$start$stop$end<rect width='8' height='8'/>") == ""
         assert svg_result("$start<stop style='color:red;stop-color:currentColor'/>$end$shape") == ""
     }

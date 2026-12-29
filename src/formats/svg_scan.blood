@@ -121,7 +121,8 @@ pub fn check_svg(data: [u8]) fails { Stop } {
                     "" | "inherit" | "currentcolor" | "unset" => inherited_hsl,
                     _ => svg_hsl(color),
                 }
-                let hidden = std.text.ascii_lower_str((props.get_cloned("display") ?? "").trim()) == "none"
+                // Stops contribute to paint even when not displayed as graphics.
+                let hidden = el != "stop" && std.text.ascii_lower_str((props.get_cloned("display") ?? "").trim()) == "none"
                 let paint = el == "radialGradient" || el == "pattern" || el == "linearGradient"
                 let detached = hidden || paint || el == "defs" || el == "symbol" || el == "clipPath" || el == "mask" || el == "marker" || el == "filter"
                 let id = token.attr_qualified(buf, "id")
