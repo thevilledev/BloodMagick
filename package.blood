@@ -4,9 +4,9 @@ Package {
     entry: "bloodmagick.main"
     deps: [
         Dep { name: "image", source: .Blood },
-        Dep { name: "incantation.paint", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "293cc3e7b4d6ae4d0de376b9b1bf1ede87a87ff5", path: "pkg/paint" }, caps: [] },
-        Dep { name: "incantation.font", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "293cc3e7b4d6ae4d0de376b9b1bf1ede87a87ff5", path: "pkg/font" }, caps: [] },
-        Dep { name: "incantation.svg", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "293cc3e7b4d6ae4d0de376b9b1bf1ede87a87ff5", path: "pkg/svg" }, caps: [] },
+        Dep { name: "incantation.paint", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "95b29231e8bb646730c864d1f4343d481ca2d9d5", path: "pkg/paint" }, caps: [] },
+        Dep { name: "incantation.font", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "95b29231e8bb646730c864d1f4343d481ca2d9d5", path: "pkg/font" }, caps: [] },
+        Dep { name: "incantation.svg", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "95b29231e8bb646730c864d1f4343d481ca2d9d5", path: "pkg/svg" }, caps: [] },
         Dep { name: "xml", source: .Blood },
         Dep { name: "incantation.deflate", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", tag: "v0.1.1", path: "pkg/deflate" } },
         Dep { name: "incantation.jpeg", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "622396fc21560397f68e53954e755a32f54d70dd", path: "pkg/jpeg" }, caps: [.Scheduler] },
