@@ -494,12 +494,14 @@ pub fn all_fonts() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// Finds a font by file or by name: `DejaVu-Sans-Bold` finds `DejaVuSans-Bold.ttf`.
-pub fn find_font(name: str) -> Font needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+pub fn find_font(name: str, limits: Limits) -> Font needs { std.sys.Fs, std.sys.Env } fails { Stop } {
     let direct = if name.starts_with("@") { name[1..name.len()].clone() } else { name.clone() }
     if direct.len() > 0 && (direct.contains("/") || direct.contains(".")) {
-        let d = std.sys.Fs.read(direct) catch { _ => { fail Stop.Say("unable to read font '$name'") } }
+        if name.starts_with("@") { limits.check_indirect(name)? }
+        let d = limits.read_file(direct)?
         return load_font(d)?
     }
+    // Both lookups below use only installed font directories, never caller paths.
     let files = all_fonts()
     let want = plain_name(direct)
     let tries: Vec<str> = []

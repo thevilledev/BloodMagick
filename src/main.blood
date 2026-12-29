@@ -339,7 +339,7 @@ priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     if cols == 0 && rows == 0 { rows = std.num.max(std.f64.floor(std.f64.sqrt(n.to_f64())).to_u64(), 1) }
     if cols == 0 { cols = (n + rows - 1) / rows }
     if rows == 0 { rows = (n + cols - 1) / cols }
-    let fonts: Option<Font> = if labelled || title.len() > 0 { .Some(find_font(e.st.style.font)?) } else { .None }
+    let fonts: Option<Font> = if labelled || title.len() > 0 { .Some(find_font(e.st.style.font, e.st.limits)?) } else { .None }
     let text_h: u64 = if labelled && fonts is .Some(f) { std.f64.ceil(line_height(f, e.st.style)).to_u64() + 4 } else { 0 }
     let title_style = copy_style(e.st.style)
     title_style.size = e.st.style.size * 2.0

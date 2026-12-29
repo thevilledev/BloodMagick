@@ -7,12 +7,15 @@ Each line below is a shell command run in a fresh copy of the same folder with e
 `magick`. The output, exit code and list of files must match.
 """
 import argparse
+import ctypes
+import ctypes.util
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite  # noqa: E402
@@ -329,6 +332,73 @@ def check_resource_limits(prog, base_dir):
     return bad
 
 
+def check_paths(prog, reference, root):
+    base = Path(root)
+    private = base / "private"
+    private.mkdir()
+    shutil.copy(base / "A.png", private / "in.png")
+    (base / "alias.png").symlink_to("private/in.png")
+    (base / "draw").write_text("rectangle 1,1 5,5\n")
+    (base / "list").write_text("A.png\n")
+    font = subprocess.check_output(["fc-match", "-f", "%{file}", "DejaVu Sans"], text=True)
+    shutil.copy(font, base / "f.ttf")
+    cms = ctypes.CDLL(ctypes.util.find_library("lcms2"))
+    cms.cmsCreate_sRGBProfile.restype = ctypes.c_void_p
+    profile = ctypes.c_void_p(cms.cmsCreate_sRGBProfile())
+    assert cms.cmsSaveProfileToFile(profile, os.fsencode(base / "s.icc"))
+    cms.cmsCloseProfile(profile)
+    cases = [
+        ("@*", ["-font", "./f.ttf", "label:@notimage.txt"]),
+        ("@*", ["-size", "100x40", "-font", "./f.ttf", "caption:@notimage.txt"]),
+        ("@*", ["A.png", "-draw", "@draw"]),
+        ("*draw", ["A.png", "-draw", "@draw"]),
+        ("@*", ["A.png", "-font", "./f.ttf", "-annotate", "+5+30", "@notimage.txt"]),
+        ("*in.png", ["A.png", "-draw", "image over 0,0 0,0 'private/in.png'"]),
+        ("*.ttf", ["-font", "./f.ttf", "label:Hello"]),
+        ("*.ttf", ["A.png", "-draw", "font './f.ttf' text 5,30 'Hello'"]),
+        ("*.icc", ["A.png", "-profile", "s.icc"]),
+        (f"{private}/*", ["private/in.png"]),
+        (f"{private}/*", ["alias.png"]),
+        (f"{base}/out/*", ["A.png"]),
+        ("@*", ["@list"]),
+    ]
+    failures = 0
+    env = {**os.environ, "MAGICK_CONFIGURE_PATH": root}
+    policy = base / "policy.xml"
+    for pattern, args in cases:
+        for deny in (True, False):
+            policy.write_text(f'<policymap><policy domain="path" rights="none" pattern="{pattern if deny else "unrelated"}"/></policymap>')
+            for tool in (reference, prog):
+                dest = base / "out/test.png"
+                dest.unlink(missing_ok=True)
+                r = subprocess.run([tool, *args, "out/test.png"], cwd=root, env=env,
+                                   capture_output=True, text=True, timeout=20)
+                # IM rejects denied lists as "no decode delegate" instead of a policy error.
+                message = "no decode delegate" if tool == reference and args == ["@list"] else "not authorized"
+                ok = (r.returncode == 1 and not dest.exists() and message in r.stderr
+                      if deny else r.returncode == 0 and dest.exists())
+                if not ok:
+                    print("path policy:", tool, pattern, args, deny, r.returncode, dest.exists(), r.stderr[:250])
+                    failures += 1
+    policy.write_text(f'<policymap><policy domain="path" rights="none" pattern="{private}/*"/></policymap>')
+    for args in (["mogrify", "-path", "out", "alias.png"], ["montage", "alias.png", "out/tool.png"],
+                 ["composite", "alias.png", "A.png", "out/tool.png"], ["compare", "A.png", "alias.png", "out/tool.png"],
+                 ["identify", "alias.png"]):
+        r = subprocess.run([prog, *args], cwd=root, env=env, capture_output=True, text=True, timeout=20)
+        if r.returncode != 1 or "not authorized" not in r.stderr or any((base / "out" / f).exists() for f in ("alias.png", "tool.png")):
+            print("path policy:", args, r.stderr)
+            failures += 1
+    policy.unlink()
+    for text, name in (("@notimage.txt", "indirect"), ("hello", "literal")):
+        subprocess.run([prog, "A.png", "-font", "./f.ttf", "-annotate", "+5+30", text, name + ".rgba"],
+                       cwd=root, env=env, check=True, timeout=20)
+    if (base / "indirect.rgba").read_bytes() != (base / "literal.rgba").read_bytes():
+        print("annotation did not use file contents")
+        failures += 1
+    print(f"Path policy: {len(cases)} denied/allowed pairs, 5 tools, annotation: {failures} failures")
+    return failures
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--reference", required=True)
@@ -364,6 +434,8 @@ def main():
                 print(f"--- {case}\n  reference ({seen[0][1]}): {seen[0][0].strip()[:700]}\n  ours ({seen[1][1]}): {seen[1][0].strip()[:700]}")
         if not a.only or "limit" in a.only:
             bad += check_resource_limits(os.path.abspath(a.bloodmagick), top + "/base")
+        if not a.only or "policy" in a.only:
+            bad += check_paths(os.path.abspath(a.bloodmagick), os.path.abspath(a.reference), top + "/base")
     print(f"\n{good} of {good + bad + known} commands behave alike, {known} differ in known ways, {bad} otherwise")
     return 1 if bad else 0
 

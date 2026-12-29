@@ -51,9 +51,11 @@ test "parse_policy_xml parses resource, coder, and path domains and rejects malf
     assert svg_blocked
     // PNG is allowed.
     lim.check_coder("png", "read")?
-    let etc_blocked = try { lim.check_path("/etc/passwd", "read")?; false } catch { Stop.Say(_) => true }
-    assert etc_blocked
-    lim.check_path("/tmp/ok.png", "read")?
+    provide { std.sys.Host } {
+        let etc_blocked = try { lim.check_path("/etc/passwd", "read")?; false } catch { Stop.Say(_) => true }
+        assert etc_blocked
+        lim.check_path("/tmp/ok.png", "read")?
+    }
 
     // Malformed XML must fail, never be ignored.
     let malformed = try { let _ = parse_policy_xml("<policymap><policy domain=\"coder\"</policymap>", "bad.xml")?; false } catch { Stop.Say(_) => true }

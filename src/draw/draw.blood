@@ -383,7 +383,7 @@ pub fn Drawing.new(text: str, s: Style) -> Drawing {
     Drawing { words: tokens(text), at: Words {}, s: copy_style(s), m: IDENTITY, stack: [], font: .None, font_name: "" }
 }
 
-pub fn Drawing.run(mut d: Drawing, mut img: Image) -> Option<Placed> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
+pub fn Drawing.run(mut d: Drawing, mut img: Image, limits: Limits) -> Option<Placed> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
     while d.at.at < d.words.len() {
         let op = std.text.ascii_lower_str(bare(d.words, mut d.at)?)
         let scale = std.f64.sqrt((d.m[0] * d.m[3] - d.m[1] * d.m[2]).abs())
@@ -497,7 +497,7 @@ pub fn Drawing.run(mut d: Drawing, mut img: Image) -> Option<Placed> needs { std
                 let y = num(d.words, mut d.at)?
                 let t = bare(d.words, mut d.at)?
                 if d.font.is_none() || d.font_name != d.s.font {
-                    d.font = .Some(find_font(d.s.font)?)
+                    d.font = .Some(find_font(d.s.font, limits)?)
                     d.font_name = d.s.font.clone()
                 }
                 if d.font is .Some(f) {
