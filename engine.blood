@@ -675,11 +675,20 @@ pub fn Engine.load(mut e: Engine, arg: str) needs { std.tasks.Tasks, std.sys.Fs,
         e.images.push(out_tile)
         return
     }
-    let loaded = read_images(arg, e.st)?
+    let load_st = e.st.clone()
+    let used = e.live_bytes()
+    let ceil = load_st.limits.ram_ceiling()
+    if used >= ceil { fail Stop.Say("memory limit exceeded (${used} bytes live, limit ${ceil} bytes)") }
+    if used > 0 {
+        let rem = ceil - used
+        load_st.limits.memory = rem
+        load_st.limits.map = 0
+    }
+    let loaded = read_images(arg, load_st)?
     e.st.limits.check_list_length(e.images.len() + loaded.len())?
     let add_bytes: u64 = 0
     for i in loaded { add_bytes += image_bytes(i) }
-    e.st.limits.check_total_bytes(e.live_bytes() + add_bytes)?
+    e.st.limits.check_total_bytes(used + add_bytes)?
     let before = e.images.len()
     for i in move loaded { e.images.push(i) }
     // A lone selection such as `a.gif[3]` keeps its number.

@@ -132,6 +132,14 @@ pub fn decode_tiff(d: [u8], lim: Limits = .{}) -> Vec<Image> fails { Stop } {
             let halves: u64 = if size == 8 { 2 } else { 1 }
             tags.insert(id, values(d, big, Tag { kind: if size == 8 { 4 } else { kind }, count: count * halves, at: place })?)
         }
+        let pw = one(tags, 256, 0)
+        let ph = one(tags, 257, 0)
+        let psamples = std.num.max(one(tags, 277, 1), 1)
+        if pw > 0 && ph > 0 {
+            let est_ch = if psamples <= 4 { psamples } else { 4 }
+            lim.check_image(pw, ph, est_ch)?
+            lim.check_total_bytes(total_bytes + pw * ph * est_ch * 4)?
+        }
         let page = tiff_page(d, big, tags, lim)?
         total_bytes += image_bytes(page)
         lim.check_total_bytes(total_bytes)?

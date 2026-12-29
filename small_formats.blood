@@ -115,6 +115,19 @@ pub fn decode_ico(d: [u8], lim: Limits = .{}) -> Vec<Image> needs { std.tasks.Ta
         let at = le32(d, e + 12)
         if at + len > d.len() || len < 40 { fail Stop.Say("corrupt ICO image") }
         let b = d[at..at + len]
+        if b[0] == 0x89 && b.len() >= 24 {
+            let pw = (b[16].to_u64() << 24) | (b[17].to_u64() << 16) | (b[18].to_u64() << 8) | b[19].to_u64()
+            let ph = (b[20].to_u64() << 24) | (b[21].to_u64() << 16) | (b[22].to_u64() << 8) | b[23].to_u64()
+            lim.check_image(pw, ph, 4)?
+            lim.check_total_bytes(total_bytes + pw * ph * 16)?
+        } else if b[0] != 0x89 {
+            let pw = le32(b, 4)
+            let ph = le32(b, 8) / 2
+            if pw > 0 && ph > 0 && pw <= 1024 && ph <= 1024 {
+                lim.check_image(pw, ph, 4)?
+                lim.check_total_bytes(total_bytes + pw * ph * 16)?
+            }
+        }
         let img = if b[0] == 0x89 { decode_png(b, lim)? } else { decode_icon_bitmap(b, lim)? }
         total_bytes += image_bytes(img)
         lim.check_total_bytes(total_bytes)?

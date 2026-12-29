@@ -291,6 +291,11 @@ priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std
     let h = if z.1 > 0 { z.1 } else { 1 }
     if !size_ok(w, h, 4) { fail Stop.Say("image size ${s.size} exceeds the size limit") }
     s.limits.check_image(w, h, 4)?
+    let is_made = match n.prefix {
+        "rose" | "logo" | "plasma" | "fractal" | "xc" | "canvas" | "null" | "hald" | "gradient" | "radial-gradient" | "pattern" | "label" | "caption" => true,
+        _ => false,
+    }
+    if is_made { s.limits.check_coder(n.prefix, "read")? }
     match n.prefix {
         "wizard" | "granite" | "netscape" | "inline" | "text" | "mpc" => { fail Stop.Say("'${n.prefix}:' isn't supported") },
         "rose" => .Some(builtin_rose()),
@@ -320,7 +325,9 @@ priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std
         "label" | "caption" => {
             let text = unescape(n.path)
             if text.starts_with("@") {
-                text = std.sys.Fs.read_text(text[1..text.len()].clone()) catch { _ => { fail Stop.Say("unable to read '${n.path}'") } }
+                let p = text[1..text.len()].clone()
+                s.limits.check_path(p, "read")?
+                text = std.sys.Fs.read_text(p) catch { _ => { fail Stop.Say("unable to read '${n.path}'") } }
                 if text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
             }
             let f = find_font(s.style.font)?
@@ -427,7 +434,9 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
         return [img]
     }
     if arg.starts_with("@") {
-        let list = std.sys.Fs.read_text(arg[1..arg.len()].clone()) catch { _ => { fail Stop.Say("unable to open '$arg'") } }
+        let p = arg[1..arg.len()].clone()
+        s.limits.check_path(p, "read")?
+        let list = std.sys.Fs.read_text(p) catch { _ => { fail Stop.Say("unable to open '$arg'") } }
         let out: Vec<Image> = []
         for line in list.split("\n") {
             for w in line.split(" ") { if w.trim().len() > 0 { for i in move read_images(w.trim().clone(), s)? { out.push(i) } } }
@@ -720,10 +729,11 @@ pub fn write_images(list: Vec<Image>, arg: str, s: Settings) needs { std.tasks.T
         if can_write(f) { f } else if ext.len() > 0 { fail Stop.Say("no encode delegate for this image format '${std.text.ascii_upper_str(ext)}'") } else { "png" }
     }
     let out_path = if n.path.len() == 0 { "-" } else { n.path }
-    if out_path != "-" { s.limits.check_path(out_path, "write")? }
     // `histogram:info:-` is how people ask for the text alone.
     if kind == "histogram" && out_path.starts_with("info:") { out_path = if out_path.len() > 5 { out_path[5..out_path.len()].clone() } else { "-" } }
     if kind == "info" || kind == "json" || kind == "histogram" {
+        s.limits.check_coder(kind, "write")?
+        if out_path != "-" { s.limits.check_path(out_path, "write")? }
         let text = ""
         for i in 0..list.len() {
             text.push(if s.format.len() > 0 && !(kind == "histogram" && s.format == "%c") { format_text(s.format, list[i], i, list.len()) } else if kind == "json" { json_info(list[i]) } else if kind == "histogram" || s.verbose { if kind == "histogram" { histogram_text(list[i]) } else { verbose_info(list[i], false) } } else { short_info(list[i], list.len() > 1, i + 1 == list.len()) })
@@ -733,10 +743,16 @@ pub fn write_images(list: Vec<Image>, arg: str, s: Settings) needs { std.tasks.T
     }
     let many = list.len() > 1 && (!holds_many(kind) || !s.adjoin || out_path.contains("%"))
     if !many {
-        put_file(if out_path.contains("%") { scene_name(out_path, list[0].meta.scene + s.scene, false) } else { out_path }, encode(kind, list, s)?)?
+        let dest = if out_path.contains("%") { scene_name(out_path, list[0].meta.scene + s.scene, false) } else { out_path }
+        if dest != "-" { s.limits.check_path(dest, "write")? }
+        put_file(dest, encode(kind, list, s)?)?
         return
     }
-    for i in 0..list.len() { put_file(scene_name(out_path, list[0].meta.scene + i + s.scene, true), encode(kind, [list[i].clone()], s)?)? }
+    for i in 0..list.len() {
+        let dest = scene_name(out_path, list[0].meta.scene + i + s.scene, true)
+        if dest != "-" { s.limits.check_path(dest, "write")? }
+        put_file(dest, encode(kind, [list[i].clone()], s)?)?
+    }
 }
 
 /// Formats that ImageMagick knows and this program can't write. A name that ends in one must not be
