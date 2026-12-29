@@ -202,8 +202,32 @@ priv fn pattern(name: str, w: u64, h: u64) -> Image fails { Stop } {
     img
 }
 
+priv fn has_styles(d: [u8]) -> bool {
+    std.bytes.find(d, 0, d.len(), b"switch") < d.len() ||
+    std.bytes.find(d, 0, d.len(), b"systemLanguage") < d.len() ||
+    std.bytes.find(d, 0, d.len(), b"requiredFeatures") < d.len() ||
+    std.bytes.find(d, 0, d.len(), b"requiredExtensions") < d.len() ||
+    std.bytes.find(d, 0, d.len(), b"<style") < d.len() || std.bytes.find(d, 0, d.len(), b":style") < d.len()
+}
+
+priv fn style_svg(d: [u8], s: Settings) -> Vec<u8> fails { Stop } {
+    s.limits.check_coder("SVG", "read")?
+    let _ = svg_size(d, s)?
+    incantation.svg.apply_styles(d, incantation.svg.Options {
+        max_layer_bytes: s.limits.ram_ceiling(), time_ns: s.limits.time_ns,
+    }) catch {
+        incantation.svg.StyleError.Unsupported(what) => { fail Stop.Say("SVG: $what isn't supported") },
+        incantation.svg.StyleError.Limit => { fail Stop.Say("SVG: stylesheet exceeds resource limit") },
+        incantation.svg.StyleError.Invalid => { fail Stop.Say("SVG: invalid stylesheet or XML") },
+    }
+}
+
 /// Turns the bytes of a file into images.
 pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+    if sniff(d) == "SVG" && has_styles(d) && s.define("svg:unsupported") != "ignore" {
+        let doc = style_svg(d, s)?
+        return decode_prepared(doc, prefix, s, incantation.svg.TextPaths.new(), false)?
+    }
     decode_prepared(d, prefix, s, incantation.svg.TextPaths.new(), false)?
 }
 
@@ -285,7 +309,8 @@ priv fn decode_svg(d: [u8], s: Settings, move text: incantation.svg.TextPaths, c
         max_layer_bytes: std.num.min(s.limits.ram_ceiling(), 536_870_912)
         time_ns: s.limits.time_ns
     }
-    let r = incantation.svg.render_text(d, w, h, options, move text) catch {
+    let images = svg_images(d, s.limits, options)?
+    let r = incantation.svg.render_assets(d, w, h, options, move text, move images) catch {
         incantation.paint.Error.LimitExceeded => { fail Stop.Say("SVG: XML, rendering work, memory or time limit exceeded") },
         e => { fail Stop.Say("SVG: ${incantation.svg.error_message(e)}") },
     }
@@ -472,6 +497,10 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
     } else {
         s.limits.read_file(n.path)?
     }
+    let original_size = bytes.len()
+    if sniff(bytes) == "SVG" && has_styles(bytes) && s.define("svg:unsupported") != "ignore" {
+        bytes = style_svg(bytes, s)?
+    }
     let text = incantation.svg.TextPaths.new()
     let checked = false
     if sniff(bytes) == "SVG" && s.define("svg:unsupported") != "ignore" &&
@@ -485,6 +514,7 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
     }
     let all = decode_prepared(bytes, n.prefix, s, move text, checked) catch { Stop.Say(t) => { fail Stop.Say("$t '${n.path}'") } }
     for k in 0..all.len() {
+        all[k].meta.bytes = original_size
         all[k].meta.file = n.path.clone()
         all[k].meta.scene = k
         if all[k].meta.incomplete && !s.quiet {

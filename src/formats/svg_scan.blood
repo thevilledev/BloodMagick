@@ -33,35 +33,31 @@ priv fn css_text(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-priv fn svg_hsl(lower: str) -> bool {
-    lower.contains("hsl(") || lower.contains("hsla(")
-}
-
-priv fn svg_property(mut scope: SvgScope, name: str, raw: str, hsl_color: bool) {
+priv fn svg_property(mut scope: SvgScope, name: str, raw: str) {
     if scope.feature.len() > 0 && name != "clip-path" { return }
     let v = raw.trim()
     let lower = std.text.ascii_lower_str(v)
     if lower == "" || lower == "none" || lower == "inherit" { return }
-    if name == "mix-blend-mode" && lower == "normal" { return }
+    if name == "clip" && lower != "auto" { scope.feature = "clip"; return }
+    if name == "mix-blend-mode" && incantation.svg.blend_mode(v).is_some() { return }
     match name {
-        "clip-path" | "mask" => {
+        "filter" | "clip-path" | "mask" | "marker" | "marker-start" | "marker-mid" | "marker-end" => {
             // Only local, single references are supported. Match the renderer's
             // URL parsing and follow the definition even when it occurs later.
             let span = incantation.svg.Span { start: 0, end: v.len() }
             if v.ends_with(")") && incantation.svg.parse_paint(std.bytes.of_str(v), span) is .Some(.Url(id)) {
                 if v.is_char_boundary(id.start) && v.is_char_boundary(id.end) {
                     let key = v[id.start..id.end]
-                    scope.refs.push("$name:#$key")
+                    scope.refs.push(if name.starts_with("marker") { "marker:#$key" } else { "$name:#$key" })
                     return
                 }
             }
             scope.feature = name.clone()
             if name == "clip-path" { scope.clip_feature = name.clone() }
         },
-        "filter" | "marker" | "marker-start" | "marker-mid" | "marker-end"
-        | "stroke-dasharray" | "mix-blend-mode" => { scope.feature = name.clone() },
+        "mix-blend-mode" => { scope.feature = name.clone() },
         "fill" | "stroke" | "url:fill" | "url:stroke" | "color" | "stop-color" => {
-            if svg_hsl(lower) || (lower == "currentcolor" && hsl_color) { scope.feature = "hsl()" }
+            if lower == "context-fill" || lower == "context-stroke" || lower.contains("icc-color(") { scope.feature = lower.clone() }
             if name != "color" && name != "stop-color" && lower.starts_with("url(") {
                 let end = v.find(")") ?? v.len()
                 let id = v[4..end].trim()
@@ -75,11 +71,11 @@ priv fn svg_property(mut scope: SvgScope, name: str, raw: str, hsl_color: bool) 
     }
 }
 
-/// Ignore invalid overrides just as the renderer does, but keep HSL for explicit refusal.
+/// Ignore invalid overrides just as the renderer does.
 priv fn svg_valid_override(key: str, value: str) -> bool {
     if key != "fill" && key != "stroke" && key != "color" && key != "stop-color" { return true }
     let lower = std.text.ascii_lower_str(value)
-    if lower == "inherit" || lower == "currentcolor" || svg_hsl(lower) { return true }
+    if lower == "inherit" || lower == "currentcolor" { return true }
     let span = incantation.svg.Span { start: 0, end: value.len() }
     if key == "fill" || key == "stroke" {
         return incantation.svg.parse_paint(std.bytes.of_str(value), span).is_some()
@@ -111,7 +107,7 @@ priv fn svg_css_fallback(raw: str) -> bool {
 /// Inline declarations override presentation attributes, regardless of XML attribute order.
 priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
     let props: Map<str, str> = Map.new()
-    for key in ["clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end",
+    for key in ["clip", "clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end",
                 "stroke-dasharray", "mix-blend-mode", "fill", "stroke", "color", "stop-color", "display"] {
         if token.attr_qualified(buf, key) is .Some(a) {
             props.insert(key.clone(), a.value(buf))
@@ -154,13 +150,14 @@ pub fn check_svg(data: [u8]) fails { Stop } {
 }
 
 priv fn scan_svg(data: [u8], allow_text: bool) -> bool fails { Stop } {
+    if std.bytes.find(data, 0, data.len, b"<!ENTITY") < data.len { fail Stop.Say("SVG: XML entity declarations aren't supported") }
     let needs_text = false
     let sc = xml.Scanner.new()
     sc.push(data)
     sc.finish()
     let scopes: Vec<SvgScope> = [.{}]
     let ids: Map<str, u64> = Map.new()
-    let stack: Vec<(u64, bool)> = [(0, false)]
+    let stack: Vec<u64> = [0]
     let skip: u64 = 0
     let style = false
     let elements: u64 = 0
@@ -184,15 +181,11 @@ priv fn scan_svg(data: [u8], allow_text: bool) -> bool fails { Stop } {
                     if open { skip = 1 }
                     continue
                 }
+                if el == "script" { fail Stop.Say("SVG: <script> isn't supported") }
                 style = el == "style" && open
-                let (parent, inherited_hsl) = stack[stack.len() - 1]
+                let parent = stack[stack.len() - 1]
                 let at = parent
                 let props = svg_attributes(token, buf)
-                let color = std.text.ascii_lower_str((props.get_cloned("color") ?? "").trim())
-                let hsl_color = match color {
-                    "" | "inherit" | "currentcolor" | "unset" => inherited_hsl,
-                    _ => svg_hsl(color),
-                }
                 // Stops contribute to paint even when not displayed as graphics.
                 let hidden = el != "stop" && el != "clipPath" && el != "mask" && std.text.ascii_lower_str((props.get_cloned("display") ?? "").trim()) == "none"
                 let paint = el == "radialGradient" || el == "pattern" || el == "linearGradient"
@@ -205,25 +198,50 @@ priv fn scan_svg(data: [u8], allow_text: bool) -> bool fails { Stop } {
                     if !detached { scopes[parent].children.push(at) }
                     if id is .Some(a) && (!hidden || paint) {
                         let key = "#${a.value(buf)}"
+                        if el == "filter" { ids.insert("filter:$key", at) }
+                        if el == "marker" { ids.insert("marker:$key", at) }
                         if el == "mask" { ids.insert("mask:$key", at) }
                         if el == "clipPath" { ids.insert("clip-path:$key", at) }
                         ids.insert(if paint { "paint:$key" } else { key }, at)
                     }
                 }
-                if open { stack.push((at, hsl_color)) }
+                if open { stack.push(at) }
+                if el.starts_with("fe") && el != "feGaussianBlur" && el != "feOffset" && el != "feMerge" &&
+                    el != "feMergeNode" && el != "feColorMatrix" && el != "feFlood" {
+                    scopes[at].feature = "<$el>"
+                }
+                if el == "filter" && token.attr(buf, "href").is_some() { scopes[at].feature = "filter href" }
+                if el.starts_with("fe") && (token.attr_qualified(buf, "x").is_some() || token.attr_qualified(buf, "y").is_some() ||
+                    token.attr_qualified(buf, "width").is_some() || token.attr_qualified(buf, "height").is_some()) {
+                    scopes[at].feature = "filter primitive subregion"
+                }
+                if el.starts_with("fe") && token.attr_qualified(buf, "in") is .Some(input) {
+                    let source = input.value(buf)
+                    if source == "BackgroundImage" || source == "BackgroundAlpha" || source == "FillPaint" || source == "StrokePaint" {
+                        scopes[at].feature = source
+                    }
+                }
+                if el == "feFlood" && token.attr_qualified(buf, "style").is_some() { scopes[at].feature = "inline flood style" }
                 match el {
-                    "text" | "image" | "foreignObject" | "switch" | "radialGradient" | "pattern" => {
+                    "image" => {
+                        let href = token.attr_qualified(buf, "href")
+                        if href.is_none() { href = token.attr_qualified(buf, "xlink:href") }
+                        let embedded = if href is .Some(a) { a.value(buf).trim().starts_with("data:") } else { false }
+                        if !embedded { scopes[at].feature = "<image>" }
+                    },
+                    "text" | "foreignObject" => {
                         if el == "text" && allow_text { scopes[at].text = true }
                         else {
                             scopes[at].feature = "<$el>"
                             if el == "text" { scopes[at].clip_feature = "<text>" }
                         }
                     },
-                    "use" | "linearGradient" => {
+                    "use" | "linearGradient" | "radialGradient" | "pattern" => {
                         let href = token.attr_qualified(buf, "href")
                         if href.is_none() { href = token.attr(buf, "href") }
                         if href is .Some(a) {
                             let key = a.value(buf).trim().clone()
+                            if !key.is_empty() && !key.starts_with("#") { scopes[at].feature = "external reference" }
                             scopes[at].refs.push(if paint { "paint:$key" } else { key })
                         }
                     },
@@ -231,15 +249,13 @@ priv fn scan_svg(data: [u8], allow_text: bool) -> bool fails { Stop } {
                 }
                 for (key, value) in props.entries() {
                     let before = scopes[at].refs.len()
-                    svg_property(mut scopes[at], key, value, hsl_color)
+                    svg_property(mut scopes[at], key, value)
                     if key == "clip-path" && elements == 1 && el == "svg" && scopes[at].refs.len() > before &&
                         token.attr_qualified(buf, "width").is_none() && token.attr_qualified(buf, "height").is_none() {
                         auto_root_clip = scopes[at].refs[before].clone()
                     }
                 }
-                if el == "clipPath" && token.attr_qualified(buf, "transform-origin").is_some() {
-                    scopes[at].clip_feature = "transform-origin on clipPath"
-                }
+
             },
             .EndTag => {
                 if stack.len() <= 1 { fail Stop.Say("SVG: unexpected closing tag") }
@@ -279,8 +295,11 @@ priv fn scan_svg(data: [u8], allow_text: bool) -> bool fails { Stop } {
         if scopes[i].text { needs_text = true }
         for child in scopes[i].children { pending.push((child, clipping)) }
         for key in scopes[i].refs {
-            if clipping && (key.starts_with("mask:") || key.starts_with("paint:")) { continue }
-            let target = ids.get(key) catch { NotFound => { continue } }
+            if clipping && (key.starts_with("filter:") || key.starts_with("marker:") || key.starts_with("mask:") || key.starts_with("paint:")) { continue }
+            let target = ids.get(key) catch { NotFound => {
+                if key.starts_with("filter:") { fail Stop.Say("SVG: filter isn't supported") }
+                continue
+            } }
             pending.push((target, clipping || key.starts_with("clip-path:")))
         }
     }

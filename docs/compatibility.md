@@ -36,7 +36,7 @@ name it with `-font`.
 
 The native renderer uses the incantation SVG parser and painter. It reads paths,
 basic shapes, transforms, nested viewports, group opacity, inline styles,
-solid fills, strokes, linear gradients and local references. SVG content cannot
+solid fills, strokes, linear and radial gradients and local references. SVG content cannot
 open files or fetch URLs. The font package reads TrueType and CFF outlines for
 `-annotate`, `-draw`, `label:` and `caption:`. Font selection and policy checks
 remain in BloodMagick.
@@ -48,9 +48,8 @@ masks. Clip paths combine shapes and support `clip-rule`, `clipPathUnits`,
 transforms and nested clipping. Missing references have no effect. Empty
 masks and clip paths hide the target. Reference cycles produce an error.
 
-CSS basic-shape clips, external references for masks and clips, `transform-origin`
-on a clip definition, and clipping the root when both intrinsic dimensions are
-absent are refused. Clip geometry ignores paint, strokes, markers and filters.
+CSS basic-shape clips, external references for masks and clips, and clipping
+the root when both intrinsic dimensions are absent are refused. Clip geometry ignores paint, strokes, markers and filters.
 
 The CLI can paint horizontal `<text>` and nested `<tspan>` outlines, including
 inside masks and clips. It reads position and rotation lists, anchors,
@@ -76,12 +75,41 @@ right-to-left and vertical layout, colour emoji, `tref`, nested text paths,
 stretching or reversing text on a path, and font shorthand are unsupported.
 The byte-only decoder has no font catalogue and refuses visible text.
 
-BloodMagick refuses SVGs that use filters, markers,
-`stroke-dasharray`, `mix-blend-mode`, `hsl()`/`hsla()` colours, or stylesheets with rules.
-It checks both presentation attributes and inline `style`. It also refuses
-`<image>`, `<switch>` and `<foreignObject>`, including content reached through local
-`<use>` references. Radial gradients and patterns are refused when used for fill or stroke.
-Plain shapes, linear gradients, unused definitions and `none` values still work.
+### Painting and styling
+
+Local paint servers support linear and radial gradients, focal circles,
+pattern tiles, linked stops and local pattern templates. Gradients sample
+a 256-entry colour table. Patterns use a clipped tile with nearest sampling.
+The painter supports HSL and HSLA, fallback colours, percentage opacity,
+dashed strokes, non-scaling strokes, paint order, marker orientation and
+basic transform origins. Shape lengths support em, ex (half an em), rem
+and viewport units. Markers use path tangents and an axis-aligned viewport
+clip. Context paints and ICC colour syntax are refused.
+
+Embedded stylesheets support element, class, ID, universal, compound, child
+and descendant selectors, with specificity, source order and `!important`.
+Imports, attribute selectors, pseudo-classes, CSS escapes and media queries
+are unsupported. The first eligible graphical child of `switch` is selected
+using English as the language preference and a limited set of SVG features.
+
+Only base64 data images are decoded. The CLI accepts PNG, JPEG, single-frame
+GIF and an embedded SVG without further images or text. Raster sampling is
+bilinear. Embedded SVGs are rasterized at their natural size, which can
+soften enlarged images. External files, web references, scripts, XML entity
+declarations, SVGZ and `foreignObject` are unsupported.
+
+### Layers and filters
+
+The painter supports the 16 standard blend modes and isolated groups. Local
+filters may use `feGaussianBlur`, `feOffset`, `feMerge`, `feFlood` and
+`feColorMatrix`, named results, SourceGraphic and SourceAlpha. Blur uses a
+bounded separable kernel. Offset rounds to device pixels. Matrix filters
+default to linear RGB. Other operations use premultiplied device pixels.
+Unsupported primitives, primitive subregions, external inputs, backdrop
+inputs and linked filters are refused. Filter regions and rotated clips
+can differ from the reference. The decoder limits intermediate memory,
+primitive count and blur work. See the [render comparison](svg-differences.md)
+for measured differences under the 2% RMSE test.
 
 Put `-define svg:unsupported=ignore` **before** the input to request best-effort rendering.
 This skips the check and font preparation. Text and other objects or effects may be missing from the result.

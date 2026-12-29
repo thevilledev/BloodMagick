@@ -1,0 +1,26 @@
+namespace bloodmagick
+
+test "stylesheet effects are checked after cascading the rules" {
+    provide { std.tasks.PoolTasks } {
+        assert svg_result("<style>rect { fill:blue }</style><rect width='8' height='8'/>") == ""
+        assert svg_result("<style>.a { filter:url(#f) }</style><rect class='a'/>") == "SVG: filter isn't supported"
+    }
+}
+
+test "embedded image data is checked, decoded and painted entirely in memory" {
+    provide { std.tasks.PoolTasks } {
+        let doc = "<svg width='8' height='8'><image width='8' height='8' href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='/></svg>"
+        let images = decode_bytes(doc, "svg", Settings {})?
+        assert images[0].data[0] == FULL && images[0].data[1] == 0.0
+        assert svg_result("<image href='file:///tmp/x.png'/>") == "SVG: <image> isn't supported"
+        assert svg_result("<image href='data:image/png;base64,@@@@'/>") != ""
+    }
+}
+
+test "the SVG scanner rejects scripts, external resources and unimplemented filters" {
+    provide { std.tasks.PoolTasks } {
+        assert svg_result("<script>bad()</script>") == "SVG: <script> isn't supported"
+        assert svg_result("<use href='outside.svg#id'/>") == "SVG: external reference isn't supported"
+        assert svg_result("<filter id='f'><feImage href='https://example.com/image'/></filter><rect filter='url(#f)'/>") == "SVG: <feImage> isn't supported"
+    }
+}
