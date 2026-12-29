@@ -53,19 +53,33 @@ priv fn svg_property(mut scope: SvgScope, name: str, raw: str) {
     }
 }
 
-priv fn svg_attributes(mut scope: SvgScope, token: xml.Token, buf: [u8]) {
-    for key in ["clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end",
-                "stroke-dasharray", "mix-blend-mode", "fill", "stroke", "color", "stop-color"] {
-        if token.attr_qualified(buf, key) is .Some(a) { svg_property(mut scope, key, a.value(buf)) }
-    }
+/// Inline declarations override presentation attributes, regardless of XML attribute order.
+priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
+    let props: Map<str, str> = Map.new()
     if token.attr_qualified(buf, "style") is .Some(style) {
         for part in css_text(style.value(buf)).split(";") {
             let c = part.find(":") ?? part.len()
             if c < part.len() {
-                svg_property(mut scope, std.text.ascii_lower_str(part[0..c].trim()), part[c + 1..part.len()].clone())
+                let key = std.text.ascii_lower_str(part[0..c].trim())
+                let value = part[c + 1..part.len()].trim()
+                if value.len() == 0 { continue }
+                if props.get_cloned(key) is .Some(old) && std.text.ascii_lower_str(old).ends_with("!important")
+                    && !std.text.ascii_lower_str(value).ends_with("!important") { continue }
+                props.insert(key, value.clone())
             }
         }
     }
+    for key in ["clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end",
+                "stroke-dasharray", "mix-blend-mode", "fill", "stroke", "color", "stop-color"] {
+        if props.get_cloned(key) is .Some(value) {
+            if std.text.ascii_lower_str(value).ends_with("!important") {
+                props.insert(key.clone(), value[0..value.len() - 10].trim().clone())
+            }
+        } else if token.attr_qualified(buf, key) is .Some(a) {
+            props.insert(key.clone(), a.value(buf))
+        }
+    }
+    props
 }
 
 pub fn check_svg(data: [u8]) fails { Stop } {
@@ -124,7 +138,8 @@ pub fn check_svg(data: [u8]) fails { Stop } {
                     },
                     _ => {},
                 }
-                svg_attributes(mut scopes[at], token, buf)
+                let props = svg_attributes(token, buf)
+                for (key, value) in props.entries() { svg_property(mut scopes[at], key, value) }
             },
             .EndTag => {
                 if stack.len() <= 1 { fail Stop.Say("SVG: unexpected closing tag") }
