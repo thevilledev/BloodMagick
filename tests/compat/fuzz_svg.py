@@ -36,7 +36,10 @@ def main():
                 seed = rng.choice(seeds)
                 tmp.write_bytes(mutate(seed.read_bytes(), rng, i % 2 == 0))
                 cmd = [args.executable.resolve(), "-limit", "time", "2", "-size", "64x64"]
-                cmd += [tmp] if ext == "svg" else ["-font", tmp, "label:AVé"]
+                if ext == "svg":
+                    cmd += ["-define", f"svg:font-dir={args.suite / 'fonts'}", tmp]
+                else:
+                    cmd += ["-font", tmp, "label:AVé"]
                 try:
                     p = subprocess.run([*cmd, "null:"], capture_output=True, timeout=5)
                 except subprocess.TimeoutExpired as e:

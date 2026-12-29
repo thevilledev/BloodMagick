@@ -37,6 +37,8 @@ jobs:
           ref: d8e064337faf01bc5a9579187a56dbdbe3eacc72
           path: .blood/resvg
           persist-credentials: false
+      - name: Test SVG text with an isolated font catalogue
+        run: python3 tests/compat/svg_text.py build/bloodmagick .blood/resvg
       - name: Test SVG and font decoders against mutations and cuts
         run: python3 tests/compat/fuzz_svg.py build/bloodmagick .blood/resvg
       - name: Install patchelf
