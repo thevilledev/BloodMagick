@@ -258,6 +258,7 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
 }
 
 priv fn decode_svg(d: [u8], s: Settings) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    if s.define("svg:unsupported") != "ignore" { check_svg(d)? }
     let z = size_of(s.size)?
     let w = z.0
     let h = z.1

@@ -32,6 +32,18 @@ These are accepted but do nothing: options about displays and logging, and
 `-quantize`, `-endian`, `-attenuate`, `-style`, `-weight` and `-stretch`. For a bold font,
 name it with `-font`.
 
+## SVG input
+
+BloodMagick refuses SVGs that use clipping (`clip-path`), masks, filters, markers,
+`stroke-dasharray`, `mix-blend-mode`, `hsl()`/`hsla()` colours, or stylesheets with rules.
+It checks both presentation attributes and inline `style`. It also refuses `<text>`,
+`<image>`, `<switch>` and `<foreignObject>`, including content reached through local
+`<use>` references. Radial gradients and patterns are refused when used for fill or stroke.
+Plain shapes, linear gradients, unused definitions and `none` values still work.
+
+Put `-define svg:unsupported=ignore` **before** the input to request best-effort rendering.
+This skips the check; objects or effects may be missing from the result.
+
 ## Colour profiles
 
 `-profile` attaches an ICC profile to an untagged image. Applying a different ICC profile to

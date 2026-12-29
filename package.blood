@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "image", source: .Blood },
         Dep { name: "svg", source: .Blood },
+        Dep { name: "xml", source: .Blood },
         Dep { name: "incantation.deflate", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", tag: "v0.1.1", path: "pkg/deflate" } },
         Dep { name: "incantation.jpeg", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "622396fc21560397f68e53954e755a32f54d70dd", path: "pkg/jpeg" }, caps: [.Scheduler] },
         Dep { name: "incantation.icc", source: .Git { url: "https://github.com/thevilledev/blood-incantation.git", rev: "93ae2f03305dcadccf875d80a23cf5f5d1471c29", path: "pkg/icc" } },
