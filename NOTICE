@@ -6,14 +6,18 @@ other projects and stay under those projects' licences as well, as listed here.
 
 bloodmagick is not affiliated with or endorsed by ImageMagick Studio LLC.
 
-Parts of this repository are derived from ImageMagick 7.1.2-40, commit
-e68ac92 of https://github.com/ImageMagick/ImageMagick:
+Parts of this repository are derived from ImageMagick 7.1.2-40 at
+https://github.com/ImageMagick/ImageMagick/tree/e68ac92fd24c70b467e36a4d931f808a120f1b72
 
   Copyright 1999 ImageMagick Studio LLC, a non-profit organization dedicated
   to making software imaging solutions freely available.
 
-Its licence is in LICENSES/ImageMagick.txt. The derived code was translated
-from C to Blood and changed:
+The ImageMagick License is in LICENSES/ImageMagick.txt. The complete upstream
+NOTICE, including the E. I. du Pont de Nemours and Company permission notice,
+is in LICENSES/ImageMagick-NOTICE.txt. Some notices there cover components
+specific to ImageMagick.
+
+The BloodMagick authors translated and modified portions of these C sources:
 
   src/resize/filter.blood, src/resize/resize.blood, src/resize/resize_fast.blood
       from MagickCore/resize.c and MagickCore/statistic-private.h
@@ -39,6 +43,23 @@ from C to Blood and changed:
       from MagickCore/option.c
   src/main.blood
       comparison metrics from MagickCore/compare.c
+
+ImageMagick source credits:
+
+  The C files listed above credit Cristy for software design, joined by
+  Anthony Thyssen for distort.c and resample.c. The exceptions are fx.c
+  (snibgo, Alan Gibson), morphology.c (Anthony Thyssen) and histogram.c
+  (Anthony Thyssen and Fred Weinhaus).
+
+  Nicolas Robidoux and Chantal Racette constructed the SincFast approximations
+  in resize.c with funding from the Natural Sciences and Engineering Research
+  Council of Canada. They also wrote ClampUpAxes in resample.c at Laurentian
+  University with suggestions from Anthony Thyssen and funding from the same
+  council. The axis clamping draws on work by Andreas Gustafsson and Craig
+  DeForest.
+
+  ImageMagick's segment.c credits Andy Gallo (University of Delaware).
+  Its shear.c credits Alan W. Paeth and Michael Halle (MIT Media Lab).
 
 Other sources:
 

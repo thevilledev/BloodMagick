@@ -1,3 +1,6 @@
+// The BloodMagick authors translated and modified portions of ImageMagick 7.1.2-40.
+// Copyright 1999 ImageMagick Studio LLC. See NOTICE for sources and LICENSES/ImageMagick.txt for terms.
+
 /// `identify`, `-format`, `txt:`, `histogram:` and `json:`.
 namespace bloodmagick
 
@@ -446,7 +449,7 @@ priv fn named_value(key0: str, img: Image, index: u64, count: u64) -> str {
         "extension" => file_part(img.meta.file, 'e'), "basename" => file_part(img.meta.file, 't'), "directory" => file_part(img.meta.file, 'd'), "filename" | "input" => img.meta.file.clone(),
         "magick" | "format" => img.meta.format.clone(), "scene" => "${img.meta.scene}", "scenes" => "$count", "page" => page_text(img), "page.x" => "${img.page.x}", "page.y" => "${img.page.y}",
         "page.width" => "${if img.page.w > 0 { img.page.w } else { img.w }}", "page.height" => "${if img.page.h > 0 { img.page.h } else { img.h }}", "quality" => "${img.meta.quality}",
-        "colors" | "k" => "${colour_count(img)}", "version" => "ImageMagick 7.1.2 compatible bloodmagick", "label" | "comment" | "caption" => "", "delay" => "${img.meta.delay}", "mime:type" => mime_type(img.meta.format),
+        "colors" | "k" => "${colour_count(img)}", "version" => VERSION_LABEL, "label" | "comment" | "caption" => "", "delay" => "${img.meta.delay}", "mime:type" => mime_type(img.meta.format),
         "date:create" | "date:modify" | "date:timestamp" => "", "n" | "t" => "$index", "signature" => signature(img), "interlace" => if img.meta.interlaced { if img.meta.format == "JPEG" { "JPEG" } else { "Line" } } else { "None" }, "entropy" => six(entropy(img)),
         "printsize.x" => six(img.w.to_f64() / (if img.meta.density_x > 0.0 { img.meta.density_x } else { 72.0 })), "printsize.y" => six(img.h.to_f64() / (if img.meta.density_y > 0.0 { img.meta.density_y } else { 72.0 })),
         "compression" => letter_value('C', img, index, count), "compose" => "Over", "gamma" => "0.454545", "dispose" => letter_value('D', img, index, count), "iterations" => "${std.num.max(img.meta.loops, 0)}", _ => "",

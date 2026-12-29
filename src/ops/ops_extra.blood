@@ -1,3 +1,6 @@
+// The BloodMagick authors translated and modified portions of ImageMagick 7.1.2-40.
+// Copyright 1999 ImageMagick Studio LLC. See NOTICE for sources and LICENSES/ImageMagick.txt for terms.
+
 /// Operators for scans, animations and colour tables: `-lat`, `-deskew`, `-raise`, `-hald-clut` and
 /// `-deconstruct`.
 namespace bloodmagick

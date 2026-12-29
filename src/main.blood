@@ -1,8 +1,21 @@
+// The BloodMagick authors translated and modified portions of ImageMagick 7.1.2-40.
+// Copyright 1999 ImageMagick Studio LLC. See NOTICE for sources and LICENSES/ImageMagick.txt for terms.
+
 /// The command line of each tool. The program acts as the tool it is called as, or as the first
 /// argument says: `bloodmagick mogrify ...`.
 namespace bloodmagick
 
-priv const VERSION: str = "Version: ImageMagick 7.1.2-40 (compatible; bloodmagick 0.2.0)\nCopyright: not affiliated with ImageMagick Studio LLC\nFeatures: HDRI Tasks\nDelegates (built-in): bmp gif ico jpeg pdf(write) png pnm qoi svg(read) tiff webp\n"
+pub const VERSION_LABEL: str = "BloodMagick 0.2.0 (compatible with ImageMagick 7.1.2-40)"
+
+priv fn version_banner() -> str {
+    let text = "Version: $VERSION_LABEL\n"
+    text.push("Copyright: 2026 The bloodmagick authors\n")
+    text.push("ImageMagick portions: Copyright 1999 ImageMagick Studio LLC\n")
+    text.push("BloodMagick is not affiliated with or endorsed by ImageMagick Studio LLC.\n")
+    text.push("Features: HDRI Tasks\n")
+    text.push("Delegates (built-in): bmp gif ico jpeg pdf(write) png pnm qoi svg(read) tiff webp\n")
+    text
+}
 
 priv const USAGE: str = "Usage: magick [tool] [settings] input... [operators] output\nTools: convert, identify, mogrify, composite, montage, compare\nSee docs/compatibility.md for what is supported.\n"
 
@@ -46,7 +59,7 @@ priv fn run(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys
         say(USAGE)
         return if tool == "magick" { 0 } else { 1 }
     }
-    match args[0] { "-version" | "--version" => { say(VERSION); return 0 }, "-help" | "--help" | "-usage" | "-?" => { say(USAGE); return 0 }, _ => {} }
+    match args[0] { "-version" | "--version" => { say(version_banner()); return 0 }, "-help" | "--help" | "-usage" | "-?" => { say(USAGE); return 0 }, _ => {} }
     if args[0] == "-list" { return list_command(if args.len() > 1 { args[1] } else { "list" })? }
     match tool { "identify" => identify(args)?, "mogrify" => mogrify(args)?, "composite" => composite_tool(args)?, "montage" => montage(args)?, "compare" => compare(args)?, _ => convert(args)? }
 }
@@ -561,7 +574,7 @@ priv fn list_command(what: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         "font" => { let t = ""; for f in all_fonts() { t.push("  Font: $f\n") }; t },
         "resource" => load_limits()?.format_resource_list(),
         "policy" => load_limits()?.format_policy_list(),
-        "version" => VERSION,
+        "version" => version_banner(),
         _ => "font\nfilter\nformat\npolicy\nresource\n",
     }
     say(text)

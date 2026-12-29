@@ -1,3 +1,6 @@
+// The BloodMagick authors translated and modified portions of ImageMagick 7.1.2-40.
+// Copyright 1999 ImageMagick Studio LLC. See NOTICE for sources and LICENSES/ImageMagick.txt for terms.
+
 /// The reference resize: a plain mirror of ImageMagick's `HorizontalFilter` and `VerticalFilter`.
 /// It exists to be easy to compare with the C code and to check the fast version against.
 namespace bloodmagick

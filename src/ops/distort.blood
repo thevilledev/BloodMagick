@@ -1,3 +1,6 @@
+// The BloodMagick authors translated and modified portions of ImageMagick 7.1.2-40.
+// Copyright 1999 ImageMagick Studio LLC. See NOTICE for sources and LICENSES/ImageMagick.txt for terms.
+
 /// Distortions, including arbitrary rotation. Each output pixel is mapped back into the source and
 /// sampled with ImageMagick's elliptical weighted average (MagickCore/distort.c and resample.c).
 namespace bloodmagick
@@ -101,6 +104,7 @@ priv fn ewa_table_f32(weights: [f64]) -> Vec<f32> {
 priv struct Ellipse { ea: f64, eb: f64, ec: f64, half: f64, slope: f64, wide: f64, high: f64, reach: i64, near: bool }
 
 /// From the derivatives of the source position: `at` as `source_of` gives it.
+/// Axis clamping follows `ClampUpAxes` by Nicolas Robidoux and Chantal Racette (see NOTICE).
 priv fn ellipse_of(at: [f64; 6], w: u64, h: u64) -> Ellipse {
     // Both axes of the ellipse at least one pixel long.
     let a = at[2]
