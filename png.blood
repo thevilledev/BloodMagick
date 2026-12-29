@@ -98,7 +98,7 @@ priv fn unfilter(mut d: [u8], from: u64, row: u64, rows: u64, bpp: u64) fails { 
     }
 }
 
-priv fn decode_png16(d: [u8], w: u64, h: u64, colour: u8, interlaced: bool) -> Image fails { Stop } {
+priv fn decode_png16(d: [u8], w: u64, h: u64, colour: u8, interlaced: bool, lim: Limits) -> Image fails { Stop } {
     let ch: u64 = match colour { 0 => 1, 2 => 3, 4 => 2, 6 => 4, _ => 0 }
     if ch == 0 { fail Stop.Say("corrupt PNG image") }
     if !size_ok(w, h, ch) { fail Stop.Say("${w}x$h exceeds the size limit") }
@@ -113,6 +113,9 @@ priv fn decode_png16(d: [u8], w: u64, h: u64, colour: u8, interlaced: bool) -> I
         }
         at += 12 + c.len
     }
+    let has_key = key.len() == ch
+    let out_ch = if has_key { ch + 1 } else { ch }
+    lim.check_image(w, h, out_ch)?
     let bpp = ch * 2
     let passes: Vec<(u64, u64, u64, u64)> = if interlaced {
         [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
@@ -125,8 +128,6 @@ priv fn decode_png16(d: [u8], w: u64, h: u64, colour: u8, interlaced: bool) -> I
     }
     let raw = incantation.deflate.decompress_zlib(packed, .{ max_out: need + 65_536, max_blocks: 100_000_000 }) catch { _ => { fail Stop.Say("corrupt PNG image") } }
     if raw.len() < need { fail Stop.Say("corrupt PNG image") }
-    let has_key = key.len() == ch
-    let out_ch = if has_key { ch + 1 } else { ch }
     let img = Image.blank(w, h, out_ch, ch == 2 || ch == 4 || has_key, 16)
     let from: u64 = 0
     for p in passes {
@@ -161,7 +162,7 @@ pub fn decode_png(d: [u8], lim: Limits = .{}) -> Image needs { std.tasks.Tasks }
     let est_ch: u64 = match colour { 0 => 1, 4 => 2, 2 | 3 => 3, 6 => 4, _ => 4 }
     lim.check_image(w, h, est_ch)?
     let img = if d[24] == 16 {
-        decode_png16(d, w, h, colour, d[28] == 1)?
+        decode_png16(d, w, h, colour, d[28] == 1, lim)?
     } else {
         let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("PNG", e) } }
         let out_ch: u64 = (if colour == 0 || colour == 4 { 1 } else { 3 }) + (if head.has_alpha { 1 } else { 0 })
