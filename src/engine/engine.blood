@@ -636,7 +636,7 @@ pub fn Engine.live_bytes(e: Engine) -> u64 {
     for frame in e.stack {
         for img in frame { total += image_bytes(img) }
     }
-    for (_, list) in e.saved.entries() {
+    for list in e.saved.values_view() {
         for img in list { total += image_bytes(img) }
     }
     total

@@ -95,9 +95,15 @@ priv fn wand_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tas
     }
     if e.st.limits.time_ns == UNLIMITED { return step(mut e, opt, a, b)? }
     e.st.limits.check_time()?
+    let live = e.live_bytes()
+    e.st.limits.check_total_bytes(live * 2)?
     let next = e.clone()
+    next.st.limits.memory = e.st.limits.ram_ceiling() - live
+    next.st.limits.map = 0
     step(mut next, opt, a, b)?
     next.st.limits.check_time()?
+    next.st.limits.memory = e.st.limits.memory
+    next.st.limits.map = e.st.limits.map
     e = next
 }
 

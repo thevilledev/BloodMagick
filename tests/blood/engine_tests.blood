@@ -17,6 +17,19 @@ priv fn names(e: Engine) -> str {
     out
 }
 
+test "timed wand copies count against memory and map" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let e = started()?
+        e.st.limits.time_ns = 5_000_000_000
+        e.st.limits.memory = e.live_bytes()
+        let denied = try { apply_step(mut e, "-negate", "", "")?; false } catch { Stop.Say(msg) => msg.contains("memory") }
+        assert denied
+        e.st.limits.map = e.live_bytes()
+        apply_step(mut e, "-negate", "", "")?
+        assert e.st.limits.memory == e.live_bytes() && e.st.limits.map == e.live_bytes()
+    }
+}
+
 test "operators on the image list" {
     provide { std.tasks.PoolTasks, std.sys.Host } {
         for t in [("-delete", "1", "02"), ("-delete", "0,2", "1"), ("-delete", "0--2", "2"), ("-swap", "0,2", "210"), ("-reverse", "", "210"), ("-insert", "0", "201"), ("-clone", "0-1", "01201"), ("+clone", "", "0122"), ("-duplicate", "2", "01222")] {
