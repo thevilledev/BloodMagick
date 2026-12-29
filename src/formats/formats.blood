@@ -325,12 +325,9 @@ priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std
         "label" | "caption" => {
             let text = unescape(n.path)
             if text.starts_with("@") {
-                let p = text[1..text.len()].clone()
-                s.limits.check_path(p, "read")?
-                text = std.sys.Fs.read_text(p) catch { _ => { fail Stop.Say("unable to read '${n.path}'") } }
-                if text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+                text = s.limits.read_at_file(text)?
             }
-            let f = find_font(s.style.font)?
+            let f = find_font(s.style.font, s.limits)?
             .Some(label(f, text, s.style, z.0, z.1, n.prefix == "caption", s.define("bloodmagick:fixed-size") == "1", s.background))
         },
         _ => .None,
@@ -434,9 +431,7 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
         return [img]
     }
     if arg.starts_with("@") {
-        let p = arg[1..arg.len()].clone()
-        s.limits.check_path(p, "read")?
-        let list = std.sys.Fs.read_text(p) catch { _ => { fail Stop.Say("unable to open '$arg'") } }
+        let list = s.limits.read_at_file(arg)?
         let out: Vec<Image> = []
         for line in list.split("\n") {
             for w in line.split(" ") { if w.trim().len() > 0 { for i in move read_images(w.trim().clone(), s)? { out.push(i) } } }
@@ -457,8 +452,7 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
         let all_input = std.sys.Stdio.read_all_bytes(4_000_000_000) catch { _ => { fail Stop.Say("unable to read standard input") } }
         all_input.into_vec()
     } else {
-        s.limits.check_path(n.path, "read")?
-        std.sys.Fs.read(n.path) catch { _ => { fail Stop.Say("unable to open image '${n.path}': No such file or directory") } }
+        s.limits.read_file(n.path)?
     }
     let all = decode_bytes(bytes, n.prefix, s) catch { Stop.Say(t) => { fail Stop.Say("$t '${n.path}'") } }
     for k in 0..all.len() {
@@ -774,7 +768,8 @@ priv fn can_write(kind: str) -> bool {
     }
 }
 
-pub fn put_file(path: str, move bytes: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+/// write_images checks each expanded destination before encoding (including special files).
+priv fn put_file(path: str, move bytes: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if path == "-" {
         std.sys.Stdio.write_out(bytes) catch { std.sys.IoError { .. } => { fail Stop.Say("unable to write to standard output") } }
         return

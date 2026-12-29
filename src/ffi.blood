@@ -202,7 +202,10 @@ pub fn c_bm_string_free(ptr: Option<std.ffi.MutPtr<u8>>) {
 
 @export("bm_new")
 pub fn c_bm_new() -> u64 {
-    match std.hot.try_box_new_shared<Wand>(Wand {}) {
+    let limits = provide { std.sys.Host } {
+        load_limits() catch { Stop.Say(_) => { return 0 } }
+    }
+    match std.hot.try_box_new_shared<Wand>(Wand { engine: Engine { st: Settings { limits: limits } } }) {
         .Ok(h) => h,
         .Err(_) => 0,
     }
@@ -228,7 +231,10 @@ pub fn c_bm_clone(wand: u64) -> u64 {
 @export("bm_clear")
 pub fn c_bm_clear(wand: u64) -> i32 {
     let ok = std.hot.try_with_box_mut<Wand, i32>(wand) { mut w =>
-        w.engine = Engine {}
+        let limits = provide { std.sys.Host } {
+            load_limits() catch { Stop.Say(text) => { w.set_error(text); return BM_ERR_IO } }
+        }
+        w.engine = Engine { st: Settings { limits: limits } }
         w.last_error = ""
         BM_OK
     }

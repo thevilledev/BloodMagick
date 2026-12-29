@@ -46,6 +46,16 @@ and `path` domains), `-list resource`, and `-list policy` are supported. Policy 
 cannot be raised by environment variables or `-limit`, and unreadable or malformed policy
 files fail with an error.
 
+Path rules check the supplied name and the resolved target (or the resolved parent
+for new files). `@file` image lists, `label:`, `caption:`, `-annotate` and `-draw`
+also check the `@` argument. Explicit font, profile and drawing image paths are
+checked; installed fonts selected by family name are not. `-set`, `-format`,
+`-label` and `-comment` keep `@file` literal rather than reading it.
+
+C wands load policy on creation and clear. `bm_new` returns zero if policy loading
+fails. As in the CLI, path checks are not a filesystem sandbox: use OS isolation
+if another process can swap links between checking and opening a file.
+
 - **No disk pixel cache:** `area` and `disk` do not spill to disk; `memory + map` is the
   hard RAM ceiling across all live images (including clones and animation frames), and
   operations exceeding it fail.

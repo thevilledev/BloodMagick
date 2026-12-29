@@ -380,17 +380,87 @@ pub fn Limits.check_coder(lim: Limits, kind: str, need: str) fails { Stop } {
     }
 }
 
-/// Checks `path` policy rules for `path` and `need` (`"read"` or `"write"`).
-pub fn Limits.check_path(lim: Limits, path: str, need: str) fails { Stop } {
-    if lim.rules.len() == 0 || path.len() == 0 { return }
-    let allowed = true
+/// Only fall back to the parent for a missing leaf, never a dangling link.
+priv fn real_path(path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    if (try std.path.resolve(path)) is .Ok(real) { return real }
+    let missing = match try std.sys.Fs.lstat(path) {
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => true,
+        _ => false,
+    }
+    if !missing { fail Stop.Say("path not authorized: cannot resolve '$path'") }
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { cut = i + 1 } }
+    let dir = if cut == 0 { "." } else { path[0..cut].clone() }
+    let base = std.path.resolve(dir) catch { _ => { fail Stop.Say("path not authorized: cannot resolve '$dir'") } }
+    std.path.join(base, path[cut..path.len()].clone())
+}
+
+/// Reads a file for the user after checking `path` rules.
+pub fn Limits.read_file(lim: Limits, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
+    lim.check_path(path, "read")?
+    std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => { fail Stop.Say("unable to open image '$path': No such file or directory") },
+        _ => { fail Stop.Say("unable to open file '$path'") },
+    }
+}
+
+/// Reads the text file behind an `@file` argument. Rules may name `@file` or the file itself.
+pub fn Limits.read_at_file(lim: Limits, arg: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let .Some(text) = lim.read_at_text(arg)? else { fail Stop.Say("unable to read '$arg'") }
+    text
+}
+
+pub fn Limits.read_at_text(lim: Limits, arg: str) -> Option<str> needs { std.sys.Fs } fails { Stop } {
+    let p = arg[1..arg.len()].clone()
+    lim.check_indirect(arg)?
+    lim.check_path(p, "read")?
+    let t = std.sys.Fs.read_text(p) catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return .None },
+        _ => { fail Stop.Say("unable to read '$arg'") },
+    }
+    .Some(if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t })
+}
+
+/// The @ argument is syntax, not a path to resolve against the filesystem.
+pub fn Limits.check_indirect(lim: Limits, arg: str) fails { Stop } {
+    lim.check_names(arg, arg, "read", true)?
+}
+
+pub fn Limits.check_path(lim: Limits, path: str, need: str) needs { std.sys.Fs } fails { Stop } {
     for r in lim.rules {
         if r.domain != "path" { continue }
-        if policy_glob_match(r.pattern, path, false) {
-            allowed = rights_grant(r.rights, need)
+        let real = real_path(path)?
+        let absolute = if path.starts_with("/") { path.clone() } else {
+            let cwd = std.path.resolve(".") catch { _ => { fail Stop.Say("path not authorized: cannot resolve current directory") } }
+            std.path.join(cwd, path)
+        }
+        return lim.check_names(path, real, need, std.path.normalize(absolute) == real)?
+    }
+}
+
+priv fn Limits.check_names(lim: Limits, path: str, real: str, need: str, direct: bool) fails { Stop } {
+    let default_grant = true
+    let supplied_allowed: Option<bool> = .None
+    let target_allowed: Option<bool> = .None
+    for r in lim.rules {
+        if r.domain != "path" { continue }
+        let supplied = policy_glob_match(r.pattern, path, false)
+        let target = policy_glob_match(r.pattern, real, false)
+        if !supplied && !target { continue }
+        let grant = rights_grant(r.rights, need)
+        // A wildcard sets the default. Exceptions may name either spelling
+        // of a regular path, but an allowed link cannot grant its target.
+        if r.pattern == "*" {
+            default_grant = grant
+            supplied_allowed = .None
+            target_allowed = .None
+        } else {
+            if supplied { supplied_allowed = .Some(grant) }
+            if target { target_allowed = .Some(grant) }
         }
     }
-    if !allowed {
+    let grant = target_allowed ?? (if direct { supplied_allowed ?? default_grant } else { default_grant })
+    if !grant || !(supplied_allowed ?? true) {
         fail Stop.Say("attempt to perform an operation not authorized by the security policy '$path'")
     }
 }
@@ -556,6 +626,7 @@ pub fn load_limits() -> Limits needs { std.sys.Fs, std.sys.Env, std.sys.Clock } 
     for dir in dirs {
         let p = if dir.ends_with(".xml") { dir.clone() } else { "${dir}/policy.xml" }
         if !seen_paths.insert(p.clone()) { continue }
+        // Policy bootstrap: there are no active path rules yet.
         let read_opt: Option<Vec<u8>> = try {
             .Some(std.sys.Fs.read(p)?)
         } catch {

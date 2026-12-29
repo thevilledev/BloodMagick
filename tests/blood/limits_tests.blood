@@ -1,6 +1,21 @@
 /// Unit tests for resource limits and `policy.xml` parsing/enforcement.
 namespace bloodmagick
 
+test "wand deadline includes the final closing parenthesis" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 1 })
+            std.sys.Clock.Test.set_step(std.time.Duration { ns: 1 })
+            let e = Engine {}
+            e.images.push(solid(2, 2, WHITE))
+            e.st.limits.time_ns = 5
+            let expired = try { exec_args(mut e, ["(", "xc:red", ")"])?; false } catch { Stop.Say(msg) => msg.contains("time limit") }
+            assert expired
+            assert e.balanced() && e.images.len() == 1 && e.images[0].w == 2
+        }
+    }
+}
+
 test "parse_limit_value handles SI, IEC, pixel, time, and unlimited values" {
     assert parse_limit_value("unlimited", false)? == UNLIMITED
     assert parse_limit_value("UNLIMITED", true)? == UNLIMITED
@@ -51,9 +66,11 @@ test "parse_policy_xml parses resource, coder, and path domains and rejects malf
     assert svg_blocked
     // PNG is allowed.
     lim.check_coder("png", "read")?
-    let etc_blocked = try { lim.check_path("/etc/passwd", "read")?; false } catch { Stop.Say(_) => true }
-    assert etc_blocked
-    lim.check_path("/tmp/ok.png", "read")?
+    provide { std.sys.Host } {
+        let etc_blocked = try { lim.check_path("/etc/passwd", "read")?; false } catch { Stop.Say(_) => true }
+        assert etc_blocked
+        lim.check_path("/tmp/ok.png", "read")?
+    }
 
     // Malformed XML must fail, never be ignored.
     let malformed = try { let _ = parse_policy_xml("<policymap><policy domain=\"coder\"</policymap>", "bad.xml")?; false } catch { Stop.Say(_) => true }

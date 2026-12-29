@@ -75,11 +75,36 @@ priv fn option_args(args: Vec<str>, i: u64, end: u64) -> (str, str, u64) fails {
 priv fn is_option(a: str) -> bool { a.len() > 1 && (a.byte(0) == '-' || a.byte(0) == '+') && !(a.byte(1) >= '0' && a.byte(1) <= '9') }
 
 pub fn apply_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
-    step(mut e, opt, a, b)?
+    e.st.limits.start_ns = std.sys.Clock.now()
+    wand_step(mut e, opt, a, b)?
 }
 
 pub fn exec_args(mut e: Engine, args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
-    run_args(mut e, args, 0, args.len())?
+    e.st.limits.start_ns = std.sys.Clock.now()
+    run_args(mut e, args, 0, args.len(), true)?
+}
+
+/// Commit a timed wand operation only after it meets its deadline.
+priv fn wand_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    if opt == "-limit" {
+        let lim = e.st.limits.clone()
+        lim.set(a, b, .Cli)?
+        lim.check_time()?
+        e.st.limits = lim
+        return
+    }
+    if e.st.limits.time_ns == UNLIMITED { return step(mut e, opt, a, b)? }
+    e.st.limits.check_time()?
+    let live = e.live_bytes()
+    e.st.limits.check_total_bytes(live * 2)?
+    let next = e.clone()
+    next.st.limits.memory = e.st.limits.ram_ceiling() - live
+    next.st.limits.map = 0
+    step(mut next, opt, a, b)?
+    next.st.limits.check_time()?
+    next.st.limits.memory = e.st.limits.memory
+    next.st.limits.map = e.st.limits.map
+    e = next
 }
 
 /// Carries out one option, whichever sort it is.
@@ -113,25 +138,48 @@ priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, s
 }
 
 /// Runs arguments `from..to` as options and inputs.
-priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64, wand: bool) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let i = from
     while i < to {
         e.st.limits.check_time()?
         let a = args[i]
         if a == "(" { e.open(); i += 1; continue }
-        if a == ")" { e.close()?; i += 1; continue }
-        if a == "-read" && i + 1 < to { e.load(args[i + 1])?; i += 2; continue }
-        if !is_option(a) || a == "-" { e.load(a)?; i += 1; continue }
+        if a == ")" {
+            let added = e.images.len()
+            e.close()?
+            if wand {
+                e.st.limits.check_time() catch { Stop.Say(msg) => {
+                    let outer = e.images.len() - added
+                    e.images.truncate(outer)
+                    fail Stop.Say(msg)
+                } }
+            }
+            i += 1
+            continue
+        }
+        if (a == "-read" && i + 1 < to) || !is_option(a) || a == "-" {
+            if a == "-read" { i += 1 }
+            let count = e.images.len()
+            e.load(args[i])?
+            if wand {
+                e.st.limits.check_time() catch { Stop.Say(msg) => {
+                    e.images.truncate(count)
+                    fail Stop.Say(msg)
+                } }
+            }
+            i += 1
+            continue
+        }
         let o = option_args(args, i, to)?
-        step(mut e, a, o.0, o.1)?
+        if wand { wand_step(mut e, a, o.0, o.1)? } else { step(mut e, a, o.0, o.1)? }
         i += 1 + o.2
     }
     if !e.balanced() { fail Stop.Say("unbalanced parenthesis '('") }
 }
 
-priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64, wand: bool = false) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let depth = e.stack.len()
-    run_args_inner(mut e, args, from, to) catch {
+    run_args_inner(mut e, args, from, to, wand) catch {
         Stop.Say(msg) => {
             e.unwind(depth)
             fail Stop.Say(msg)
@@ -339,7 +387,7 @@ priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     if cols == 0 && rows == 0 { rows = std.num.max(std.f64.floor(std.f64.sqrt(n.to_f64())).to_u64(), 1) }
     if cols == 0 { cols = (n + rows - 1) / rows }
     if rows == 0 { rows = (n + cols - 1) / cols }
-    let fonts: Option<Font> = if labelled || title.len() > 0 { .Some(find_font(e.st.style.font)?) } else { .None }
+    let fonts: Option<Font> = if labelled || title.len() > 0 { .Some(find_font(e.st.style.font, e.st.limits)?) } else { .None }
     let text_h: u64 = if labelled && fonts is .Some(f) { std.f64.ceil(line_height(f, e.st.style)).to_u64() + 4 } else { 0 }
     let title_style = copy_style(e.st.style)
     title_style.size = e.st.style.size * 2.0

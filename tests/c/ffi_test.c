@@ -1,4 +1,6 @@
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <unistd.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -299,11 +301,64 @@ static void test_failed_operators_preserve_images(void) {
     bm_free(par);
 }
 
+static void denied(bm_wand_t w, int rc) {
+    char msg[512];
+    assert(rc != BM_OK);
+    assert(bm_last_error(w, msg, sizeof msg, NULL) == BM_OK);
+    assert(strstr(msg, "not authorized"));
+}
+
+static void test_path_policy(void) {
+    char dir[] = "/tmp/bm-policy-XXXXXX", policy[256], dest[256];
+    assert(mkdtemp(dir));
+    snprintf(policy, sizeof policy, "%s/policy.xml", dir);
+    snprintf(dest, sizeof dest, "%s/new.png", dir);
+    FILE *f = fopen(policy, "w");
+    assert(f);
+    fprintf(f, "<policymap><policy domain=\"resource\" name=\"time\" value=\"1\"/>"
+               "<policy domain=\"path\" rights=\"none\" pattern=\"@*\"/>"
+               "<policy domain=\"path\" rights=\"none\" pattern=\"*private*\"/>"
+               "<policy domain=\"path\" rights=\"none\" pattern=\"%s/*\"/></policymap>", dir);
+    assert(!fclose(f));
+    assert(!setenv("MAGICK_CONFIGURE_PATH", dir, 1));
+    bm_wand_t w = bm_new();
+    assert(w);
+    denied(w, bm_load_file(w, "label:@text"));
+    denied(w, bm_load_file(w, "caption:@text"));
+    assert(bm_load_file(w, "xc:red") == BM_OK);
+    denied(w, bm_apply_operator(w, "-draw", "@commands", NULL));
+    denied(w, bm_apply_operator(w, "-draw", "image over 0,0 0,0 'private.png'", NULL));
+    denied(w, bm_apply_operator(w, "-draw", "font 'private.ttf' text 0,0 'x'", NULL));
+    denied(w, bm_apply_operator(w, "-profile", "private.icc", NULL));
+    denied(w, bm_save_file(w, dest));
+    assert(access(dest, F_OK) != 0);
+    assert(bm_clear(w) == BM_OK);
+    sleep(1);
+    const char *idle[] = {"xc:red"};
+    assert(bm_wand_exec(w, 1, idle) == BM_OK);
+    const char *args[] = {"private.png"};
+    denied(w, bm_wand_exec(w, 1, args));
+    const char *layers[] = {"-size", "1024x1024", "xc:red", "xc:blue"};
+    assert(bm_clear(w) == BM_OK);
+    assert(bm_wand_exec(w, 4, layers) == BM_OK);
+    const char *flatten[] = {"-limit", "time", "1ms", "-flatten"};
+    assert(bm_wand_exec(w, 4, flatten) == BM_ERR_OP);
+    assert(bm_image_count(w) == 2);
+    assert(bm_apply_operator(w, "-flatten", NULL, NULL) == BM_ERR_OP);
+    assert(bm_image_count(w) == 2);
+    const char *expired[] = {"-limit", "time", "0"};
+    assert(bm_wand_exec(w, 3, expired) == BM_ERR_OP);
+    bm_free(w);
+    assert(!unlink(policy));
+    assert(!rmdir(dir));
+}
+
 int main(void) {
     test_version_and_null_safety();
     test_rgba_encode_decode_and_transforms();
     test_file_io_and_bm_run();
     test_failed_operators_preserve_images();
+    test_path_policy();
     printf("bloodmagick C FFI tests passed\n");
     return 0;
 }

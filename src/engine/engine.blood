@@ -636,7 +636,7 @@ pub fn Engine.live_bytes(e: Engine) -> u64 {
     for frame in e.stack {
         for img in frame { total += image_bytes(img) }
     }
-    for (_, list) in e.saved.entries() {
+    for list in e.saved.values_view() {
         for img in list { total += image_bytes(img) }
     }
     total
@@ -1076,21 +1076,25 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         },
         "annotate" => {
             let g = parse_geo(value) catch { _ => { fail deny(opt, value) } }
-            let f = find_font(s.style.font)?
-            let label = format_text(second, img, index, count)
+            let indirect: Option<str> = if second.starts_with("@") && second.len() > 1 { s.limits.read_at_text(second)? } else { .None }
+            let label = indirect ?? format_text(second, img, index, count)
+            let f = find_font(s.style.font, s.limits)?
             annotate(mut img, f, label, s.style, g.x ?? 0.0, g.y ?? 0.0, g.w ?? 0.0, g.h ?? g.w ?? 0.0)
             if label.trim().len() > 0 { img.meta.alpha_on = true }
         },
         "draw" => {
-            let text = if value.starts_with("@") { std.sys.Fs.read_text(value[1..value.len()].clone()) catch { _ => { fail Stop.Say("unable to read '$value'") } } } else { format_escapes_only(value, img, index, count) }
+            let text = if value.starts_with("@") { s.limits.read_at_file(value)? } else { format_escapes_only(value, img, index, count) }
             let d = Drawing.new(text, s.style)
-            while d.run(mut img)? is .Some(p) {
-                let more = Settings { geometry: "", compose: compose_named(p.mode) }
-                let list = std.sys.Fs.read(p.path) catch { _ => { fail Stop.Say("unable to open image '${p.path}'") } }
+            while d.run(mut img, s.limits)? is .Some(p) {
+                let more = Settings { limits: s.limits.clone(), defines: s.defines.clone() }
+                let list = s.limits.read_file(p.path)?
                 let o = decode_bytes(list, "", more)?
                 let pic = o[0].clone()
-                if p.w > 0.0 && p.h > 0.0 { pic = resize_any(pic, p.w.to_u64(), p.h.to_u64(), .None) }
-                let m = more.compose ?? .Over
+                if p.w > 0.0 && p.h > 0.0 {
+                    s.limits.check_image(p.w.to_u64(), p.h.to_u64(), pic.channels)?
+                    pic = resize_any(pic, p.w.to_u64(), p.h.to_u64(), .None)
+                }
+                let m = compose_named(p.mode) ?? .Over
                 composite(mut img, pic, p.x.to_i64(), p.y.to_i64(), m, [1.0, 1.0, 0.0, 0.0])
             }
             if text.trim().len() > 0 { img.meta.alpha_on = true }
@@ -1248,7 +1252,7 @@ priv fn profile(mut img: Image, value: str, on: bool, s: Settings) needs { std.s
         return
     }
     let e = extension(value)
-    let d = std.sys.Fs.read(value) catch { _ => { fail Stop.Say("unable to open profile '$value'") } }
+    let d = s.limits.read_file(value)?
     match e {
         "exif" => { img.meta.exif = d }, "xmp" => { img.meta.xmp = d }, "iptc" => { img.meta.iptc = d },
         _ => {
