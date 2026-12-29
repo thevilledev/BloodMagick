@@ -1,7 +1,7 @@
 # bloodmagick
 
 A fast stand-in for everyday ImageMagick, written in [Blood](https://github.com/anomalyco/blood).
-Same commands, same pictures, one 3 MB program.
+Use familiar commands from the CLI or embed the C library.
 
 > **Young project.** Try your own commands before you rely on it. Most things it can't do stop with an
 > error; the [few options it ignores](docs/compatibility.md#not-supported) are listed.
@@ -11,6 +11,7 @@ Same commands, same pictures, one 3 MB program.
 You need Blood 0.0.25.
 
 ```sh
+blood pkg fetch
 blood build bloodmagick.main -o build/bloodmagick
 build/bloodmagick photo.jpg -resize 50% small.webp
 ```
@@ -36,48 +37,22 @@ See [docs/c-ffi.md](docs/c-ffi.md) for the API overview, ownership rules, and ex
 
 ## What it does
 
-- **Files:** PNG, JPEG, WebP, GIF, TIFF, BMP, ICO, QOI and PNM. It also reads SVG and writes PDF.
-- **Editing:** resize, crop, rotate, distort, colour, blur, sharpen, text, drawing, layers and animation.
-- **Not included:** HEIC, AVIF, PSD, camera raw, reading PDF, CMYK, colour profile conversion, and
-  rarer effects.
+- Read and write PNG, JPEG (including CMYK), WebP, GIF, TIFF, BMP, ICO, QOI, MIFF and PNM.
+- Read SVG and flattened PSD images, and write PDF.
+- Resize, crop, rotate, change colours, convert ICC profiles, draw, add text and edit animations.
 
-[docs/compatibility.md](docs/compatibility.md) has the full lists and the known differences.
+See [compatibility](docs/compatibility.md) for supported commands, limits and known differences.
 
-## How close it is
+## Where to start
 
-Compared with ImageMagick 7.1.2-40 on x86-64:
+- [CLI](src/main.blood) and [C API](src/ffi.blood) share the [command engine](src/engine/).
+- [Core](src/core/) holds images, colour and resource limits. [Formats](src/formats/) handles file I/O.
+- Image processing lives in [ops](src/ops/), [resize](src/resize/) and [draw](src/draw/).
+- Run `blood test` for the [Blood tests](tests/blood/). The [C tests](tests/c/) exercise the library.
 
-| Check | Result |
-|---|---|
-| `-resize` | 2,966 of 2,966 cases agree to the last bit, or are refused by both |
-| 349 other commands | 308 exact, 27 nearly the same, 11 drawn or dithered differently, 3 different on purpose |
-| 145 shell commands | 140 alike in output, files and exit codes; 5 known differences |
-| Files | 32 read exactly alike, 30 written and read back correctly |
-
-## How fast it is
-
-A 12-megapixel photo-like picture on an eight-core Intel Xeon virtual machine (vs ImageMagick 6.9.11-60 Q16, 5-run medians):
-
-| Task | ImageMagick | bloodmagick | Eight cores | One core |
-|---|---|---|---|---|
-| JPEG to half size | 257 ms | 117 ms | 2.2x | 1.8x |
-| Web photo: orient, strip, resize, sharpen | 248 ms | 107 ms | 2.3x | 2.1x |
-| JPEG to 1600-pixel WebP | 377 ms | 142 ms | 2.7x | 1.7x |
-| JPEG to PNG | 7080 ms | 1635 ms | 4.3x | 4.3x |
-| Blur | 1288 ms | 156 ms | 8.3x | 4.8x |
-| JPEG saved again at quality 85 | 443 ms | 209 ms | 2.1x | 0.8x |
-| JPEG to 200-pixel thumbnail | 159 ms | 107 ms | 1.5x | 0.8x |
-
-Over all 26 timed commands the median is **2.1x** on eight cores (every command faster, from 1.2x to 8.3x, including `-rotate 10` at 1.7x) and **1.8x** on one core (0.6x to 4.8x). All timings are in [evidence/speed.json](evidence/speed.json).
-
-## Check it yourself
-
-```sh
-./verify.sh
-```
-
-This builds ImageMagick from a pinned commit if needed, then runs the tests, comparisons and timings.
-[tests/compat/reference/build.sh](tests/compat/reference/build.sh) lists what it needs.
+[ImageMagick comparisons](tests/compat/) and [benchmarks](bench/) are optional.
+See [verification](docs/verification.md) for individual commands, the full `./verify.sh` run
+and historical results.
 
 ## Licence
 

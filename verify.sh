@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Run the native tests, ImageMagick comparisons and timings.
-# Usage: ./verify.sh [REFERENCE_DIR]     default: build/reference, built if missing
+# Usage: ./verify.sh [REFERENCE_DIR]     default: .blood/reference, built if missing
 set -euo pipefail
 cd "$(dirname "$0")"
-ref=${1:-build/reference}
+# Blood skips .blood/ when scanning the package for symlinks created by ImageMagick.
+ref=${1:-.blood/reference}
 reports=build/reports
 mkdir -p "$reports"
 plain="$ref/plain/bin/magick"
