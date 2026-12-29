@@ -69,6 +69,17 @@ priv fn svg_valid_override(key: str, value: str) -> bool {
     svg.parse_color(std.bytes.of_str(value), span).is_some()
 }
 
+priv fn svg_css_fallback(raw: str) -> bool {
+    let v = std.text.ascii_lower_str(raw.trim())
+    if !v.ends_with(")") { return false }
+    if v.starts_with("oklch(") { return color.parse_oklch(std.bytes.of_str(v)).is_some() }
+    // Conservatively check other CSS colour functions outside SVG 1.1.
+    for prefix in ["lab(", "lch(", "oklab(", "hwb(", "color(", "color-mix(", "light-dark(", "var("] {
+        if v.starts_with(prefix) && v.len() > prefix.len() + 1 { return true }
+    }
+    false
+}
+
 /// Inline declarations override presentation attributes, regardless of XML attribute order.
 priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
     let props: Map<str, str> = Map.new()
@@ -96,7 +107,7 @@ priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
                     // declaration. Check the local paint server as well as the retained paint.
                     if (key == "fill" || key == "stroke") && std.text.ascii_lower_str(value).starts_with("url(") {
                         let end = value.find(")") ?? value.len()
-                        if end < value.len() {
+                        if end < value.len() && svg_css_fallback(value[end + 1..value.len()]) {
                             props.insert("url:$key", value[0..end + 1].clone())
                         }
                     }
