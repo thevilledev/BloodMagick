@@ -448,9 +448,21 @@ impl Recast for ToCmyk {
     }
 }
 
-/// Drops `img.meta.icc` if its colour space does not match `img.space` (e.g. an RGB profile on a CMYK image).
-pub fn drop_incompatible_icc(mut img: Image) {
-    if img.meta.icc.len() == 0 { return }
+/// Converts an sRGB `Colour` to CMYK `[c, m, y, k]` in 0..65535.
+pub fn srgb_colour_to_cmyk(col: Colour) -> [f32; 4] {
+    let inv = 1.0 / 65535.0
+    let c = 1.0 - clamp_unit(col.r.to_f64() * inv)
+    let m = 1.0 - clamp_unit(col.g.to_f64() * inv)
+    let y = 1.0 - clamp_unit(col.b.to_f64() * inv)
+    let kk = std.num.min(c, std.num.min(m, y))
+    if kk >= 1.0 - 1e-12 { return [0.0, 0.0, 0.0, FULL] }
+    let scale = 65535.0 / (1.0 - kk)
+    [((c - kk) * scale).to_f32(), ((m - kk) * scale).to_f32(), ((y - kk) * scale).to_f32(), (kk * 65535.0).to_f32()]
+}
+
+/// True when `img.meta.icc` parses to a colour space that does not match `img.space`.
+pub fn has_incompatible_icc(img: Image) -> bool {
+    if img.meta.icc.len() == 0 { return false }
     let parsed: Option<incantation.icc.ColorSpace> = try {
         .Some(incantation.icc.parse(img.meta.icc)?.color_space)
     } catch {
@@ -464,8 +476,14 @@ pub fn drop_incompatible_icc(mut img: Image) {
             .Xyz => img.space == .Xyz,
             .Lab => img.space == .Lab,
         }
-        if !ok { img.meta.icc = [] }
+        return !ok
     }
+    false
+}
+
+/// Drops `img.meta.icc` if its colour space does not match `img.space` (e.g. an RGB profile on a CMYK image).
+pub fn drop_incompatible_icc(mut img: Image) {
+    if has_incompatible_icc(img) { img.meta.icc = [] }
 }
 
 /// Converts the pixels to another colour space, by way of sRGB.

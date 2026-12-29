@@ -193,12 +193,12 @@ test "ICC profile transform sRGB to Display P3 and back" {
         img.data[3] = 12345.0
         let srgb = incantation.icc.encode_srgb_icc()
         let p3 = incantation.icc.encode_display_p3_icc()
-        apply_icc_transform(mut img, srgb, p3, .RelativeColorimetric)?
+        apply_icc_transform(mut img, srgb, p3, .RelativeColorimetric, false)?
         assert img.space == .Srgb
         assert img.data[3] == 12345.0
         // sRGB green (0, 1, 0) in Display P3 has R ~ 0.458 * 65535 ~ 30000
         assert img.data[0] > 28000.0 && img.data[0] < 32000.0
-        apply_icc_transform(mut img, p3, srgb, .RelativeColorimetric)?
+        apply_icc_transform(mut img, p3, srgb, .RelativeColorimetric, false)?
         assert img.data[0] < 500.0
         assert (img.data[1] - FULL).abs() < 500.0
         assert img.data[3] == 12345.0
@@ -388,5 +388,95 @@ test "WebP lossy with filtered green-channel alpha round-trips alpha exactly" {
                 assert (dec.data[o + 3] - expected).abs() < 1.0
             }
         }
+    }
+}
+
+test "CMYK JPEG encode and decode round-trips 4 channels and preserves space" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(32, 24, 4, false, 8)
+        img.space = .Cmyk
+        for y in 0..24 {
+            for x in 0..32 {
+                let o = (y * 32 + x) * 4
+                img.data[o] = (x * 8).to_f32() * 257.0
+                img.data[o + 1] = (y * 10).to_f32() * 257.0
+                img.data[o + 2] = 64.0 * 257.0
+                img.data[o + 3] = ((x + y) * 3).to_f32() * 257.0
+            }
+        }
+        let encoded = encode_jpeg(img, JpegOptions { quality: 95, across: 1, down: 1 })?
+        let dec = decode_jpeg(encoded, 8)?
+        assert dec.space == .Cmyk && dec.channels == 4 && !dec.alpha
+        assert !dec.meta.incomplete
+        assert worst(dec, img) < 6.0
+    }
+}
+
+test "cut-off JPEG recovers with incomplete flag and refuses header-only truncation" {
+    provide { std.tasks.PoolTasks } {
+        let img = Image.blank(64, 48, 3, false, 8)
+        for y in 0..48 {
+            for x in 0..64 {
+                let o = (y * 64 + x) * 3
+                img.data[o] = (x * 4).to_f32() * 257.0
+                img.data[o + 1] = (y * 5).to_f32() * 257.0
+                img.data[o + 2] = 120.0 * 257.0
+            }
+        }
+        let full = encode_jpeg(img, JpegOptions { quality: 85 })?
+        let cut = full[0..full.len() * 7 / 10].to_vec()
+        let dec = decode_jpeg(cut, 8)?
+        assert dec.w == 64 && dec.h == 48 && dec.meta.incomplete
+        // Cut before SOS (0xff 0xda) must fail cleanly.
+        let sos: u64 = 0
+        for i in 0..full.len() - 1 {
+            if full[i] == 0xff && full[i + 1] == 0xda { sos = i; break }
+        }
+        assert sos > 2
+        let hdr_only = full[0..sos].to_vec()
+        let refused = try { let _ = decode_jpeg(hdr_only, 8)?; false } catch { Stop.Say(_) => true }
+        assert refused
+    }
+}
+
+test "LanczosSharp filter lookup and support" {
+    assert filter_named("LanczosSharp") == .Some(.LanczosSharp)
+    assert filter_named("lanczossharp") == .Some(.LanczosSharp)
+    assert (Filter.LanczosSharp.support() - 3.0 * 0.9812505644269356).abs() < 1e-12
+}
+
+test "progressive JPEG missing EOI is flagged incomplete, and CMYK compare/level_colours/append work" {
+    provide { std.tasks.PoolTasks } {
+        let rgb = Image.blank(16, 16, 3, false, 8)
+        for i in 0..rgb.data.len() { rgb.data[i] = 32768.0 }
+        let prog = encode_jpeg(rgb, JpegOptions { quality: 85, progressive: true })?
+        // Strip trailing EOI (0xff 0xd9): decoder succeeds, but incomplete must be true.
+        assert prog.len() > 2 && prog[prog.len() - 2] == 0xff && prog[prog.len() - 1] == 0xd9
+        let no_eoi = prog[0..prog.len() - 2].to_vec()
+        let dec = decode_jpeg(no_eoi, 8)?
+        assert dec.meta.incomplete
+
+        // CMYK + RGB measure_difference does not crash.
+        let cmyk = Image.blank(16, 16, 4, false, 8)
+        cmyk.space = .Cmyk
+        for i in 0..256 {
+            cmyk.data[i * 4] = 10000.0
+            cmyk.data[i * 4 + 1] = 20000.0
+            cmyk.data[i * 4 + 2] = 30000.0
+            cmyk.data[i * 4 + 3] = 5000.0
+        }
+        let diff = measure_difference(cmyk, rgb, "rmse", 0.0)?
+        assert diff.1 >= 0.0
+
+        // level_colours on CMYK with non-gray colour does not crash.
+        let lv = cmyk.clone()
+        level_colours(mut lv, Colour { r: FULL, g: 0.0, b: 0.0, a: FULL }, Colour { r: 0.0, g: FULL, b: FULL, a: FULL }, true)
+        assert lv.space == .Cmyk && lv.channels == 4
+
+        // append on opaque CMYK images preserves 4-channel CMYK layout without scrambling.
+        let ap = append([cmyk.clone(), cmyk.clone()], true, .NorthWest, Colour { r: FULL, g: FULL, b: FULL, a: FULL })
+        assert ap.space == .Cmyk && ap.channels == 4 && ap.w == 16 && ap.h == 32
+        assert ap.data[0] == 10000.0 && ap.data[3] == 5000.0
+        assert ap.data[16 * 16 * 4] == 10000.0 && ap.data[16 * 16 * 4 + 3] == 5000.0
     }
 }

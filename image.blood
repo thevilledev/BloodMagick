@@ -45,6 +45,8 @@ pub struct Meta {
     pub pseudo_class: bool = false
     /// Whether ImageMagick's alpha trait is active even without a physical alpha channel.
     pub alpha_on: bool = false
+    /// Whether the source file was cut off or damaged and decoded via recovery.
+    pub incomplete: bool = false
     /// Raw blocks as stored in the file: EXIF without its `Exif\0\0` prefix, ICC, XMP, IPTC.
     pub exif: Vec<u8> = []
     pub icc: Vec<u8> = []

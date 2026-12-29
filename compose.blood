@@ -108,11 +108,11 @@ priv const EPS_COMPOSE: f64 = 0.000000000001
     sa * da * overlap + rest
 }
 
-/// One pixel: `s` over `d`, both as `[r, g, b, a]` from 0 to 1 without premultiplying.
-priv fn blend_pixel(m: Compose, s: [f64; 4], d: [f64; 4], arg: [f64; 4]) -> [f64; 4] {
-    let sa = s[3]
-    let da = d[3]
-    let out: [f64; 4] = [0.0; 4]
+/// One pixel: `s` over `d`, both as `[c0, c1, c2, c3, a]` from 0 to 1 without premultiplying.
+priv fn blend_pixel(m: Compose, s: [f64; 5], d: [f64; 5], arg: [f64; 4]) -> [f64; 5] {
+    let sa = s[4]
+    let da = d[4]
+    let out: [f64; 5] = [0.0; 5]
     // Porter-Duff: the shares of source and destination.
     let share: Option<(f64, f64)> = match m {
         .Over => .Some((1.0, 1.0 - sa)), .DstOver => .Some((1.0 - da, 1.0)), .In => .Some((da, 0.0)), .DstIn => .Some((0.0, sa)),
@@ -121,9 +121,9 @@ priv fn blend_pixel(m: Compose, s: [f64; 4], d: [f64; 4], arg: [f64; 4]) -> [f64
     }
     if share is .Some(f) {
         let a = sa * f.0 + da * f.1
-        out[3] = a
+        out[4] = a
         let g = reciprocal(a)
-        for c in 0..3 { out[c] = if a <= 0.0 { 0.0 } else { (s[c] * sa * f.0 + d[c] * da * f.1) * g } }
+        for c in 0..4 { out[c] = if a <= 0.0 { 0.0 } else { (s[c] * sa * f.0 + d[c] * da * f.1) * g } }
         return out
     }
     match m {
@@ -137,19 +137,19 @@ priv fn blend_pixel(m: Compose, s: [f64; 4], d: [f64; 4], arg: [f64; 4]) -> [f64
                 let a = sa * fs
                 let b = da * fd
                 let t = a + b * (1.0 - a)
-                out[3] = t
-                for c in 0..3 { out[c] = if t <= 0.0 { 0.0 } else { (s[c] * a + d[c] * b * (1.0 - a)) / t } }
+                out[4] = t
+                for c in 0..4 { out[c] = if t <= 0.0 { 0.0 } else { (s[c] * a + d[c] * b * (1.0 - a)) / t } }
                 return out
             }
             let a = std.num.min(sa * fs + da * fd, 1.0)
-            out[3] = a
-            for c in 0..3 { out[c] = if a <= 0.0 { 0.0 } else { std.num.min((s[c] * sa * fs + d[c] * da * fd) / a, 1.0) } }
+            out[4] = a
+            for c in 0..4 { out[c] = if a <= 0.0 { 0.0 } else { std.num.min((s[c] * sa * fs + d[c] * da * fd) / a, 1.0) } }
             out
         },
         .MinusDst | .MinusSrc | .ModulusAdd | .ModulusSubtract | .Mathematics => {
             let a = sa + da - sa * da
-            out[3] = a
-            for c in 0..3 {
+            out[4] = a
+            for c in 0..4 {
                 let x = s[c]
                 let y = d[c]
                 let v = match m {
@@ -168,19 +168,19 @@ priv fn blend_pixel(m: Compose, s: [f64; 4], d: [f64; 4], arg: [f64; 4]) -> [f64
             let ld = (0.212656 * d[0] + 0.715158 * d[1] + 0.072186 * d[2]) * da
             if (ls < ld) == (m == .DarkenIntensity) { s } else { d }
         },
-        .CopyAlpha => [d[0], d[1], d[2], sa],
-        .CopyRed => [s[0], d[1], d[2], da],
-        .CopyGreen => [d[0], s[1], d[2], da],
-        .CopyBlue => [d[0], d[1], s[2], da],
+        .CopyAlpha => [d[0], d[1], d[2], d[3], sa],
+        .CopyRed => [s[0], d[1], d[2], d[3], da],
+        .CopyGreen => [d[0], s[1], d[2], d[3], da],
+        .CopyBlue => [d[0], d[1], s[2], d[3], da],
         .ChangeMask => {
             let r = s[0] - d[0]
             let g = s[1] - d[1]
             let b = s[2] - d[2]
-            if r * r + g * g + b * b <= arg[0] * arg[0] * 3.0 + EPS_COMPOSE { [d[0], d[1], d[2], 0.0] } else { d }
+            if r * r + g * g + b * b <= arg[0] * arg[0] * 3.0 + EPS_COMPOSE { [d[0], d[1], d[2], d[3], 0.0] } else { d }
         },
         .Bumpmap => {
             let l = 0.212656 * s[0] + 0.715158 * s[1] + 0.072186 * s[2]
-            [d[0] * l, d[1] * l, d[2] * l, da]
+            [d[0] * l, d[1] * l, d[2] * l, d[3] * l, da]
         },
         .Modulate | .Hue | .Saturate | .Luminize | .Colorize => {
             if sa <= 0.0 { return d }
@@ -198,19 +198,19 @@ priv fn blend_pixel(m: Compose, s: [f64; 4], d: [f64; 4], arg: [f64; 4]) -> [f64
                     from_hcl(q.0, q.1 * arg[1], q.2 + arg[0] * shift / 32768.0)
                 },
             }
-            [r.0, r.1, r.2, if m == .Modulate { da } else { std.num.max(sa, da) }]
+            [r.0, r.1, r.2, d[3], if m == .Modulate { da } else { std.num.max(sa, da) }]
         },
         _ => {
             let a = sa + da - sa * da
-            out[3] = a
-            for c in 0..3 { out[c] = if a <= 0.0 { 0.0 } else { std.num.max(blend_one(m, s[c], sa, d[c], da) / a, 0.0) } }
+            out[4] = a
+            for c in 0..4 { out[c] = if a <= 0.0 { 0.0 } else { std.num.max(blend_one(m, s[c], sa, d[c], da) / a, 0.0) } }
             out
         },
     }
 }
 
 /// Hue, chroma and luma, each from 0 to 1.
-priv fn to_hcl(p: [f64; 4]) -> (f64, f64, f64) {
+priv fn to_hcl(p: [f64; 5]) -> (f64, f64, f64) {
     let top = std.num.max(p[0], std.num.max(p[1], p[2]))
     let c = top - std.num.min(p[0], std.num.min(p[1], p[2]))
     let h = if c < EPS_COMPOSE { 0.0 } else if p[0] == top { (p[1] - p[2]) / c + (if p[1] < p[2] { 6.0 } else { 0.0 }) } else if p[1] == top { (p[2] - p[0]) / c + 2.0 } else { (p[0] - p[1]) / c + 4.0 }
@@ -234,14 +234,26 @@ priv fn clamps_inputs(m: Compose) -> bool {
     }
 }
 
-@inline priv fn load_pixel(p: [f32], n: u64, alpha: bool) -> [f64; 4] {
+@inline priv fn load_pixel(p: [f32], n: u64, alpha: bool) -> [f64; 5] {
     let r = p[0].to_f64() / 65535.0
-    [r, if n < 3 { r } else { p[1].to_f64() / 65535.0 }, if n < 3 { r } else { p[2].to_f64() / 65535.0 }, if alpha { p[n].to_f64() / 65535.0 } else { 1.0 }]
+    [
+        r,
+        if n < 3 { r } else { p[1].to_f64() / 65535.0 },
+        if n < 3 { r } else { p[2].to_f64() / 65535.0 },
+        if n >= 4 { p[3].to_f64() / 65535.0 } else { 0.0 },
+        if alpha { p[n].to_f64() / 65535.0 } else { 1.0 },
+    ]
 }
 
-@inline priv fn load_pixel_clamped(p: [f32], n: u64, alpha: bool) -> [f64; 4] {
+@inline priv fn load_pixel_clamped(p: [f32], n: u64, alpha: bool) -> [f64; 5] {
     let r = clamp(p[0]).to_f64() / 65535.0
-    [r, if n < 3 { r } else { clamp(p[1]).to_f64() / 65535.0 }, if n < 3 { r } else { clamp(p[2]).to_f64() / 65535.0 }, if alpha { clamp(p[n]).to_f64() / 65535.0 } else { 1.0 }]
+    [
+        r,
+        if n < 3 { r } else { clamp(p[1]).to_f64() / 65535.0 },
+        if n < 3 { r } else { clamp(p[2]).to_f64() / 65535.0 },
+        if n >= 4 { clamp(p[3]).to_f64() / 65535.0 } else { 0.0 },
+        if alpha { clamp(p[n]).to_f64() / 65535.0 } else { 1.0 },
+    ]
 }
 
 /// Draws `src` onto `dst` with its top left corner at (`x`, `y`). `arg` holds the numbers that
@@ -320,11 +332,11 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
                     let inside = in_y && sx >= 0 && sx < sw
                     let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
                     let o = c * ch
-                    let none: [f64; 4] = [0.0; 4]
+                    let none: [f64; 5] = [0.0; 5]
                     let p = if inside { load_pixel(s[at..at + sch], sn, salpha) } else { none }
                     let q = load_pixel(row[o..o + ch], n, alpha)
-                    let sa = clamp_unit(p[3])
-                    let da = clamp_unit(q[3])
+                    let sa = clamp_unit(p[4])
+                    let da = clamp_unit(q[4])
                     let aa = sa + da - sa * da
                     for j in 0..n {
                         let v = if aa <= 0.0 { 0.0 } else { blend_one_clamped(m, p[j], sa, q[j], da) / aa }
@@ -340,12 +352,12 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
                     let inside = in_y && sx >= 0 && sx < sw
                     let at = if inside { (sy * sw + sx).to_u64() * sch } else { 0 }
                     let o = c * ch
-                    let none: [f64; 4] = [0.0; 4]
+                    let none: [f64; 5] = [0.0; 5]
                     let p = if inside { load_pixel_clamped(s[at..at + sch], sn, salpha) } else { none }
                     let q = load_pixel_clamped(row[o..o + ch], n, alpha)
                     let v = blend_pixel(m, p, q, arg)
                     for j in 0..n { row[o + j] = clamp((v[j] * 65535.0).to_f32()) }
-                    if alpha { row[o + n] = clamp((v[3] * 65535.0).to_f32()) }
+                    if alpha { row[o + n] = clamp((v[4] * 65535.0).to_f32()) }
                 }
                 return
             }
@@ -360,12 +372,12 @@ pub fn composite(mut dst: Image, src0: Image, x: i64, y: i64, m: Compose, arg: [
                     if alpha { row[o + n] = 0.0 }
                     continue
                 }
-                let none: [f64; 4] = [0.0; 4]
+                let none: [f64; 5] = [0.0; 5]
                 let p = if inside { load_pixel(s[at..at + sch], sn, salpha) } else { none }
                 let q = load_pixel(row[o..o + ch], n, alpha)
                 let v = blend_pixel(m, p, q, arg)
                 for j in 0..n { row[o + j] = clamp((v[j] * 65535.0).to_f32()) }
-                if alpha { row[o + n] = clamp((v[3] * 65535.0).to_f32()) }
+                if alpha { row[o + n] = clamp((v[4] * 65535.0).to_f32()) }
             }
         }
     }

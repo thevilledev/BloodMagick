@@ -3,7 +3,7 @@
 /// last bits of the result. Don't simplify the arithmetic. See NOTICE.
 namespace bloodmagick
 
-@derive(Copy, Eq, Show) pub enum Filter { Triangle, Catrom, Mitchell, Lanczos, Box, Point, Hermite, Cubic, Robidoux, RobidouxSharp, Gaussian, Quadratic, Lanczos2, Sinc }
+@derive(Copy, Eq, Show) pub enum Filter { Triangle, Catrom, Mitchell, Lanczos, LanczosSharp, Box, Point, Hermite, Cubic, Robidoux, RobidouxSharp, Gaussian, Quadratic, Lanczos2, Sinc }
 
 /// `MagickEpsilon`.
 priv const EPSILON: f64 = 0.000000000001
@@ -61,7 +61,7 @@ pub fn cubic_at(x: f64, b: f64, c: f64) -> f64 {
 }
 
 pub fn Filter.support(f: Filter) -> f64 {
-    match f { .Triangle => 1.0, .Catrom => 2.0, .Mitchell => 2.0, .Lanczos => 3.0, .Box => 0.5, .Point => 0.5, .Hermite => 1.0, .Cubic => 2.0, .Robidoux => 2.0, .RobidouxSharp => 2.0,
+    match f { .Triangle => 1.0, .Catrom => 2.0, .Mitchell => 2.0, .Lanczos => 3.0, .LanczosSharp => 3.0 * 0.9812505644269356, .Box => 0.5, .Point => 0.5, .Hermite => 1.0, .Cubic => 2.0, .Robidoux => 2.0, .RobidouxSharp => 2.0,
         .Gaussian => 2.0, .Quadratic => 1.5, .Lanczos2 => 2.0, .Sinc => 4.0 }
 }
 
@@ -83,6 +83,8 @@ priv fn Filter.weight(f: Filter, at: f64) -> f64 {
         .Sinc => sinc_fast(x),
         // The window is the same function, stretched over the three lobes.
         .Lanczos => sinc_fast(x * (1.0 * reciprocal(3.0))) * sinc_fast(x),
+        // The same with a blur just under 1.
+        .LanczosSharp => { let y = x * reciprocal(0.9812505644269356); sinc_fast(y * (1.0 * reciprocal(3.0))) * sinc_fast(y) },
     }
 }
 

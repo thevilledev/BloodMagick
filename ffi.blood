@@ -500,6 +500,14 @@ pub fn c_bm_has_alpha(wand: u64) -> i32 {
     } ?? -1
 }
 
+@export("bm_is_incomplete")
+pub fn c_bm_is_incomplete(wand: u64) -> i32 {
+    std.hot.try_with_box<Wand, i32>(wand) { w =>
+        if w.engine.images.len() == 0 { return -1 }
+        if w.engine.images[0].meta.incomplete { 1 } else { 0 }
+    } ?? -1
+}
+
 @export("bm_format_dup")
 pub fn c_bm_format_dup(wand: u64) -> Option<std.ffi.MutPtr<u8>> {
     let fmt = std.hot.try_with_box<Wand, str>(wand) { w =>

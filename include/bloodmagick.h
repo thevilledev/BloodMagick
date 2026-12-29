@@ -114,6 +114,8 @@ uint64_t bm_channels(bm_wand_t wand);
 uint64_t bm_depth(bm_wand_t wand);
 /** Returns 1 if the first image has an alpha channel, 0 if not, -1 if empty/invalid. */
 int32_t bm_has_alpha(bm_wand_t wand);
+/** Returns 1 if the first image was decoded via recovery from a cut-off/damaged file, 0 if complete, -1 if empty/invalid. */
+int32_t bm_is_incomplete(bm_wand_t wand);
 /** Returns a newly allocated format string (e.g. "PNG"), or NULL. Free with `bm_string_free`. */
 char *bm_format_dup(bm_wand_t wand);
 

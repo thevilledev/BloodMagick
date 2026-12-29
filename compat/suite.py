@@ -548,6 +548,15 @@ T -level 10%,90% -resize 90x70!
 T -sharpen 0x1 -resize 90x70!
 A ( +clone -edge 1 ) -compose Copy -composite -resize 90x70!
 A -brightness-contrast 10x20 ( -size 120x100 xc:rgba(128,128,128,0.5) ) -compose Difference -composite
+# staged -thumbnail and LanczosSharp across factors, modes and alpha
+A -thumbnail 80x60!
+A -thumbnail 40x30!
+A -thumbnail 20x16!
+A -thumbnail 200x160!
+A -filter LanczosSharp -resize 40x30!
+G -thumbnail 20x16!
+P.png -thumbnail 20x16!
+T -thumbnail 20x16!
 """
 
 

@@ -170,6 +170,8 @@ static void test_rgba_encode_decode_and_transforms(void) {
     assert(bm_wand_exec(w, 5, ops) == BM_OK);
     assert(bm_width(w) == 6 && bm_height(w) == 6);
     assert(bm_channels(w) == 4);
+    assert(bm_is_incomplete(0) == -1);
+    assert(bm_is_incomplete(w) == 0);
 
     bm_free(w2);
     bm_free(w);

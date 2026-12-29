@@ -3,7 +3,7 @@ namespace bloodmagick
 
 pub fn filter_named(name: str) -> Option<Filter> {
     match std.text.ascii_lower_str(name) {
-        "lanczos" => .Some(.Lanczos), "mitchell" => .Some(.Mitchell), "catrom" => .Some(.Catrom), "triangle" | "bilinear" => .Some(.Triangle),
+        "lanczos" => .Some(.Lanczos), "lanczossharp" => .Some(.LanczosSharp), "mitchell" => .Some(.Mitchell), "catrom" => .Some(.Catrom), "triangle" | "bilinear" => .Some(.Triangle),
         "box" => .Some(.Box), "point" => .Some(.Point), "hermite" => .Some(.Hermite), "cubic" | "spline" => .Some(.Cubic), "robidoux" => .Some(.Robidoux),
         "robidouxsharp" => .Some(.RobidouxSharp), "gaussian" => .Some(.Gaussian), "quadratic" => .Some(.Quadratic), "lanczos2" => .Some(.Lanczos2), "sinc" | "sincfast" => .Some(.Sinc),
         _ => .None,

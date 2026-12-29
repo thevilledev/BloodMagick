@@ -105,9 +105,10 @@ priv fn colour_planes(img: Image, pw: u64, ph: u64) -> Vec<u8> needs { std.tasks
     let ch = img.channels
     let src = img.data.view_of()
     let gray = img.is_gray()
+    let cmyk = img.space == .Cmyk
     let w = img.w
     let h = img.h
-    let pitch = if gray { pw } else { pw * 3 }
+    let pitch = if gray { pw } else if cmyk { pw * 4 } else { pw * 3 }
     let out = Vec.zeroed_u8(pitch * ph)
     let rows = rows_per(w * h * ch, pitch)
     std.tasks.par_for_chunks_mut<u8>(mut out, rows * pitch) { i: u64, mut part: [u8] =>
@@ -120,10 +121,37 @@ priv fn colour_planes(img: Image, pw: u64, ph: u64) -> Vec<u8> needs { std.tasks
                 for x in w..pw { part[k * pitch + x] = part[k * pitch + w - 1] }
                 continue
             }
-            ycc_row(s, ch, w, pw, mut part[k * pitch..(k + 1) * pitch], mut rgb)
+            if cmyk {
+                ycck_row(s, ch, w, pw, mut part[k * pitch..(k + 1) * pitch], mut rgb)
+            } else {
+                ycc_row(s, ch, w, pw, mut part[k * pitch..(k + 1) * pitch], mut rgb)
+            }
         }
     }
     out
+}
+
+/// Adobe YCCK row: CMY converted to YCbCr plus inverted K in plane 3.
+@overflow(wrap) @inline(never) priv fn ycck_row(s: [f32], ch: u64, w: u64, pw: u64, mut out: [u8], mut rgb: [i32]) {
+    for x in 0..w {
+        let at = x * ch
+        rgb[x] = byte_bits(s[at]).to_i32()
+        rgb[w + x] = byte_bits(s[at + 1]).to_i32()
+        rgb[w * 2 + x] = byte_bits(s[at + 2]).to_i32()
+        out[pw * 3 + x] = (255 - byte_bits(s[at + 3]).to_i32()).to_u8()
+    }
+    let rs = rgb[0..w]
+    let gs = rgb[w..w * 2]
+    let bs = rgb[w * 2..w * 3]
+    mix_row(rs, gs, bs, 19595, 38470, 7471, 32768, mut out[0..w])
+    mix_row(rs, gs, bs, -11059, -21709, 32768, 8421375, mut out[pw..pw + w])
+    mix_row(rs, gs, bs, 32768, -27439, -5329, 8421375, mut out[pw * 2..pw * 2 + w])
+    for x in w..pw {
+        out[x] = out[w - 1]
+        out[pw + x] = out[pw + w - 1]
+        out[pw * 2 + x] = out[pw * 2 + w - 1]
+        out[pw * 3 + x] = out[pw * 3 + w - 1]
+    }
 }
 
 /// Bytes of one row: first apart by channel, which the colour sums then read eight or more at a time.
@@ -372,10 +400,10 @@ priv fn scan_rows(planes: Vec<Plane>, sc: Scan) -> u64 {
 /// part before, which is known without coding that part.
 @overflow(wrap) priv fn walk(planes: Vec<Plane>, sc: Scan, from: u64, to: u64, mut s: Sink) {
     if sc.all && planes.len() > 1 {
-        let last: [i32; 3] = [0, 0, 0]
+        let last: [i32; 4] = [0, 0, 0, 0]
         let mw = planes[0].blocks_w / planes[0].h_samp
         if from > 0 {
-            for p in 0..3 {
+            for p in 0..planes.len() {
                 let pl = planes[p]
                 last[p] = pl.coef[(from * pl.v_samp * pl.blocks_w - 1) * 64].to_i32()
             }
@@ -384,7 +412,7 @@ priv fn scan_rows(planes: Vec<Plane>, sc: Scan) -> u64 {
             for mx in 0..mw {
                 for p in 0..planes.len() {
                     let pl = planes[p]
-                    let t: u64 = if p == 0 { 0 } else { 1 }
+                    let t: u64 = if p == 0 || p == 3 { 0 } else { 1 }
                     for v in 0..pl.v_samp {
                         for h in 0..pl.h_samp {
                             let at = ((my * pl.v_samp + v) * pl.blocks_w + mx * pl.h_samp + h) * 64
@@ -402,7 +430,7 @@ priv fn scan_rows(planes: Vec<Plane>, sc: Scan) -> u64 {
     }
     // A single plane covers only the blocks that hold image samples.
     let pl = planes[sc.plane]
-    let t: u64 = if sc.plane == 0 { 0 } else { 1 }
+    let t: u64 = if sc.plane == 0 || sc.plane == 3 { 0 } else { 1 }
     let wide = (pl.w + 7) / 8
     let last: i32 = if from > 0 { pl.coef[((from - 1) * pl.blocks_w + wide - 1) * 64].to_i32() } else { 0 }
     for y in from..to {
@@ -467,15 +495,17 @@ priv fn segment(mut out: Vec<u8>, marker: u8, body: [u8]) {
     out.push_bytes(body)
 }
 
-priv fn write_metadata(mut out: Vec<u8>, m: Meta) {
-    let j: Vec<u8> = b"JFIF\x00\x01\x01"
-    let dense = m.density_x > 0.0
-    j.push(if dense { m.units.to_u8() } else { 0 })
-    j.push_u16_be(if dense { (m.density_x + 0.5).to_u16() } else { 1 })
-    j.push_u16_be(if dense { (std.num.max(m.density_y, 1.0) + 0.5).to_u16() } else { 1 })
-    j.push(0)
-    j.push(0)
-    segment(mut out, 0xe0, j)
+priv fn write_metadata(mut out: Vec<u8>, m: Meta, cmyk: bool) {
+    if !cmyk {
+        let j: Vec<u8> = b"JFIF\x00\x01\x01"
+        let dense = m.density_x > 0.0
+        j.push(if dense { m.units.to_u8() } else { 0 })
+        j.push_u16_be(if dense { (m.density_x + 0.5).to_u16() } else { 1 })
+        j.push_u16_be(if dense { (std.num.max(m.density_y, 1.0) + 0.5).to_u16() } else { 1 })
+        j.push(0)
+        j.push(0)
+        segment(mut out, 0xe0, j)
+    }
     if m.exif.len() > 0 && m.exif.len() < 65_500 {
         let b: Vec<u8> = b"Exif\x00\x00"
         b.push_bytes(m.exif)
@@ -494,6 +524,10 @@ priv fn write_metadata(mut out: Vec<u8>, m: Meta) {
         b.push_bytes(m.icc[i * 65_519..std.num.min((i + 1) * 65_519, m.icc.len())])
         segment(mut out, 0xe2, b)
     }
+    if cmyk {
+        // Adobe APP14 marker: version 100, flags 0, transform 2 (YCCK).
+        segment(mut out, 0xee, b"Adobe\x00\x64\x00\x00\x00\x00\x02")
+    }
     for p in m.props {
         if p.0 == "comment" && p.1.len() < 65_000 { segment(mut out, 0xfe, p.1) }
     }
@@ -502,6 +536,7 @@ priv fn write_metadata(mut out: Vec<u8>, m: Meta) {
 pub fn encode_jpeg(img: Image, o: JpegOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
     if img.w > 65_500 || img.h > 65_500 { fail Stop.Say("image too large for JPEG") }
     let gray = img.is_gray()
+    let cmyk = img.space == .Cmyk
     let hs: u64 = if gray { 1 } else if o.across > 0 { o.across } else if o.quality >= 90 { 1 } else { 2 }
     let vs: u64 = if gray { 1 } else if o.down > 0 { o.down } else if o.quality >= 90 { 1 } else { 2 }
     if hs > 2 || vs > 2 || (hs == 1 && vs == 2) { fail Stop.Say("unsupported JPEG sampling factor: use 1x1, 2x1 or 2x2") }
@@ -510,7 +545,7 @@ pub fn encode_jpeg(img: Image, o: JpegOptions) -> Vec<u8> needs { std.tasks.Task
     let lq = quant_table(LUMA_Q, o.quality)
     let cq = quant_table(CHROMA_Q, o.quality)
     let planes: Vec<Plane> = []
-    let full = Samples { w: pw, h: ph, pitch: if gray { pw } else { pw * 3 }, from: 0, data: colour_planes(img, pw, ph) }
+    let full = Samples { w: pw, h: ph, pitch: if gray { pw } else if cmyk { pw * 4 } else { pw * 3 }, from: 0, data: colour_planes(img, pw, ph) }
     planes.push(transform(full, lq, hs, vs, img.w, img.h))
     if !gray {
         for c in 1..3 {
@@ -519,10 +554,14 @@ pub fn encode_jpeg(img: Image, o: JpegOptions) -> Vec<u8> needs { std.tasks.Task
             let chroma_h = (img.h + vs - 1) / vs
             planes.push(if hs == 1 && vs == 1 { transform(full, cq, 1, 1, cw, chroma_h) } else { transform(shrink(full, hs, vs), cq, 1, 1, cw, chroma_h) })
         }
+        if cmyk {
+            full.from = pw * 3
+            planes.push(transform(full, lq, hs, vs, img.w, img.h))
+        }
     }
     let out = Vec.with_capacity<u8>(img.w * img.h / 4 + 4096)
     out.push_bytes(b"\xff\xd8")
-    write_metadata(mut out, img.meta)
+    write_metadata(mut out, img.meta, cmyk)
     let table_count: u64 = if gray { 1 } else { 2 }
     for t in 0..table_count {
         let b: Vec<u8> = [t.to_u8()]
@@ -536,7 +575,7 @@ pub fn encode_jpeg(img: Image, o: JpegOptions) -> Vec<u8> needs { std.tasks.Task
     for p in 0..planes.len() {
         f.push((p + 1).to_u8())
         f.push((planes[p].h_samp * 16 + planes[p].v_samp).to_u8())
-        f.push(if p == 0 { 0 } else { 1 })
+        f.push(if p == 0 || p == 3 { 0 } else { 1 })
     }
     segment(mut out, if o.progressive { 0xc2 } else { 0xc0 }, f)
     let scans: Vec<Scan> = []
@@ -577,12 +616,12 @@ pub fn encode_jpeg(img: Image, o: JpegOptions) -> Vec<u8> needs { std.tasks.Task
             b.push(planes.len().to_u8())
             for p in 0..planes.len() {
                 b.push((p + 1).to_u8())
-                b.push(if p == 0 { 0 } else { 0x11 })
+                b.push(if p == 0 || p == 3 { 0 } else { 0x11 })
             }
         } else {
             b.push(1)
             b.push((sc.plane + 1).to_u8())
-            b.push(if sc.plane == 0 { 0 } else { 0x11 })
+            b.push(if sc.plane == 0 || sc.plane == 3 { 0 } else { 0x11 })
         }
         b.push(sc.from.to_u8())
         b.push((sc.to - 1).to_u8())
@@ -726,14 +765,55 @@ priv fn from_packed8(px: [u8], w: u64, h: u64, ch: u64) -> Image needs { std.tas
     img
 }
 
+/// Checks whether a JPEG bitstream reaches an EOI (0xFF 0xD9) marker.
+priv fn jpeg_has_eoi(d: [u8]) -> bool {
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 { return false }
+    let i: u64 = 2
+    while i < d.len() {
+        if d[i] != 0xff { i += 1; continue }
+        while i < d.len() && d[i] == 0xff { i += 1 }
+        if i >= d.len() { return false }
+        let m = d[i]
+        i += 1
+        if m == 0xd9 { return true }
+        if m == 0x00 || m == 0x01 || (m >= 0xd0 && m <= 0xd8) { continue }
+        if i + 2 > d.len() { return false }
+        let len = (d[i].to_u64() << 8) | d[i + 1].to_u64()
+        if len < 2 || i + len > d.len() { return false }
+        i += len
+        if m == 0xda {
+            while i + 1 < d.len() {
+                if d[i] == 0xff {
+                    let next = d[i + 1]
+                    if next == 0x00 || (next >= 0xd0 && next <= 0xd7) { i += 2; continue }
+                    if next == 0xff { i += 1; continue }
+                    break
+                }
+                i += 1
+            }
+        }
+    }
+    false
+}
+
 pub fn decode_jpeg(d: [u8], eighths: u32) -> Image needs { std.tasks.Tasks } fails { Stop } {
     let head = incantation.jpeg.inspect(d, JPEG_LIMITS) catch { e => { fail jpeg_error(e) } }
     let scale = if eighths == 0 { 8 } else { eighths }
     let gray = head.components == 1
-    let fmt: incantation.jpeg.PixelFormat = if gray { .Gray8 } else { .Rgb8 }
+    let four = head.components == 4
+    let fmt: incantation.jpeg.PixelFormat = if gray { .Gray8 } else if four { .Cmyk8 } else { .Rgb8 }
     let opts = incantation.jpeg.Options { scale: scale, format: fmt, fancy_upsampling: true, limits: JPEG_LIMITS }
-    let px = incantation.jpeg.decode_parallel_with(d, opts) catch { e => { fail jpeg_error(e) } }
-    let img = from_packed8(px.pixels, px.width.to_u64(), px.height.to_u64(), if gray { 1 } else { 3 })
+    let recovered = false
+    let px = incantation.jpeg.decode_parallel_with(d, opts) catch {
+        incantation.jpeg.Error.Malformed => {
+            recovered = true
+            incantation.jpeg.decode_recovered(d, opts) catch { e => { fail jpeg_error(e) } }
+        },
+        e => { fail jpeg_error(e) },
+    }
+    let img = from_packed8(px.pixels, px.width.to_u64(), px.height.to_u64(), if gray { 1 } else if four { 4 } else { 3 })
+    if four { img.space = .Cmyk }
+    if recovered || !jpeg_has_eoi(d) { img.meta.incomplete = true }
     jpeg_metadata(d, mut img.meta)
     img
 }

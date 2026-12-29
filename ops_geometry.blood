@@ -96,6 +96,7 @@ pub fn cut(src: Image, x: i64, y: i64, w: u64, h: u64, fill: Option<Colour>) -> 
     let sw = src.w.to_i64()
     let sh = src.h.to_i64()
     let alpha = src.alpha
+    let space = src.space
     let stride = w * ch
     let rows = rows_per(out.data.len(), stride)
     std.tasks.par_for_chunks_mut<f32>(mut out.data, rows * stride) { i: u64, mut part: [f32] =>
@@ -103,7 +104,7 @@ pub fn cut(src: Image, x: i64, y: i64, w: u64, h: u64, fill: Option<Colour>) -> 
             if !inside && fill is .Some(c) {
                 let k: u64 = 0
                 while k < row.len() {
-                    put_colour(mut row[k..k + ch], c, alpha)
+                    put_colour_space(mut row[k..k + ch], c, alpha, space)
                     k += ch
                 }
             }
@@ -228,7 +229,7 @@ pub fn on_canvas(src: Image, w: u64, h: u64, x: i64, y: i64, back: Colour) -> Im
     out
 }
 
-@derive(Copy) priv struct Over { back: Colour }
+@derive(Copy) priv struct Over { back: Colour, col: [f32; 4], space: Space }
 impl Pixel for Over {
     fn apply(k: Self, mut p: [f32]) {
         let n = p.len() - 1
@@ -237,12 +238,11 @@ impl Pixel for Over {
         let b = k.back.a.to_f64() / 65535.0
         let total = a + b - a * b
         if total <= 0.0 {
-            put_colour(mut p, k.back, true)
+            put_colour_space(mut p, k.back, true, k.space)
             return
         }
         let share = b * (1.0 - a)
-        let c: [f32; 3] = [k.back.r, k.back.g, k.back.b]
-        for i in 0..n { p[i] = ((p[i].to_f64() * a + c[i].to_f64() * share) / total).to_f32() }
+        for i in 0..n { p[i] = ((p[i].to_f64() * a + k.col[i].to_f64() * share) / total).to_f32() }
         p[n] = (total * 65535.0).to_f32()
     }
 }
@@ -251,7 +251,8 @@ impl Pixel for Over {
 pub fn blend_over(mut img: Image, back: Colour) needs { std.tasks.Tasks } {
     if !img.alpha { return }
     if !back.is_gray() { img.to_colour() }
-    par_pixels(mut img, Over { back: back })
+    let col: [f32; 4] = if img.space == .Cmyk { srgb_colour_to_cmyk(back) } else { [back.r, back.g, back.b, 0.0] }
+    par_pixels(mut img, Over { back: back, col: col, space: img.space })
 }
 
 @derive(Copy, Eq) pub enum Turn { Flip, Flop, Half, Right, Left, Transpose, Transverse }
@@ -534,9 +535,13 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
         if (down && p.w != parts[0].w) || (!down && p.h != parts[0].h) { uneven = true }
     }
     if uneven && back.a < FULL { alpha = true }
-    let ch: u64 = (if colour { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
+    let cmyk = true
+    for p in parts { if p.space != .Cmyk { cmyk = false } }
+    let ch: u64 = (if cmyk { 4 } else if colour { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
     let out = Image.blank(w, h, ch, alpha, parts[0].depth)
+    if cmyk { out.space = .Cmyk }
     out.meta = parts[0].meta.clone()
+    if colour && parts[0].space != out.space { out.meta.icc = [] }
     out.meta.pseudo_class = false
     out.meta.palette = 0
     for p in parts { if p.meta.alpha_on { out.meta.alpha_on = true } }
@@ -544,7 +549,7 @@ pub fn append(parts: Vec<Image>, down: bool, gravity: Gravity, back: Colour) -> 
     let at: u64 = 0
     for p in parts {
         let q = p.clone()
-        if colour { q.to_colour() }
+        if cmyk { q.to_space(.Cmyk) } else if colour { q.to_space(.Srgb) }
         if alpha { q.add_alpha() }
         let o = if down { place(match gravity { .North | .Center | .South => .North, .NorthEast | .East | .SouthEast => .NorthEast, _ => .NorthWest }, w, q.h, q.w, q.h, 0, 0) }
             else { place(match gravity { .West | .Center | .East => .West, .SouthWest | .South | .SouthEast => .SouthWest, _ => .NorthWest }, q.w, h, q.w, q.h, 0, 0) }
@@ -564,7 +569,7 @@ pub fn fill_all(mut img: Image, c: Colour) {
     let i: u64 = 0
     let ch = img.channels
     while i < img.data.len() {
-        put_colour(mut img.data.slice_mut(i, i + ch), c, img.alpha)
+        put_colour_space(mut img.data.slice_mut(i, i + ch), c, img.alpha, img.space)
         i += ch
     }
 }
