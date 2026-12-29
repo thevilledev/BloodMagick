@@ -144,7 +144,19 @@ priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64, wand: 
         e.st.limits.check_time()?
         let a = args[i]
         if a == "(" { e.open(); i += 1; continue }
-        if a == ")" { e.close()?; i += 1; continue }
+        if a == ")" {
+            let added = e.images.len()
+            e.close()?
+            if wand {
+                e.st.limits.check_time() catch { Stop.Say(msg) => {
+                    let outer = e.images.len() - added
+                    e.images.truncate(outer)
+                    fail Stop.Say(msg)
+                } }
+            }
+            i += 1
+            continue
+        }
         if (a == "-read" && i + 1 < to) || !is_option(a) || a == "-" {
             if a == "-read" { i += 1 }
             let count = e.images.len()
