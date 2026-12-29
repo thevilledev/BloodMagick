@@ -107,15 +107,17 @@ priv fn unlzw(s: [u8], limit: u64) -> Vec<u8> {
     out
 }
 
-pub fn decode_tiff(d: [u8]) -> Vec<Image> fails { Stop } {
+pub fn decode_tiff(d: [u8], lim: Limits = .{}) -> Vec<Image> fails { Stop } {
     if d.len() < 8 { fail Stop.Say("corrupt TIFF image") }
     let big = d[0] == 'M'
     if t16(d, big, 2)? != 42 { fail Stop.Say("this kind of TIFF file isn't supported") }
     let out: Vec<Image> = []
     let seen: Set<u64> = Set.new()
+    let total_bytes: u64 = 0
     let at = t32(d, big, 4)?
     while at != 0 && out.len() < 10_000 {
         if !seen.insert(at) { break }
+        lim.check_list_length(out.len() + 1)?
         let n = t16(d, big, at)?
         let tags: Map<u64, Vec<u64>> = Map.new()
         for i in 0..n {
@@ -130,7 +132,17 @@ pub fn decode_tiff(d: [u8]) -> Vec<Image> fails { Stop } {
             let halves: u64 = if size == 8 { 2 } else { 1 }
             tags.insert(id, values(d, big, Tag { kind: if size == 8 { 4 } else { kind }, count: count * halves, at: place })?)
         }
-        out.push(tiff_page(d, big, tags)?)
+        let rem_lim = lim.clone()
+        let ceil = rem_lim.ram_ceiling()
+        if total_bytes >= ceil { fail Stop.Say("memory limit exceeded (${total_bytes} bytes live, limit ${ceil} bytes)") }
+        if total_bytes > 0 {
+            rem_lim.memory = ceil - total_bytes
+            rem_lim.map = 0
+        }
+        let page = tiff_page(d, big, tags, rem_lim)?
+        total_bytes += image_bytes(page)
+        lim.check_total_bytes(total_bytes)?
+        out.push(page)
         at = t32(d, big, at + 2 + n * 12)?
     }
     if out.len() == 0 { fail Stop.Say("TIFF file has no image") }
@@ -142,7 +154,7 @@ priv fn one(tags: Map<u64, Vec<u64>>, id: u64, other: u64) -> u64 {
     other
 }
 
-priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>) -> Image fails { Stop } {
+priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>, lim: Limits) -> Image fails { Stop } {
     let w = one(tags, 256, 0)
     let h = one(tags, 257, 0)
     let bits = one(tags, 258, 1)
@@ -163,6 +175,7 @@ priv fn tiff_page(d: [u8], big: bool, tags: Map<u64, Vec<u64>>) -> Image fails {
     let palette = tags.get(320) ?? []
     if photo == 3 && (bits > 16 || palette.len() < (3u64 << bits)) { fail Stop.Say("corrupt TIFF image") }
     let ch: u64 = (if photo == 5 { 4 } else if photo >= 2 { 3 } else { 1 }) + (if alpha { 1 } else { 0 })
+    lim.check_image(w, h, ch)?
     let img = Image.blank(w, h, ch, alpha, if bits > 8 { 16 } else { 8 })
     if photo == 3 {
         img.meta.pseudo_class = true

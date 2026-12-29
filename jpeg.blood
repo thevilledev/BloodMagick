@@ -796,11 +796,15 @@ priv fn jpeg_has_eoi(d: [u8]) -> bool {
     false
 }
 
-pub fn decode_jpeg(d: [u8], eighths: u32) -> Image needs { std.tasks.Tasks } fails { Stop } {
+pub fn decode_jpeg(d: [u8], eighths: u32, lim: Limits = .{}) -> Image needs { std.tasks.Tasks } fails { Stop } {
     let head = incantation.jpeg.inspect(d, JPEG_LIMITS) catch { e => { fail jpeg_error(e) } }
     let scale = if eighths == 0 { 8 } else { eighths }
+    let sw = (head.width.to_u64() * scale.to_u64() + 7) / 8
+    let sh = (head.height.to_u64() * scale.to_u64() + 7) / 8
     let gray = head.components == 1
     let four = head.components == 4
+    let ch: u64 = if gray { 1 } else if four { 4 } else { 3 }
+    lim.check_image(sw, sh, ch)?
     let fmt: incantation.jpeg.PixelFormat = if gray { .Gray8 } else if four { .Cmyk8 } else { .Rgb8 }
     let opts = incantation.jpeg.Options { scale: scale, format: fmt, fancy_upsampling: true, limits: JPEG_LIMITS }
     let recovered = false
@@ -811,7 +815,7 @@ pub fn decode_jpeg(d: [u8], eighths: u32) -> Image needs { std.tasks.Tasks } fai
         },
         e => { fail jpeg_error(e) },
     }
-    let img = from_packed8(px.pixels, px.width.to_u64(), px.height.to_u64(), if gray { 1 } else if four { 4 } else { 3 })
+    let img = from_packed8(px.pixels, px.width.to_u64(), px.height.to_u64(), ch)
     if four { img.space = .Cmyk }
     if recovered || !jpeg_has_eoi(d) { img.meta.incomplete = true }
     jpeg_metadata(d, mut img.meta)

@@ -74,7 +74,7 @@ priv fn miff_dispose_name(d: Dispose) -> str {
 }
 
 /// Decodes one or more concatenated MIFF images.
-pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
+pub fn decode_miff(d: [u8], lim: Limits = .{}) -> Vec<Image> fails { Stop } {
     let out: Vec<Image> = []
     let total_samples: u64 = 0
     let at: u64 = 0
@@ -183,10 +183,13 @@ pub fn decode_miff(d: [u8]) -> Vec<Image> fails { Stop } {
         if pseudo && sp == .Cmyk { fail Stop.Say("MIFF: PseudoClass CMYK is not supported") }
         if pseudo && is_float { fail Stop.Say("MIFF: floating-point PseudoClass is not supported") }
         let out_ch = if pseudo { 3 + (if matte { 1 } else { 0 }) } else { ch }
+        lim.check_list_length(out.len() + 1)?
+        lim.check_image(cols, rows, out_ch)?
         if !size_ok(cols, rows, out_ch) { fail Stop.Say("MIFF: image exceeds the size limit") }
         let frame_samples = cols * rows * out_ch
         if frame_samples > MAX_SAMPLES - total_samples { fail Stop.Say("MIFF: image sequence exceeds the size limit") }
         total_samples += frame_samples
+        lim.check_total_bytes(total_samples * 4)?
 
         // Read embedded profiles in header order.
         let icc: Vec<u8> = []

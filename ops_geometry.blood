@@ -196,8 +196,8 @@ priv fn crop_box(src: Image, x: i64, y: i64, w: u64, h: u64, pw: u64, ph: u64) -
     out
 }
 
-/// `-extent`: a canvas of the given size with the image placed on the background.
-pub fn extent(src: Image, text: str, gravity: Gravity, back: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+/// Computes target canvas dimensions for `-extent` (supporting ratios, percentages, offsets, and `>`/`<`).
+pub fn extent_size(src: Image, text: str) -> (u64, u64) fails { Stop } {
     let g = parse_geo(text)?
     let w = src.w
     let h = src.h
@@ -214,6 +214,15 @@ pub fn extent(src: Image, text: str, gravity: Gravity, back: Colour) -> Image ne
     if g.shrink { w = std.num.min(w, src.w); h = std.num.min(h, src.h) }
     if g.grow { w = std.num.max(w, src.w); h = std.num.max(h, src.h) }
     if !size_ok(w, h, 4) { fail Stop.Say("invalid geometry '$text'") }
+    (w, h)
+}
+
+/// `-extent`: a canvas of the given size with the image placed on the background.
+pub fn extent(src: Image, text: str, gravity: Gravity, back: Colour) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let g = parse_geo(text)?
+    let sz = extent_size(src, text)?
+    let w = sz.0
+    let h = sz.1
     let p = place(gravity, src.w, src.h, w, h, whole(g.x ?? 0.0), whole(g.y ?? 0.0))
     on_canvas(src, w, h, -p.0, -p.1, back)
 }

@@ -1,0 +1,659 @@
+/// Resource limits and ImageMagick-compatible `policy.xml` security policy.
+/// Limits flow from built-in defaults -> `policy.xml` -> `MAGICK_*_LIMIT` env vars -> `-limit`.
+/// Environment variables and `-limit` can never raise a limit above what `policy.xml` allows.
+namespace bloodmagick
+
+pub const UNLIMITED: u64 = 18_446_744_073_709_551_615
+pub const DEFAULT_MEMORY_BYTES: u64 = 8_000_000_000
+
+/// Where a resource limit value came from.
+@derive(Copy) pub enum LimitSource { Policy, Env, Cli }
+
+/// One `<policy .../>` entry from `policy.xml`.
+pub struct PolicyRule {
+    pub domain: str = ""
+    pub name: str = ""
+    pub pattern: str = ""
+    pub rights: str = ""
+    pub value: str = ""
+}
+
+/// Active resource limits, policy ceilings, and security policy rules.
+pub struct Limits {
+    pub width: u64 = MAX_SIDE
+    pub height: u64 = MAX_SIDE
+    pub area: u64 = MAX_SAMPLES
+    pub memory: u64 = DEFAULT_MEMORY_BYTES
+    pub map: u64 = 0
+    pub disk: u64 = UNLIMITED
+    pub list_length: u64 = UNLIMITED
+    /// Time limit in nanoseconds (`UNLIMITED` when unset).
+    pub time_ns: u64 = UNLIMITED
+    pub thread: u64 = 0
+
+    // Ceilings established by `policy.xml` (`UNLIMITED` when not restricted by policy).
+    priv pol_width: u64 = UNLIMITED
+    priv pol_height: u64 = UNLIMITED
+    priv pol_area: u64 = UNLIMITED
+    priv pol_memory: u64 = UNLIMITED
+    priv pol_map: u64 = UNLIMITED
+    priv pol_disk: u64 = UNLIMITED
+    priv pol_list_length: u64 = UNLIMITED
+    priv pol_time_ns: u64 = UNLIMITED
+
+    pub rules: Vec<PolicyRule> = []
+    pub policy_paths: Vec<str> = []
+    /// Monotonic start timestamp in nanoseconds (0 when not armed).
+    pub start_ns: u64 = 0
+}
+
+/// Saturating addition on `u64`.
+@inline priv fn sat_add(a: u64, b: u64) -> u64 {
+    if a > UNLIMITED - b { UNLIMITED } else { a + b }
+}
+
+/// Saturating multiplication on `u64`.
+@inline priv fn sat_mul(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 { return 0 }
+    if a > UNLIMITED / b { UNLIMITED } else { a * b }
+}
+
+/// Parses an ImageMagick resource value such as `100MiB`, `512MB`, `1GP`, `2000`, `unlimited`.
+pub fn parse_limit_value(text0: str, is_time: bool) -> u64 fails { Stop } {
+    let text = text0.trim()
+    if text.len() == 0 { fail Stop.Say("invalid limit value '$text0'") }
+    let low = std.text.ascii_lower_str(text)
+    if low == "unlimited" { return UNLIMITED }
+
+    // Split leading numeric part (digits and optional decimal point) from suffix.
+    let i: u64 = 0
+    let seen_digit = false
+    let seen_dot = false
+    while i < low.len() {
+        let b = low.byte(i)
+        if b >= '0' && b <= '9' {
+            seen_digit = true
+            i += 1
+        } else if b == '.' && !seen_dot {
+            seen_dot = true
+            i += 1
+        } else {
+            break
+        }
+    }
+    if !seen_digit { fail Stop.Say("invalid limit value '$text0'") }
+    let num_str = low[0..i].clone()
+    let suf = low[i..low.len()].trim()
+
+    if is_time {
+        let mult_ns: f64 = match suf {
+            "" | "s" | "sec" | "secs" | "second" | "seconds" => 1_000_000_000.0,
+            "ms" => 1_000_000.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60_000_000_000.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000_000_000.0,
+            "d" | "day" | "days" => 86_400_000_000_000.0,
+            _ => { fail Stop.Say("invalid time limit '$text0'") },
+        }
+        let v = std.num.parse_f64(num_str) catch { std.Malformed => { fail Stop.Say("invalid time limit '$text0'") } }
+        if v < 0.0 { fail Stop.Say("invalid time limit '$text0'") }
+        let ns = v * mult_ns
+        if ns >= 18_446_744_073_709_551_000.0 { return UNLIMITED }
+        return ns.to_u64()
+    }
+
+    let mult: u64 = match suf {
+        "" | "b" | "p" => 1,
+        "k" | "kb" | "kp" => 1_000,
+        "ki" | "kib" | "kip" => 1024,
+        "m" | "mb" | "mp" => 1_000_000,
+        "mi" | "mib" | "mip" => 1024 * 1024,
+        "g" | "gb" | "gp" => 1_000_000_000,
+        "gi" | "gib" | "gip" => 1024 * 1024 * 1024,
+        "t" | "tb" | "tp" => 1_000_000_000_000,
+        "ti" | "tib" | "tip" => 1024u64 * 1024 * 1024 * 1024,
+        "pb" | "pp" => 1_000_000_000_000_000,
+        "pi" | "pib" | "pip" => 1024u64 * 1024 * 1024 * 1024 * 1024,
+        "e" | "eb" | "ep" => 1_000_000_000_000_000_000,
+        "ei" | "eib" | "eip" => 1024u64 * 1024 * 1024 * 1024 * 1024 * 1024,
+        _ => { fail Stop.Say("invalid limit value '$text0'") },
+    }
+    if !seen_dot {
+        let base = std.num.parse_u64(num_str) catch { std.Malformed | std.Overflow => { fail Stop.Say("invalid limit value '$text0'") } }
+        return sat_mul(base, mult)
+    }
+    let v = std.num.parse_f64(num_str) catch { std.Malformed => { fail Stop.Say("invalid limit value '$text0'") } }
+    if v < 0.0 { fail Stop.Say("invalid limit value '$text0'") }
+    let total = v * mult.to_f64()
+    if total >= 18_446_744_073_709_551_000.0 { return UNLIMITED }
+    total.to_u64()
+}
+
+/// Sets a resource limit. When `source` is `.Policy`, also lowers the policy ceiling.
+/// Non-policy calls are clamped to the policy ceiling (policy always wins).
+pub fn Limits.set(mut lim: Limits, name0: str, val_str: str, source: LimitSource) fails { Stop } {
+    let from_policy = source is .Policy
+    let from_cli = source is .Cli
+    let name = std.text.ascii_lower_str(name0.trim())
+    if name == "thread" {
+        let v = parse_limit_value(val_str, false)?
+        if from_cli {
+            fail Stop.Say("resource limit 'thread' isn't supported at runtime; set BLOOD_THREADS before startup")
+        }
+        lim.thread = v
+        return
+    }
+    if name == "time" {
+        let v = parse_limit_value(val_str, true)?
+        if from_policy {
+            lim.pol_time_ns = std.num.min(lim.pol_time_ns, v)
+            lim.time_ns = std.num.min(lim.time_ns, lim.pol_time_ns)
+        } else {
+            lim.time_ns = std.num.min(v, lim.pol_time_ns)
+        }
+        return
+    }
+    if name == "file" || name == "throttle" || name == "max-profile-size" {
+        let _ = parse_limit_value(val_str, false)?
+        return
+    }
+    let v = parse_limit_value(val_str, false)?
+    match name {
+        "width" => {
+            if from_policy {
+                lim.pol_width = std.num.min(lim.pol_width, v)
+                lim.width = std.num.min(lim.width, lim.pol_width)
+            } else {
+                lim.width = std.num.min(v, lim.pol_width)
+            }
+        },
+        "height" => {
+            if from_policy {
+                lim.pol_height = std.num.min(lim.pol_height, v)
+                lim.height = std.num.min(lim.height, lim.pol_height)
+            } else {
+                lim.height = std.num.min(v, lim.pol_height)
+            }
+        },
+        "area" => {
+            if from_policy {
+                lim.pol_area = std.num.min(lim.pol_area, v)
+                lim.area = std.num.min(lim.area, lim.pol_area)
+            } else {
+                lim.area = std.num.min(v, lim.pol_area)
+            }
+        },
+        "memory" => {
+            if from_policy {
+                lim.pol_memory = std.num.min(lim.pol_memory, v)
+                lim.memory = std.num.min(lim.memory, lim.pol_memory)
+            } else {
+                lim.memory = std.num.min(v, lim.pol_memory)
+            }
+        },
+        "map" => {
+            if from_policy {
+                lim.pol_map = std.num.min(lim.pol_map, v)
+                lim.map = if lim.map == 0 { lim.pol_map } else { std.num.min(lim.map, lim.pol_map) }
+            } else {
+                lim.map = std.num.min(v, lim.pol_map)
+            }
+        },
+        "disk" => {
+            if from_policy {
+                lim.pol_disk = std.num.min(lim.pol_disk, v)
+                lim.disk = std.num.min(lim.disk, lim.pol_disk)
+            } else {
+                lim.disk = std.num.min(v, lim.pol_disk)
+            }
+        },
+        "list-length" | "list_length" => {
+            if from_policy {
+                lim.pol_list_length = std.num.min(lim.pol_list_length, v)
+                lim.list_length = std.num.min(lim.list_length, lim.pol_list_length)
+            } else {
+                lim.list_length = std.num.min(v, lim.pol_list_length)
+            }
+        },
+        _ => { fail Stop.Say("unrecognized resource limit '$name0'") },
+    }
+}
+
+/// Effective RAM ceiling in bytes (`memory + map`, since BloodMagick has no disk pixel cache).
+pub fn Limits.ram_ceiling(lim: Limits) -> u64 {
+    sat_add(lim.memory, lim.map)
+}
+
+/// Checks single-image dimensions, area, and per-image memory BEFORE allocating pixels.
+pub fn Limits.check_image(lim: Limits, w: u64, h: u64, channels: u64) fails { Stop } {
+    if w == 0 || h == 0 || channels == 0 || channels > 5 {
+        fail Stop.Say("invalid image dimensions ${w}x${h}")
+    }
+    if w > lim.width || w > MAX_SIDE {
+        fail Stop.Say("width or height exceeds limit (${w}x${h}, width limit ${lim.width})")
+    }
+    if h > lim.height || h > MAX_SIDE {
+        fail Stop.Say("width or height exceeds limit (${w}x${h}, height limit ${lim.height})")
+    }
+    let pixels = sat_mul(w, h)
+    if pixels > lim.area {
+        fail Stop.Say("image area exceeds limit (${w}x${h} = ${pixels} pixels, area limit ${lim.area})")
+    }
+    let samples = sat_mul(pixels, channels)
+    if samples > MAX_SAMPLES {
+        fail Stop.Say("image exceeds maximum sample count")
+    }
+    let bytes = sat_mul(samples, 4)
+    let ceil = lim.ram_ceiling()
+    if bytes > ceil {
+        fail Stop.Say("memory limit exceeded (${bytes} bytes needed, limit ${ceil} bytes)")
+    }
+}
+
+/// Checks that total live pixel bytes across all images in memory stay within `memory + map`.
+pub fn Limits.check_total_bytes(lim: Limits, total_bytes: u64) fails { Stop } {
+    let ceil = lim.ram_ceiling()
+    if total_bytes > ceil {
+        fail Stop.Say("memory limit exceeded (${total_bytes} bytes live, limit ${ceil} bytes)")
+    }
+}
+
+/// Checks that a list/animation length stays within `list-length`.
+pub fn Limits.check_list_length(lim: Limits, count: u64) fails { Stop } {
+    if count > lim.list_length {
+        fail Stop.Say("image list length (${count}) exceeds list-length limit (${lim.list_length})")
+    }
+}
+
+/// Checks elapsed monotonic time against `time_ns`.
+pub fn Limits.check_time(lim: Limits) needs { std.sys.Clock } fails { Stop } {
+    if lim.time_ns == UNLIMITED || lim.start_ns == 0 { return }
+    let now = std.sys.Clock.now()
+    if now >= lim.start_ns && (now - lim.start_ns) >= lim.time_ns {
+        fail Stop.Say("time limit exceeded")
+    }
+}
+
+/// Glob matcher supporting `*`, `?`, and `{A,B,C}` brace alternation (case-insensitive when `ci` is true).
+priv fn policy_glob_match(pat0: str, text0: str, ci: bool) -> bool {
+    let pat = if ci { std.text.ascii_lower_str(pat0) } else { pat0.clone() }
+    let text = if ci { std.text.ascii_lower_str(text0) } else { text0.clone() }
+    let lb = pat.find("{") ?? pat.len()
+    if lb < pat.len() {
+        let tail = pat[lb..pat.len()]
+        let rel_rb = tail.find("}") ?? tail.len()
+        if rel_rb < tail.len() {
+            let rb = lb + rel_rb
+            let pre = pat[0..lb].clone()
+            let suf = pat[rb + 1..pat.len()].clone()
+            let inner = pat[lb + 1..rb].clone()
+            let start: u64 = 0
+            for k in 0..inner.len() + 1 {
+                if k == inner.len() || inner.byte(k) == ',' {
+                    let alt = "${pre}${inner[start..k]}${suf}"
+                    if policy_glob_match(alt, text, false) { return true }
+                    start = k + 1
+                }
+            }
+            return false
+        }
+    }
+    glob_simple(pat, text)
+}
+
+priv fn glob_simple(p: str, s: str) -> bool {
+    let pi: u64 = 0
+    let si: u64 = 0
+    let star_p: u64 = UNLIMITED
+    let star_s: u64 = 0
+    while si < s.len() {
+        if pi < p.len() && (p.byte(pi) == '?' || p.byte(pi) == s.byte(si)) {
+            pi += 1
+            si += 1
+        } else if pi < p.len() && p.byte(pi) == '*' {
+            star_p = pi
+            star_s = si
+            pi += 1
+        } else if star_p != UNLIMITED {
+            pi = star_p + 1
+            star_s += 1
+            si = star_s
+        } else {
+            return false
+        }
+    }
+    while pi < p.len() && p.byte(pi) == '*' { pi += 1 }
+    pi == p.len()
+}
+
+/// Checks whether `rights_str` (e.g. `"none"`, `"read"`, `"read|write"`) grants `need` (`"read"` or `"write"`).
+priv fn rights_grant(rights_str: str, need: str) -> bool {
+    let low = std.text.ascii_lower_str(rights_str.trim())
+    if low == "none" || low.len() == 0 { return false }
+    if low == "all" { return true }
+    let start: u64 = 0
+    for i in 0..low.len() + 1 {
+        if i == low.len() || low.byte(i) == '|' || low.byte(i) == ' ' || low.byte(i) == ',' {
+            let tok = low[start..i].trim()
+            if tok == need { return true }
+            start = i + 1
+        }
+    }
+    false
+}
+
+/// Canonical ImageMagick coder name for policy matching.
+priv fn canonical_coder(kind: str) -> str {
+    match std.text.ascii_lower_str(kind) {
+        "jpg" | "jpeg" | "jpe" | "pjpeg" | "jfif" => "JPEG",
+        "png" | "png00" | "png8" | "png24" | "png32" | "png48" | "png64" => "PNG",
+        "tif" | "tiff" | "ptif" => "TIFF",
+        "webp" => "WEBP",
+        "gif" | "gif87" => "GIF",
+        "bmp" | "bmp2" | "bmp3" | "dib" => "BMP",
+        "ico" | "icon" => "ICO",
+        "pnm" | "ppm" | "pgm" | "pbm" | "pam" => "PNM",
+        "qoi" => "QOI",
+        "miff" => "MIFF",
+        "svg" | "svgz" => "SVG",
+        "pdf" => "PDF",
+        "psd" => "PSD",
+        other => std.text.ascii_upper_str(other),
+    }
+}
+
+/// Checks `coder` policy rules for `kind` and `need` (`"read"` or `"write"`).
+/// Rules are evaluated in order (later matching rules override earlier ones within a policy,
+/// and system policies are appended after user policies so user policies cannot weaken system denies).
+pub fn Limits.check_coder(lim: Limits, kind: str, need: str) fails { Stop } {
+    if lim.rules.len() == 0 { return }
+    let canon = canonical_coder(kind)
+    let raw = std.text.ascii_upper_str(kind)
+    let allowed = true
+    for r in lim.rules {
+        if r.domain != "coder" { continue }
+        if policy_glob_match(r.pattern, canon, true) || policy_glob_match(r.pattern, raw, true) {
+            allowed = rights_grant(r.rights, need)
+        }
+    }
+    if !allowed {
+        fail Stop.Say("attempt to perform an operation not authorized by the security policy '$canon'")
+    }
+}
+
+/// Checks `path` policy rules for `path` and `need` (`"read"` or `"write"`).
+pub fn Limits.check_path(lim: Limits, path: str, need: str) fails { Stop } {
+    if lim.rules.len() == 0 || path.len() == 0 { return }
+    let allowed = true
+    for r in lim.rules {
+        if r.domain != "path" { continue }
+        if policy_glob_match(r.pattern, path, false) {
+            allowed = rights_grant(r.rights, need)
+        }
+    }
+    if !allowed {
+        fail Stop.Say("attempt to perform an operation not authorized by the security policy '$path'")
+    }
+}
+
+/// Parses an ImageMagick `policy.xml` file strictly. Malformed XML fails with a clear error.
+pub fn parse_policy_xml(text: str, source: str) -> Vec<PolicyRule> fails { Stop } {
+    let rules: Vec<PolicyRule> = []
+    let i: u64 = 0
+    let n = text.len()
+    let in_map = false
+    let saw_map = false
+    while i < n {
+        // Skip whitespace
+        while i < n && (text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\n' || text.byte(i) == '\r') { i += 1 }
+        if i >= n { break }
+        if text.byte(i) != '<' {
+            fail Stop.Say("malformed policy file '$source': unexpected text outside XML tag")
+        }
+        // Comment <!-- ... -->
+        if i + 4 <= n && text[i..i + 4] == "<!--" {
+            let rest = text[i + 4..n]
+            let end = rest.find("-->") ?? rest.len()
+            if end >= rest.len() { fail Stop.Say("malformed policy file '$source': unclosed XML comment") }
+            i = i + 4 + end + 3
+            continue
+        }
+        // Processing instruction <? ... ?>
+        if i + 2 <= n && text[i..i + 2] == "<?" {
+            let rest = text[i + 2..n]
+            let end = rest.find("?>") ?? rest.len()
+            if end >= rest.len() { fail Stop.Say("malformed policy file '$source': unclosed processing instruction") }
+            i = i + 2 + end + 2
+            continue
+        }
+        // DOCTYPE <!DOCTYPE ...> including internal DTD subset [ ... ]
+        if i + 2 <= n && text[i..i + 2] == "<!" {
+            i += 2
+            let brackets: i32 = 0
+            let closed = false
+            while i < n {
+                let c = text.byte(i)
+                if c == '[' { brackets += 1 }
+                else if c == ']' && brackets > 0 { brackets -= 1 }
+                else if c == '>' && brackets == 0 { i += 1; closed = true; break }
+                i += 1
+            }
+            if !closed { fail Stop.Say("malformed policy file '$source': unclosed declaration") }
+            continue
+        }
+        // Closing tag </...>
+        if i + 2 <= n && text[i..i + 2] == "</" {
+            i += 2
+            let start = i
+            while i < n && text.byte(i) != '>' { i += 1 }
+            if i >= n { fail Stop.Say("malformed policy file '$source': unclosed closing tag") }
+            let tag = text[start..i].trim()
+            i += 1
+            if tag == "policymap" {
+                if !in_map { fail Stop.Say("malformed policy file '$source': unexpected </policymap>") }
+                in_map = false
+            } else if tag != "policy" {
+                fail Stop.Say("malformed policy file '$source': unexpected closing tag '</$tag>'")
+            }
+            continue
+        }
+        // Opening tag <name attrs... [/]>
+        i += 1
+        let tstart = i
+        while i < n && text.byte(i) != ' ' && text.byte(i) != '\t' && text.byte(i) != '\n' && text.byte(i) != '\r' && text.byte(i) != '/' && text.byte(i) != '>' { i += 1 }
+        if i == tstart { fail Stop.Say("malformed policy file '$source': empty XML tag") }
+        let tag = text[tstart..i].clone()
+        let attrs: Map<str, str> = Map.new()
+        let self_close = false
+        while i < n {
+            while i < n && (text.byte(i) == ' ' || text.byte(i) == '\t' || text.byte(i) == '\n' || text.byte(i) == '\r') { i += 1 }
+            if i >= n { fail Stop.Say("malformed policy file '$source': unclosed tag '<$tag>'") }
+            if text.byte(i) == '>' { i += 1; break }
+            if text.byte(i) == '/' {
+                if i + 1 >= n || text.byte(i + 1) != '>' { fail Stop.Say("malformed policy file '$source': expected '/>' in '<$tag>'") }
+                self_close = true
+                i += 2
+                break
+            }
+            let astart = i
+            while i < n && text.byte(i) != '=' && text.byte(i) != ' ' && text.byte(i) != '\t' && text.byte(i) != '>' { i += 1 }
+            let aname = std.text.ascii_lower_str(text[astart..i].clone())
+            while i < n && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+            if i >= n || text.byte(i) != '=' { fail Stop.Say("malformed policy file '$source': missing '=' for attribute '$aname'") }
+            i += 1
+            while i < n && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+            if i >= n || (text.byte(i) != '"' && text.byte(i) != '\'') {
+                fail Stop.Say("malformed policy file '$source': unquoted attribute '$aname'")
+            }
+            let q = text.byte(i)
+            i += 1
+            let vstart = i
+            while i < n && text.byte(i) != q { i += 1 }
+            if i >= n { fail Stop.Say("malformed policy file '$source': unclosed quote for attribute '$aname'") }
+            let aval = text[vstart..i].clone()
+            i += 1
+            attrs.insert(aname, aval)
+        }
+        if tag == "policymap" {
+            saw_map = true
+            if !self_close { in_map = true }
+        } else if tag == "policy" {
+            if !in_map { fail Stop.Say("malformed policy file '$source': <policy> outside <policymap>") }
+            let dom = std.text.ascii_lower_str(if attrs.get_view("domain") is .Some(v) { v.to_owned() } else { "" })
+            let r = PolicyRule {
+                domain: dom,
+                name: if attrs.get_view("name") is .Some(v) { v.to_owned() } else { "" },
+                pattern: if attrs.get_view("pattern") is .Some(v) { v.to_owned() } else { "" },
+                rights: if attrs.get_view("rights") is .Some(v) { v.to_owned() } else { "" },
+                value: if attrs.get_view("value") is .Some(v) { v.to_owned() } else { "" },
+            }
+            rules.push(r)
+        } else {
+            fail Stop.Say("malformed policy file '$source': unknown element '<$tag>'")
+        }
+    }
+    if !saw_map || in_map {
+        fail Stop.Say("malformed policy file '$source': missing or unclosed <policymap>")
+    }
+    rules
+}
+
+/// Applies parsed policy rules to `lim`.
+pub fn Limits.apply_policy_rules(mut lim: Limits, rules: Vec<PolicyRule>) fails { Stop } {
+    for r in rules {
+        if r.domain == "resource" {
+            if r.name.len() > 0 && r.value.len() > 0 {
+                lim.set(r.name, r.value, .Policy)?
+            }
+        }
+        lim.rules.push(r.clone())
+    }
+}
+
+/// Loads `policy.xml` from `MAGICK_CONFIGURE_PATH` and standard IM7 directories, then applies `MAGICK_*_LIMIT` env vars.
+pub fn load_limits() -> Limits needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop } {
+    let lim = Limits { start_ns: std.sys.Clock.now() }
+    let dirs: Vec<str> = []
+    if std.sys.Env.var("MAGICK_CONFIGURE_PATH") is .Some(cp) {
+        let start: u64 = 0
+        for i in 0..cp.len() + 1 {
+            if i == cp.len() || cp.byte(i) == ':' {
+                let d = cp[start..i].trim()
+                if d.len() > 0 { dirs.push(d) }
+                start = i + 1
+            }
+        }
+    }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) {
+        if xdg.len() > 0 { dirs.push("${xdg}/ImageMagick") }
+    } else if std.sys.Env.var("HOME") is .Some(home) {
+        if home.len() > 0 { dirs.push("${home}/.config/ImageMagick") }
+    }
+    dirs.push("/etc/ImageMagick-7")
+    dirs.push("/usr/local/etc/ImageMagick-7")
+    dirs.push("/opt/homebrew/etc/ImageMagick-7")
+
+    let seen_paths: Set<str> = Set.new()
+    for dir in dirs {
+        let p = if dir.ends_with(".xml") { dir.clone() } else { "${dir}/policy.xml" }
+        if !seen_paths.insert(p.clone()) { continue }
+        let read_opt: Option<Vec<u8>> = try {
+            .Some(std.sys.Fs.read(p)?)
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => .None,
+            std.sys.IoError { .. } => { fail Stop.Say("unable to read policy file '$p'") },
+        }
+        let .Some(bytes) = read_opt else { continue }
+        let text = std.text.from_utf8_lossy(bytes)
+        let rules = parse_policy_xml(text, p)?
+        lim.apply_policy_rules(rules)?
+        lim.policy_paths.push(p)
+    }
+
+    // Apply MAGICK_*_LIMIT environment variables (clamped by policy ceilings).
+    let env_map: [(str, str); 9] = [
+        ("MAGICK_WIDTH_LIMIT", "width"),
+        ("MAGICK_HEIGHT_LIMIT", "height"),
+        ("MAGICK_AREA_LIMIT", "area"),
+        ("MAGICK_MEMORY_LIMIT", "memory"),
+        ("MAGICK_MAP_LIMIT", "map"),
+        ("MAGICK_DISK_LIMIT", "disk"),
+        ("MAGICK_LIST_LENGTH_LIMIT", "list-length"),
+        ("MAGICK_TIME_LIMIT", "time"),
+        ("MAGICK_THREAD_LIMIT", "thread"),
+    ]
+    for pair in env_map {
+        if std.sys.Env.var(pair.0) is .Some(val) {
+            if val.trim().len() > 0 {
+                lim.set(pair.1, val, .Env)?
+            }
+        }
+    }
+    lim
+}
+
+/// Formats a byte or pixel count for `-list resource`.
+priv fn fmt_limit(v: u64, unit: str) -> str {
+    if v == UNLIMITED { return "unlimited" }
+    if unit == "B" {
+        if v >= 1024u64 * 1024 * 1024 { return "${v / (1024u64 * 1024 * 1024)}GiB" }
+        if v >= 1024 * 1024 { return "${v / (1024 * 1024)}MiB" }
+        if v >= 1024 { return "${v / 1024}KiB" }
+        return "${v}B"
+    }
+    if unit == "P" {
+        if v >= 1_000_000_000 { return "${v / 1_000_000_000}GP" }
+        if v >= 1_000_000 { return "${v / 1_000_000}MP" }
+        if v >= 1_000 { return "${v / 1_000}KP" }
+        return "${v}P"
+    }
+    "$v"
+}
+
+/// Formats `-list resource` output.
+pub fn Limits.format_resource_list(lim: Limits) -> str {
+    let t_str = if lim.time_ns == UNLIMITED { "unlimited" } else { "${lim.time_ns / 1_000_000_000}s" }
+    let th_str = if lim.thread == 0 { "default" } else { "${lim.thread}" }
+    let w_s = fmt_limit(lim.width, "P")
+    let h_s = fmt_limit(lim.height, "P")
+    let a_s = fmt_limit(lim.area, "P")
+    let l_s = fmt_limit(lim.list_length, "")
+    let m_s = fmt_limit(lim.memory, "B")
+    let mp_s = fmt_limit(lim.map, "B")
+    let d_s = fmt_limit(lim.disk, "B")
+    let out = "Resource limits:\n"
+    out.push("  Width: ${w_s}\n")
+    out.push("  Height: ${h_s}\n")
+    out.push("  Area: ${a_s}\n")
+    out.push("  List length: ${l_s}\n")
+    out.push("  Memory: ${m_s}\n")
+    out.push("  Map: ${mp_s}\n")
+    out.push("  Disk: ${d_s} (no disk pixel cache; memory+map is the RAM ceiling)\n")
+    out.push("  Thread: ${th_str}\n")
+    out.push("  Time: ${t_str}\n")
+    out
+}
+
+/// Formats `-list policy` output.
+pub fn Limits.format_policy_list(lim: Limits) -> str {
+    let out = ""
+    if lim.policy_paths.len() == 0 {
+        out.push("\nPath: [built-in]\n  Policy: Undefined\n    rights: None\n")
+        return out
+    }
+    for p in lim.policy_paths {
+        out.push("\nPath: $p\n")
+        for r in lim.rules {
+            out.push("  Policy: ${r.domain}\n")
+            if r.name.len() > 0 { out.push("    name: ${r.name}\n") }
+            if r.pattern.len() > 0 { out.push("    pattern: ${r.pattern}\n") }
+            if r.rights.len() > 0 { out.push("    rights: ${r.rights}\n") }
+            if r.value.len() > 0 { out.push("    value: ${r.value}\n") }
+        }
+    }
+    out
+}
+
+/// Pixel memory used by one image in bytes (`w * h * channels * 4`).
+pub fn image_bytes(img: Image) -> u64 {
+    sat_mul(img.data.len(), 4)
+}
