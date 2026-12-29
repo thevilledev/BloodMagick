@@ -338,6 +338,8 @@ static void test_path_policy(void) {
     assert(bm_wand_exec(w, 1, idle) == BM_OK);
     const char *args[] = {"private.png"};
     denied(w, bm_wand_exec(w, 1, args));
+    const char *expired[] = {"-limit", "time", "0"};
+    assert(bm_wand_exec(w, 3, expired) == BM_ERR_OP);
     bm_free(w);
     assert(!unlink(policy));
     assert(!rmdir(dir));
