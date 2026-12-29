@@ -153,15 +153,19 @@ priv fn decode_png16(d: [u8], w: u64, h: u64, colour: u8, interlaced: bool) -> I
     img
 }
 
-pub fn decode_png(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
+pub fn decode_png(d: [u8], lim: Limits = .{}) -> Image needs { std.tasks.Tasks } fails { Stop } {
     if d.len() < 33 { fail Stop.Say("corrupt PNG image") }
     let w = be32(d, 16)
     let h = be32(d, 20)
     let colour = d[25]
+    let est_ch: u64 = match colour { 0 => 1, 4 => 2, 2 | 3 => 3, 6 => 4, _ => 4 }
+    lim.check_image(w, h, est_ch)?
     let img = if d[24] == 16 {
         decode_png16(d, w, h, colour, d[28] == 1)?
     } else {
         let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("PNG", e) } }
+        let out_ch: u64 = (if colour == 0 || colour == 4 { 1 } else { 3 }) + (if head.has_alpha { 1 } else { 0 })
+        lim.check_image(w, h, out_ch)?
         let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("PNG", e) } }
         from_rgba8(px.pixels, w, h, colour == 0 || colour == 4, head.has_alpha)
     }

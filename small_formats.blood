@@ -1,8 +1,9 @@
 /// BMP, ICO, WebP and PDF, and headerless pixels.
 namespace bloodmagick
 
-pub fn decode_bmp(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
+pub fn decode_bmp(d: [u8], lim: Limits = .{}) -> Image needs { std.tasks.Tasks } fails { Stop } {
     let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("BMP", e) } }
+    lim.check_image(head.w.to_u64(), head.h.to_u64(), if head.has_alpha { 4 } else { 3 })?
     let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("BMP", e) } }
     let img = from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, head.has_alpha)
     if d.len() >= 26 {
@@ -102,17 +103,21 @@ pub fn encode_ico(pages: Vec<Image>) -> Vec<u8> needs { std.tasks.Tasks } fails 
     out
 }
 
-pub fn decode_ico(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+pub fn decode_ico(d: [u8], lim: Limits = .{}) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
     let n = if d.len() >= 6 { d[4].to_u64() + d[5].to_u64() * 256 } else { 0 }
     if n == 0 || d.len() < 6 + n * 16 { fail Stop.Say("corrupt ICO image") }
+    lim.check_list_length(n)?
     let out: Vec<Image> = []
+    let total_bytes: u64 = 0
     for i in 0..n {
         let e = 6 + i * 16
         let len = le32(d, e + 8)
         let at = le32(d, e + 12)
         if at + len > d.len() || len < 40 { fail Stop.Say("corrupt ICO image") }
         let b = d[at..at + len]
-        let img = if b[0] == 0x89 { decode_png(b)? } else { decode_icon_bitmap(b)? }
+        let img = if b[0] == 0x89 { decode_png(b, lim)? } else { decode_icon_bitmap(b, lim)? }
+        total_bytes += image_bytes(img)
+        lim.check_total_bytes(total_bytes)?
         img.meta.scene = i
         out.push(img)
     }
@@ -123,7 +128,7 @@ priv fn le32(d: [u8], at: u64) -> u64 {
     d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
 }
 
-priv fn decode_icon_bitmap(b: [u8]) -> Image fails { Stop } {
+priv fn decode_icon_bitmap(b: [u8], lim: Limits) -> Image fails { Stop } {
     let head = le32(b, 0)
     let w = le32(b, 4)
     let h = le32(b, 8) / 2
@@ -131,6 +136,7 @@ priv fn decode_icon_bitmap(b: [u8]) -> Image fails { Stop } {
     if head < 40 || w == 0 || h == 0 || w > 1024 || h > 1024 || !(bits == 1 || bits == 4 || bits == 8 || bits == 24 || bits == 32) {
         fail Stop.Say("this kind of ICO file isn't supported")
     }
+    lim.check_image(w, h, 4)?
     let used = le32(b, 32)
     let colours: u64 = if bits > 8 { 0 } else if used > 0 && used <= 256 { used } else { 1u64 << bits }
     let row = (w * bits + 31) / 32 * 4
@@ -209,7 +215,7 @@ priv fn decode_webp_frame_payload(payload: [u8], fw: u64, fh: u64) -> Image need
     decode_webp(riff)?
 }
 
-pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+pub fn decode_webp_all(d: [u8], lim: Limits = .{}) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
     if d.len() < 12 || !std.bytes.eq(d[0..4], b"RIFF") || !std.bytes.eq(d[8..12], b"WEBP") {
         fail Stop.Say("not a WebP file")
     }
@@ -230,6 +236,7 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
         if std.bytes.eq(kind, b"VP8X") && b.len() >= 10 {
             canvas_w = le24(b, 4) + 1
             canvas_h = le24(b, 7) + 1
+            lim.check_image(canvas_w, canvas_h, 4)?
             if canvas_w > MAX_SAMPLES / 4 || canvas_h > MAX_SAMPLES / 4 / canvas_w {
                 fail Stop.Say("WebP canvas exceeds the size limit")
             }
@@ -241,8 +248,11 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
             let fw = le24(b, 6) + 1
             let fh = le24(b, 9) + 1
             if fw > 16_383 || fh > 16_383 { fail Stop.Say("WebP frame exceeds the size limit") }
+            lim.check_list_length(frames.len() + 1)?
+            lim.check_image(fw, fh, 4)?
             total_samples += fw * fh * 4
             if total_samples > MAX_SAMPLES { fail Stop.Say("animation exceeds the size limit") }
+            lim.check_total_bytes(total_samples * 4)?
             let dur_ms = le24(b, 12)
             let flags = b[15]
             let frame = decode_webp_frame_payload(b[16..b.len()], fw, fh)?
@@ -271,11 +281,12 @@ pub fn decode_webp_all(d: [u8]) -> Vec<Image> needs { std.tasks.Tasks } fails { 
         }
         return frames
     }
-    [decode_webp(d)?]
+    [decode_webp(d, lim)?]
 }
 
-pub fn decode_webp(d: [u8]) -> Image needs { std.tasks.Tasks } fails { Stop } {
+pub fn decode_webp(d: [u8], lim: Limits = .{}) -> Image needs { std.tasks.Tasks } fails { Stop } {
     let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("WebP", e) } }
+    lim.check_image(head.w.to_u64(), head.h.to_u64(), if head.has_alpha { 4 } else { 3 })?
     let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("WebP", e) } }
     let img = from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, head.has_alpha)
     // Metadata lives in chunks after the image.
@@ -360,9 +371,10 @@ pub fn encode_pdf(pages: Vec<Image>, quality: u64, jpeg: bool) -> Vec<u8> needs 
 }
 
 /// Headerless samples: `gray:`, `rgb:`, `rgba:`, `bgr:` and `bgra:`, 8 or 16 bits, big endian.
-pub fn decode_raw(d: [u8], kind: str, w: u64, h: u64, depth: u64) -> Image fails { Stop } {
+pub fn decode_raw(d: [u8], kind: str, w: u64, h: u64, depth: u64, lim: Limits = .{}) -> Image fails { Stop } {
     let ch: u64 = match kind { "gray" => 1, "graya" => 2, "rgb" | "bgr" => 3, _ => 4 }
     if !size_ok(w, h, ch) { fail Stop.Say("must specify image size") }
+    lim.check_image(w, h, ch)?
     let each: u64 = if depth > 8 { 2 } else { 1 }
     if d.len() < w * h * ch * each { fail Stop.Say("unexpected end of file") }
     let img = Image.blank(w, h, ch, ch % 2 == 0, if depth > 8 { 16 } else { 8 })

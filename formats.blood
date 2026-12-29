@@ -48,6 +48,7 @@ pub struct Settings {
     pub intent: incantation.icc.Intent = .Perceptual
     pub bpc: bool = false
     pub interpolate: Interpolate = .Bilinear
+    pub limits: Limits = .{}
 }
 
 pub fn Settings.define(s: Settings, key: str) -> str {
@@ -205,16 +206,18 @@ priv fn pattern(name: str, w: u64, h: u64) -> Image fails { Stop } {
 pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
     match prefix {
         "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" => {
+            s.limits.check_coder(prefix, "read")?
             let z = size_of(s.size)?
-            let img = decode_raw(d, prefix, z.0, z.1, if s.depth > 0 { s.depth } else { 8 })?
+            let img = decode_raw(d, prefix, z.0, z.1, if s.depth > 0 { s.depth } else { 8 }, s.limits)?
             img.meta.format = std.text.ascii_upper_str(prefix)
             return [img]
         },
         _ => {},
     }
     let kind = sniff(d)
+    if kind.len() > 0 { s.limits.check_coder(kind, "read")? }
     let out: Vec<Image> = match kind {
-        "PNG" => [decode_png(d)?],
+        "PNG" => [decode_png(d, s.limits)?],
         "JPEG" => {
             // `-define jpeg:size` lets the decoder skip detail that a later resize drops.
             let eighths: u32 = 8
@@ -226,23 +229,26 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
                     if eighths == 8 && head.width.to_u64() * k.to_u64() >= z.0 * 8 && head.height.to_u64() * k.to_u64() >= z.1 * 8 && z.0 + z.1 > 0 { eighths = k }
                 }
             }
-            [decode_jpeg(d, eighths)?]
+            [decode_jpeg(d, eighths, s.limits)?]
         },
-        "GIF" => decode_gif(d)?,
-        "WEBP" => decode_webp_all(d)?,
-        "BMP" => [decode_bmp(d)?],
-        "TIFF" => decode_tiff(d)?,
-        "ICO" => decode_ico(d)?,
-        "PSD" => [decode_psd(d)?],
-        "MIFF" => decode_miff(d)?,
+        "GIF" => decode_gif(d, s.limits)?,
+        "WEBP" => decode_webp_all(d, s.limits)?,
+        "BMP" => [decode_bmp(d, s.limits)?],
+        "TIFF" => decode_tiff(d, s.limits)?,
+        "ICO" => decode_ico(d, s.limits)?,
+        "PSD" => [decode_psd(d, s.limits)?],
+        "MIFF" => decode_miff(d, s.limits)?,
         "QOI" => {
+            let head = image.inspect(d, CODEC_CAPS) catch { e => { fail codec_error("QOI", e) } }
+            s.limits.check_image(head.w.to_u64(), head.h.to_u64(), if head.has_alpha { 4 } else { 3 })?
             let px = image.decode(d, CODEC_CAPS) catch { e => { fail codec_error("QOI", e) } }
             [from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, true)]
         },
-        "PPM" | "PGM" | "PAM" => [decode_pnm(d) catch { e => { fail Stop.Say(pnm_text(e)) } }],
+        "PPM" | "PGM" | "PAM" => [decode_pnm(d, s.limits) catch { e => { fail Stop.Say(pnm_text(e)) } }],
         "SVG" => [decode_svg(d, s)?],
         _ => { fail Stop.Say("no decode delegate for this image format") },
     }
+    s.limits.check_list_length(out.len())?
     for img in mut out {
         img.meta.format = kind.clone()
         img.meta.bytes = d.len()
@@ -260,6 +266,10 @@ priv fn decode_svg(d: [u8], s: Settings) -> Image needs { std.tasks.Tasks } fail
         w = std.f64.ceil(v.width.to_f64() * s.density_x / 96.0).to_u64()
         h = std.f64.ceil(v.height.to_f64() * s.density_x / 96.0).to_u64()
     }
+    let vp = svg.probe_svg_viewport(d, w, h) catch { e => { fail Stop.Say("SVG: ${svg.error_message(e)}") } }
+    let cw = if w > 0 { w } else { vp.width }
+    let ch = if h > 0 { h } else { vp.height }
+    if cw > 0 && ch > 0 { s.limits.check_image(cw, ch, 4)? }
     let r = svg.render(d, w, h) catch { e => { fail Stop.Say("SVG: ${svg.error_message(e)}") } }
     let img = from_rgba8(r.pixels, r.width, r.height, false, true)
     blend_over(mut img, s.background)
@@ -280,6 +290,7 @@ priv fn made(n: Name, s: Settings) -> Option<Image> needs { std.tasks.Tasks, std
     let w = if z.0 > 0 { z.0 } else { 1 }
     let h = if z.1 > 0 { z.1 } else { 1 }
     if !size_ok(w, h, 4) { fail Stop.Say("image size ${s.size} exceeds the size limit") }
+    s.limits.check_image(w, h, 4)?
     match n.prefix {
         "wizard" | "granite" | "netscape" | "inline" | "text" | "mpc" => { fail Stop.Say("'${n.prefix}:' isn't supported") },
         "rose" => .Some(builtin_rose()),
@@ -437,6 +448,7 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
         let all_input = std.sys.Stdio.read_all_bytes(4_000_000_000) catch { _ => { fail Stop.Say("unable to read standard input") } }
         all_input.into_vec()
     } else {
+        s.limits.check_path(n.path, "read")?
         std.sys.Fs.read(n.path) catch { _ => { fail Stop.Say("unable to open image '${n.path}': No such file or directory") } }
     }
     let all = decode_bytes(bytes, n.prefix, s) catch { Stop.Say(t) => { fail Stop.Say("$t '${n.path}'") } }
@@ -598,6 +610,7 @@ pub fn encode_bytes(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs 
 }
 
 priv fn encode(kind: str, parts: Vec<Image>, s: Settings) -> Vec<u8> needs { std.tasks.Tasks } fails { Stop } {
+    s.limits.check_coder(kind, "write")?
     let as_is = true
     for p in parts { if !is_ready(p, s, kind) { as_is = false } }
     // Copies are made only of images that need changing first.
@@ -706,6 +719,7 @@ pub fn write_images(list: Vec<Image>, arg: str, s: Settings) needs { std.tasks.T
         if can_write(f) { f } else if ext.len() > 0 { fail Stop.Say("no encode delegate for this image format '${std.text.ascii_upper_str(ext)}'") } else { "png" }
     }
     let out_path = if n.path.len() == 0 { "-" } else { n.path }
+    if out_path != "-" { s.limits.check_path(out_path, "write")? }
     // `histogram:info:-` is how people ask for the text alone.
     if kind == "histogram" && out_path.starts_with("info:") { out_path = if out_path.len() > 5 { out_path[5..out_path.len()].clone() } else { "-" } }
     if kind == "info" || kind == "json" || kind == "histogram" {

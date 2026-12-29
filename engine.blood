@@ -151,7 +151,7 @@ pub fn Engine.setting(mut e: Engine, opt: str, value: str) -> bool fails { Stop 
         },
         "black-point-compensation" => { e.st.bpc = on },
         // Accepted for compatibility: they change speed, logging or a display, never the pixels.
-        "monitor" | "regard-warnings" | "synchronize" | "taint" | "limit" | "debug" | "log" | "respect-parentheses" | "respect-parenthesis" | "ping" | "endian" | "colormap" | "treedepth" | "attenuate" | "bench"
+        "monitor" | "regard-warnings" | "synchronize" | "taint" | "debug" | "log" | "respect-parentheses" | "respect-parenthesis" | "ping" | "endian" | "colormap" | "treedepth" | "attenuate" | "bench"
         | "precision" | "support" | "orient-none" | "direction" | "encoding" | "display" | "remote" | "window" | "text-font" | "style" | "stretch" | "weight" | "noop" | "concurrent"
         | "quantize" | "illuminant" | "red-primary" | "green-primary" | "blue-primary" | "white-point" | "foreground" | "iconic" | "iconGeometry" | "immutable" | "name" | "pause" | "update" | "view" | "visual" | "silent"
         | "snaps" | "backdrop" | "shared-memory" | "use-pixmap" | "window-group" | "affinity" | "preview" | "duration" => {},
@@ -382,7 +382,16 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
     let low = std.text.ascii_lower_str(value)
     match name {
         // Operators on the list as a whole.
-        "append" => { e.need(opt, 1)?; e.images = [append(e.images, on, e.st.style.gravity, e.st.background)] },
+        "append" => {
+            e.need(opt, 1)?
+            let aw: u64 = 0
+            let ah: u64 = 0
+            for p in e.images {
+                if on { aw = std.num.max(aw, p.w); ah += p.h } else { aw += p.w; ah = std.num.max(ah, p.h) }
+            }
+            e.st.limits.check_image(aw, ah, 4)?
+            e.images = [append(e.images, on, e.st.style.gravity, e.st.background)]
+        },
         "flatten" => { e.need(opt, 1)?; e.images = [flatten(e.images, 0, e.st)] },
         "mosaic" => { e.need(opt, 1)?; e.images = [flatten(e.images, 1, e.st)] },
         "coalesce" => { e.images = coalesce(e.images) },
@@ -447,11 +456,19 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
         "clone" => {
             let from = if e.stack.len() > 0 { e.stack[e.stack.len() - 1].clone() } else { e.images.clone() }
             if from.len() == 0 { fail Stop.Say("no images to clone") }
-            if !on { e.images.push(from[from.len() - 1].clone()) } else {
+            let to_add: Vec<u64> = []
+            if !on {
+                to_add.push(from.len() - 1)
+            } else {
                 let .Some(ix) = indices(value, from.len()) else { fail deny(opt, value) }
                 if ix.len() == 0 { fail Stop.Say("no such image: '$value'") }
-                for i in ix { e.images.push(from[i].clone()) }
+                for i in ix { to_add.push(i) }
             }
+            e.st.limits.check_list_length(e.images.len() + to_add.len())?
+            let add_bytes: u64 = 0
+            for i in to_add { add_bytes += image_bytes(from[i]) }
+            e.st.limits.check_total_bytes(e.live_bytes() + add_bytes)?
+            for i in to_add { e.images.push(from[i].clone()) }
         },
         "delete" => {
             e.need(opt, 1)?
@@ -492,7 +509,10 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
         "duplicate" => {
             e.need(opt, 1)?
             let n = if on { nth(v, 0, 1.0).to_u64() } else { 1 }
-            let from = [e.images[e.images.len() - 1].clone()]
+            let src = e.images[e.images.len() - 1]
+            e.st.limits.check_list_length(e.images.len() + n)?
+            e.st.limits.check_total_bytes(e.live_bytes() + image_bytes(src) * n)?
+            let from = [src.clone()]
             for _ in 0..n { e.images.push(from[0].clone()) }
         },
         "morph" => {
@@ -592,7 +612,27 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
     }
     // Operators that change the list number its images afresh.
     match name { "crop" | "delete" | "insert" | "reverse" | "swap" | "clone" | "duplicate" | "separate" | "append" | "flatten" | "layers" | "coalesce" => { for i in 0..e.images.len() { e.images[i].meta.scene = i } }, _ => {} }
+    e.check_limits()?
     true
+}
+
+/// Total pixel bytes across all live images in the engine (`images`, `stack`, and `mpr:` saved lists).
+pub fn Engine.live_bytes(e: Engine) -> u64 {
+    let total: u64 = 0
+    for img in e.images { total += image_bytes(img) }
+    for frame in e.stack {
+        for img in frame { total += image_bytes(img) }
+    }
+    for (_, list) in e.saved.entries() {
+        for img in list { total += image_bytes(img) }
+    }
+    total
+}
+
+/// Enforces `list-length` and total live `memory + map` limits across all images in the engine.
+pub fn Engine.check_limits(e: Engine) fails { Stop } {
+    e.st.limits.check_list_length(e.images.len())?
+    e.st.limits.check_total_bytes(e.live_bytes())?
 }
 
 /// `-write`, or saving to `mpr:`.
@@ -616,8 +656,13 @@ pub fn Engine.load(mut e: Engine, arg: str) needs { std.tasks.Tasks, std.sys.Fs,
         e.images.push(tiled(t[0], z.0, z.1))
         return
     }
+    let loaded = read_images(arg, e.st)?
+    e.st.limits.check_list_length(e.images.len() + loaded.len())?
+    let add_bytes: u64 = 0
+    for i in loaded { add_bytes += image_bytes(i) }
+    e.st.limits.check_total_bytes(e.live_bytes() + add_bytes)?
     let before = e.images.len()
-    for i in move read_images(arg, e.st)? { e.images.push(i) }
+    for i in move loaded { e.images.push(i) }
     // A lone selection such as `a.gif[3]` keeps its number.
     if before > 0 || !arg.ends_with("]") { for i in before..e.images.len() { e.images[i].meta.scene = i } }
 }
@@ -757,16 +802,19 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
     match name {
         "interpolative-resize" => {
             let to = sized(img, value)?
+            s.limits.check_image(to.w, to.h, img.channels)?
             img = interpolative_resize(img, to.w, to.h, s.interpolate)
         },
         "resize" | "adaptive-resize" => {
             let to = sized(img, value)?
+            s.limits.check_image(to.w, to.h, img.channels)?
             // `-define bloodmagick:plain=1` takes the plain version, for checking the fast one.
             if s.define("bloodmagick:plain") == "1" && !(s.filter.is_none() && to.w == img.w && to.h == img.h) { img = resize_reference(img, to.w, to.h, s.filter ?? default_filter(img, to)); return true }
             img = resize_any(img, to.w, to.h, s.filter)
         },
         "thumbnail" => {
             let to = sized(img, value)?
+            s.limits.check_image(to.w, to.h, img.channels)?
             // ImageMagick's ThumbnailImage uses LanczosSharp (and Box/Sample) and yields DirectClass,
             // never Mitchell from PseudoClass.
             img.meta.pseudo_class = false
@@ -781,21 +829,28 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
             strip(mut img, true)
             img.page = Page {}
         },
-        "sample" => { let to = sized(img, value)?; img = sample(img, to.w, to.h) },
-        "scale" => { let to = sized(img, value)?; img = scale(img, to.w, to.h) },
-        "magnify" => { img = magnify(img) },
+        "sample" => { let to = sized(img, value)?; s.limits.check_image(to.w, to.h, img.channels)?; img = sample(img, to.w, to.h) },
+        "scale" => { let to = sized(img, value)?; s.limits.check_image(to.w, to.h, img.channels)?; img = scale(img, to.w, to.h) },
+        "magnify" => { s.limits.check_image(img.w * 2, img.h * 2, img.channels)?; img = magnify(img) },
         "resample" => {
             let x = nth(v, 0, 72.0)
             let y = nth(v, 1, x)
             let dx = if img.meta.density_x > 0.0 { img.meta.density_x } else { 72.0 }
             let dy = if img.meta.density_y > 0.0 { img.meta.density_y } else { 72.0 }
-            let out = resize_any(img, std.num.max((img.w.to_f64() * x / dx + 0.5).to_u64(), 1), std.num.max((img.h.to_f64() * y / dy + 0.5).to_u64(), 1), s.filter)
+            let rw = std.num.max((img.w.to_f64() * x / dx + 0.5).to_u64(), 1)
+            let rh = std.num.max((img.h.to_f64() * y / dy + 0.5).to_u64(), 1)
+            s.limits.check_image(rw, rh, img.channels)?
+            let out = resize_any(img, rw, rh, s.filter)
             out.meta.density_x = x
             out.meta.density_y = y
             img = out
         },
         "liquid-rescale" => { fail Stop.Say("'-liquid-rescale' isn't supported") },
-        "extent" => { img = extent(img, value, s.style.gravity, s.background)? },
+        "extent" => {
+            let to = sized(img, value)?
+            s.limits.check_image(to.w, to.h, img.channels)?
+            img = extent(img, value, s.style.gravity, s.background)?
+        },
         "repage" => { img.page = if on { page_from(value, img)? } else { Page {} } },
         "rotate" => {
             let g = parse_geo(value)?
@@ -811,6 +866,7 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
             let g = parse_geo(value)?
             let bw = if g.percent { (g.w ?? 0.0) * img.w.to_f64() / 100.0 + 0.5 } else { g.w ?? 0.0 }
             let bh = if g.percent { (g.h ?? g.w ?? 0.0) * img.h.to_f64() / 100.0 + 0.5 } else { g.h ?? g.w ?? 0.0 }
+            s.limits.check_image(img.w + 2 * bw.to_u64(), img.h + 2 * bh.to_u64(), img.channels)?
             img = border(img, bw.to_u64(), bh.to_u64(), s.border, (s.compose ?? .Over) == .Over)
         },
         "frame" => { let g = parse_geo(value)?; img = frame(img, (g.w ?? 0.0).to_u64(), (g.h ?? g.w ?? 0.0).to_u64(), (g.x ?? 0.0).to_u64(), (g.y ?? 0.0).to_u64(), s.matte)? },

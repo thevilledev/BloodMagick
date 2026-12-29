@@ -1,0 +1,100 @@
+/// Unit tests for resource limits and `policy.xml` parsing/enforcement.
+namespace bloodmagick
+
+test "parse_limit_value handles SI, IEC, pixel, time, and unlimited values" {
+    assert parse_limit_value("unlimited", false)? == UNLIMITED
+    assert parse_limit_value("UNLIMITED", true)? == UNLIMITED
+    assert parse_limit_value("512", false)? == 512
+    assert parse_limit_value("1KiB", false)? == 1024
+    assert parse_limit_value("1KB", false)? == 1000
+    assert parse_limit_value("2MiB", false)? == 2 * 1024 * 1024
+    assert parse_limit_value("3MB", false)? == 3_000_000
+    assert parse_limit_value("1GP", false)? == 1_000_000_000
+    assert parse_limit_value("5", true)? == 5_000_000_000
+    assert parse_limit_value("250ms", true)? == 250_000_000
+    assert parse_limit_value("2m", true)? == 120_000_000_000
+    let bad = try { let _ = parse_limit_value("nonsense", false)?; false } catch { Stop.Say(_) => true }
+    assert bad
+}
+
+test "policy ceilings cannot be raised by env or CLI, but can be lowered" {
+    let lim = Limits {}
+    lim.set("width", "100", .Policy)?
+    assert lim.width == 100
+    // Env above policy -> policy wins.
+    lim.set("width", "500", .Env)?
+    assert lim.width == 100
+    // Env below policy -> lower wins.
+    lim.set("width", "60", .Env)?
+    assert lim.width == 60
+    // CLI above policy -> policy wins.
+    lim.set("width", "999", .Cli)?
+    assert lim.width == 100
+    // CLI below policy -> lower wins.
+    lim.set("width", "40", .Cli)?
+    assert lim.width == 40
+    // CLI thread limit is reported as unsupported.
+    let th_err = try { lim.set("thread", "2", .Cli)?; false } catch { Stop.Say(_) => true }
+    assert th_err
+}
+
+test "parse_policy_xml parses resource, coder, and path domains and rejects malformed XML" {
+    let xml = "<?xml version=\"1.0\"?>\n<!DOCTYPE policymap [\n  <!ELEMENT policymap (policy)*>\n]>\n<!-- comment -->\n<policymap>\n  <policy domain=\"resource\" name=\"width\" value=\"256\"/>\n  <policy domain=\"coder\" rights=\"none\" pattern=\"{PDF,SVG}\"/>\n  <policy domain=\"path\" rights=\"none\" pattern=\"/etc/*\"/>\n</policymap>\n"
+    let rules = parse_policy_xml(xml, "test.xml")?
+    assert rules.len() == 3
+    let lim = Limits {}
+    lim.apply_policy_rules(rules)?
+    assert lim.width == 256
+    let pdf_blocked = try { lim.check_coder("pdf", "read")?; false } catch { Stop.Say(_) => true }
+    assert pdf_blocked
+    let svg_blocked = try { lim.check_coder("SVG", "read")?; false } catch { Stop.Say(_) => true }
+    assert svg_blocked
+    // PNG is allowed.
+    lim.check_coder("png", "read")?
+    let etc_blocked = try { lim.check_path("/etc/passwd", "read")?; false } catch { Stop.Say(_) => true }
+    assert etc_blocked
+    lim.check_path("/tmp/ok.png", "read")?
+
+    // Malformed XML must fail, never be ignored.
+    let malformed = try { let _ = parse_policy_xml("<policymap><policy domain=\"coder\"</policymap>", "bad.xml")?; false } catch { Stop.Say(_) => true }
+    assert malformed
+    let unclosed = try { let _ = parse_policy_xml("<policymap><policy domain=\"coder\" pattern=\"PNG\"/>", "bad2.xml")?; false } catch { Stop.Say(_) => true }
+    assert unclosed
+}
+
+test "synthetic 30000x30000 PNG fails header check immediately without allocating" {
+    provide { std.tasks.PoolTasks } {
+        // Minimal PNG signature + IHDR claiming 30000x30000 RGB8 (no IDAT needed).
+        let png: Vec<u8> = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x75, 0x30, // width = 30000
+            0x00, 0x00, 0x75, 0x30, // height = 30000
+            8, 2, 0, 0, 0,
+            0, 0, 0, 0,
+        ]
+        let lim = Limits {}
+        lim.set("memory", "64MiB", .Cli)?
+        let rejected = try { let _ = decode_png(png, lim)?; false } catch { Stop.Say(_) => true }
+        assert rejected
+    }
+}
+
+test "memory + map ceiling tracks all live images including clones" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let e = Engine {}
+        // One 10x10 RGBA image = 10*10*4*4 = 1600 bytes.
+        e.st.limits.set("memory", "2000", .Cli)?
+        e.st.limits.set("map", "0", .Cli)?
+        let img = Image.blank(10, 10, 4, true, 8)
+        e.images = [img]
+        e.check_limits()?
+        // Cloning doubles live bytes to 3200 > 2000 -> must fail.
+        let clone_failed = try { let _ = e.operator("+clone", "", "")?; false } catch { Stop.Say(_) => true }
+        assert clone_failed
+        // Adding 1500 bytes of map raises ceiling to 3500 -> clone now succeeds.
+        e.st.limits.set("map", "1500", .Cli)?
+        assert e.operator("+clone", "", "")?
+        assert e.images.len() == 2
+    }
+}

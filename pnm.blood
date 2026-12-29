@@ -28,7 +28,7 @@ priv fn count(d: [u8], mut c: Cursor) -> u64 fails { PnmError } {
     std.num.parse_u64(text) catch { std.Malformed | std.Overflow => { fail PnmError.Header } }
 }
 
-pub fn decode_pnm(d: [u8]) -> Image needs { std.tasks.Tasks } fails { PnmError } {
+pub fn decode_pnm(d: [u8], lim: Limits = .{}) -> Image needs { std.tasks.Tasks } fails { PnmError } {
     if d.len() < 3 || d[0] != 'P' { fail PnmError.NotPnm }
     let c = Cursor { at: 2 }
     let w: u64 = 0
@@ -63,6 +63,7 @@ pub fn decode_pnm(d: [u8]) -> Image needs { std.tasks.Tasks } fails { PnmError }
     if top != 255 && top != 65535 { fail PnmError.Unsupported }
     if w == 0 || h == 0 { fail PnmError.Header }
     if !size_ok(w, h, channels) { fail PnmError.TooLarge }
+    if w > lim.width || h > lim.height || w > lim.area / h || w * h * channels * 4 > lim.ram_ceiling() { fail PnmError.TooLarge }
     // Exactly one space or newline separates the header from the samples.
     c.at += 1
     let n = w * h * channels

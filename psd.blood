@@ -63,7 +63,7 @@ priv fn psd_f32_be(d: [u8], at: u64) -> f32 {
     std.f32.from_bits(bits)
 }
 
-pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
+pub fn decode_psd(d: [u8], lim: Limits = .{}) -> Image fails { Stop } {
     if d.len() < 26 || !std.bytes.eq(d[0..4], b"8BPS") { fail Stop.Say("not a PSD file") }
     let version = psd_u16(d, 4)
     if version != 1 { fail Stop.Say("unsupported PSD version $version") }
@@ -142,6 +142,7 @@ pub fn decode_psd(d: [u8]) -> Image fails { Stop } {
     let has_alpha = mode != 2 && channels > base_ch && merged_has_alpha
     let use_planes = base_ch + (if has_alpha { 1 } else { 0 })
     let out_ch: u64 = if mode == 2 { 3 } else { use_planes }
+    lim.check_image(w, h, out_ch)?
     if w * h * out_ch > MAX_SAMPLES || w * h * use_planes * bytes_per_sample > MAX_SAMPLES {
         fail Stop.Say("PSD image exceeds the size limit")
     }

@@ -2,10 +2,11 @@
 /// picture and `-coalesce` has nothing left to do.
 namespace bloodmagick
 
-pub fn decode_gif(d: [u8]) -> Vec<Image> fails { Stop } {
+pub fn decode_gif(d: [u8], lim: Limits = .{}) -> Vec<Image> fails { Stop } {
     if d.len() < 13 { fail Stop.Say("corrupt GIF image") }
     let le = d.len()
     let canvas = Page { w: d[6].to_u64() + d[7].to_u64() * 256, h: d[8].to_u64() + d[9].to_u64() * 256 }
+    if canvas.w > 0 && canvas.h > 0 { lim.check_image(canvas.w, canvas.h, 4)? }
     let at: u64 = 13
     let global: Vec<u8> = []
     if d[10] & 0x80 != 0 {
@@ -58,8 +59,11 @@ pub fn decode_gif(d: [u8]) -> Vec<Image> fails { Stop } {
         let least = d[at].to_u32()
         let v = blocks(d, at + 1)
         at = v.1
+        lim.check_list_length(out.len() + 1)?
+        lim.check_image(w, h, 4)?
         total += w * h * 4
         if total > MAX_SAMPLES { fail Stop.Say("animation exceeds the size limit") }
+        lim.check_total_bytes(total * 4)?
         if least > 11 || table.len() == 0 { break }
         out.push(frame_image(v.0, least, w, h, flags & 0x40 != 0, table, clear))
         let k = out.len() - 1

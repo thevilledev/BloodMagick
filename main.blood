@@ -24,11 +24,15 @@ pub fn main() -> u8 {
 
 priv fn is_tool(t: str) -> bool { match t { "convert" | "identify" | "mogrify" | "composite" | "montage" | "compare" | "magick" => true, _ => false } }
 
-pub fn run_cli(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+pub fn run_cli(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     run(called, args0)?
 }
 
-priv fn run(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn new_engine() -> Engine needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop } {
+    Engine { st: Settings { limits: load_limits()? } }
+}
+
+priv fn run(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let args = args0.clone()
     let tool = called.clone()
     if !is_tool(tool) { tool = "magick" }
@@ -43,7 +47,7 @@ priv fn run(called: str, args0: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys
         return if tool == "magick" { 0 } else { 1 }
     }
     match args[0] { "-version" | "--version" => { say(VERSION); return 0 }, "-help" | "--help" | "-usage" | "-?" => { say(USAGE); return 0 }, _ => {} }
-    if args[0] == "-list" { return list_command(if args.len() > 1 { args[1] } else { "list" }) }
+    if args[0] == "-list" { return list_command(if args.len() > 1 { args[1] } else { "list" })? }
     match tool { "identify" => identify(args)?, "mogrify" => mogrify(args)?, "composite" => composite_tool(args)?, "montage" => montage(args)?, "compare" => compare(args)?, _ => convert(args)? }
 }
 
@@ -57,16 +61,21 @@ priv fn option_args(args: Vec<str>, i: u64, end: u64) -> (str, str, u64) fails {
 
 priv fn is_option(a: str) -> bool { a.len() > 1 && (a.byte(0) == '-' || a.byte(0) == '+') && !(a.byte(1) >= '0' && a.byte(1) <= '9') }
 
-pub fn apply_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+pub fn apply_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     step(mut e, opt, a, b)?
 }
 
-pub fn exec_args(mut e: Engine, args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+pub fn exec_args(mut e: Engine, args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     run_args(mut e, args, 0, args.len())?
 }
 
 /// Carries out one option, whichever sort it is.
-priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    e.st.limits.check_time()?
+    if opt == "-limit" {
+        e.st.limits.set(a, b, .Cli)?
+        return
+    }
     if e.setting(opt, a)? {
         // Some settings also apply to images already in memory.
         let on = opt.starts_with("-")
@@ -91,9 +100,10 @@ priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, s
 }
 
 /// Runs arguments `from..to` as options and inputs.
-priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let i = from
     while i < to {
+        e.st.limits.check_time()?
         let a = args[i]
         if a == "(" { e.open(); i += 1; continue }
         if a == ")" { e.close()?; i += 1; continue }
@@ -106,7 +116,7 @@ priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs 
     if !e.balanced() { fail Stop.Say("unbalanced parenthesis '('") }
 }
 
-priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let depth = e.stack.len()
     run_args_inner(mut e, args, from, to) catch {
         Stop.Say(msg) => {
@@ -116,12 +126,13 @@ priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.
     }
 }
 
-priv fn convert(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn convert(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     if args.len() < 2 { fail Stop.Say("no images defined") }
-    let e = Engine {}
+    let e = new_engine()?
     let last = args.len() - 1
     if is_option(args[last]) && arity(args[last]).is_some() { fail Stop.Say("option '${args[last]}' requires an argument, or the output file is missing") }
     run_args(mut e, args, 0, last)?
+    e.st.limits.check_time()?
     if e.images.len() == 0 && args[last].starts_with("null:") { return 0 }
     if e.images.len() == 0 { fail Stop.Say("no images defined '${args[last]}'") }
     let out = args[last].clone()
@@ -132,8 +143,8 @@ priv fn convert(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     0
 }
 
-priv fn identify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
-    let e = Engine {}
+priv fn identify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let e = new_engine()?
     let code: u8 = 0
     let i: u64 = 0
     let any = false
@@ -164,7 +175,7 @@ priv fn identify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.
 }
 
 /// `mogrify`: the same operators for each file, writing over it, beside it, or in another folder.
-priv fn mogrify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn mogrify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     // The options come first; what follows are files.
     let files: Vec<str> = []
     let options: Vec<str> = []
@@ -190,18 +201,22 @@ priv fn mogrify(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.s
     code
 }
 
-priv fn one_mogrify(file: str, options: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
+priv fn one_mogrify(file: str, options: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     // Settings that affect reading must be known before the file is read.
-    let probe = Engine {}
+    let probe = new_engine()?
     let i: u64 = 0
     while i < options.len() {
         let o = option_args(options, i, options.len())?
-        let _ = probe.setting(options[i], o.0)?
+        if options[i] == "-limit" {
+            probe.st.limits.set(o.0, o.1, .Cli)?
+        } else {
+            let _ = probe.setting(options[i], o.0)?
+        }
         i += 1 + o.2
     }
     let to_format = std.text.ascii_lower_str(probe.st.format)
     for img_name in expand_names(file) {
-        let e = Engine { st: Settings { size: probe.st.size.clone(), density_x: probe.st.density_x, density_y: probe.st.density_y, units: probe.st.units, background: probe.st.background, label: probe.st.label.clone(), comment: probe.st.comment.clone() } }
+        let e = Engine { st: Settings { size: probe.st.size.clone(), density_x: probe.st.density_x, density_y: probe.st.density_y, units: probe.st.units, background: probe.st.background, label: probe.st.label.clone(), comment: probe.st.comment.clone(), limits: probe.st.limits.clone() } }
         e.load(img_name)?
         run_args(mut e, options, 0, options.len())?
         let n = split_name(img_name)
@@ -220,8 +235,8 @@ priv fn one_mogrify(file: str, options: Vec<str>) needs { std.tasks.Tasks, std.s
     }
 }
 
-priv fn composite_tool(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
-    let e = Engine {}
+priv fn composite_tool(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let e = new_engine()?
     let last = args.len() - 1
     let i: u64 = 0
     while i < last {
@@ -250,8 +265,8 @@ priv fn composite_tool(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs
 }
 
 /// `montage`: images in a grid, with labels, borders and shadows.
-priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
-    let e = Engine {}
+priv fn montage(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let e = new_engine()?
     let last = args.len() - 1
     let i: u64 = 0
     let border_w: u64 = 0
@@ -474,8 +489,8 @@ priv fn structural(a0: Image, b0: Image, ch: u64) -> f64 needs { std.tasks.Tasks
     sum / a.data.len().to_f64()
 }
 
-priv fn compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Stop } {
-    let e = Engine {}
+priv fn compare(args: Vec<str>) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let e = new_engine()?
     let last = args.len() - 1
     let i: u64 = 0
     let high = parse_colour("#F1001ECC")?
@@ -534,13 +549,15 @@ pub fn marked_difference(a: Image, b: Image, high: Colour, lowlight: Colour, fuz
     shown
 }
 
-priv fn list_command(what: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+priv fn list_command(what: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop } {
     let text = match std.text.ascii_lower_str(what) {
         "format" => "   Format  Mode  Description\n      BMP  rw-   Microsoft Windows bitmap image\n      GIF  rw+   CompuServe graphics interchange format\n      ICO  rw+   Microsoft icon\n     JPEG  rw-   Joint Photographic Experts Group JFIF format\n      PAM  rw-   Common 2-dimensional bitmap format\n      PDF  -w+   Portable Document Format\n      PGM  rw-   Portable graymap format\n      PNG  rw-   Portable Network Graphics\n      PPM  rw-   Portable pixmap format\n      QOI  rw-   Quite OK image format\n      SVG  r--   Scalable Vector Graphics\n     TIFF  rw+   Tagged Image File Format\n     WEBP  rw-   WebP Image Format\n",
         "filter" => "Box\nCatrom\nCubic\nGaussian\nHermite\nLanczos\nLanczos2\nLanczosSharp\nMitchell\nPoint\nQuadratic\nRobidoux\nRobidouxSharp\nSinc\nTriangle\n",
         "font" => { let t = ""; for f in all_fonts() { t.push("  Font: $f\n") }; t },
+        "resource" => load_limits()?.format_resource_list(),
+        "policy" => load_limits()?.format_policy_list(),
         "version" => VERSION,
-        _ => "font\nfilter\nformat\n",
+        _ => "font\nfilter\nformat\npolicy\nresource\n",
     }
     say(text)
     0

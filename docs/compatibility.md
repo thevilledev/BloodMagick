@@ -28,9 +28,23 @@ These stop with an error:
 - **Rarer operators:** `-liquid-rescale`, `-fft`, `-kuwahara`, `-paint`, `-polaroid`, `-shade`, `-sketch`, and `-spread`.
 - **Built-in pictures:** `wizard:`, `granite:`, and `netscape:`.
 
-These are accepted but do nothing: options about displays, logging and limits, and
+These are accepted but do nothing: options about displays and logging, and
 `-quantize`, `-endian`, `-attenuate`, `-style`, `-weight` and `-stretch`. For a bold font,
 name it with `-font`.
+
+## Resource limits and `policy.xml`
+
+`-limit`, `MAGICK_*_LIMIT` environment variables, `policy.xml` (`MAGICK_CONFIGURE_PATH`,
+`$XDG_CONFIG_HOME/ImageMagick`, and standard ImageMagick 7 directories; `resource`, `coder`,
+and `path` domains), `-list resource`, and `-list policy` are supported. Policy ceilings
+cannot be raised by environment variables or `-limit`, and unreadable or malformed policy
+files fail with an error.
+
+- **No disk pixel cache:** `area` and `disk` do not spill to disk; `memory + map` is the
+  hard RAM ceiling across all live images (including clones and animation frames), and
+  operations exceeding it fail.
+- **`thread`:** `-limit thread` is reported as unsupported at runtime (set `BLOOD_THREADS`
+  before startup).
 
 ## Known differences
 

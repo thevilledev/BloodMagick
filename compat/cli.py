@@ -216,6 +216,119 @@ def numbers_close(a, b):
     return all(abs(float(x) - float(y)) <= 2e-4 * max(abs(float(x)), abs(float(y)), 1e-3 if "." in x else 0) for x, y in zip(re.findall(pat, a), re.findall(pat, b)))
 
 
+def check_resource_limits(prog, base_dir):
+    """Verify -limit, MAGICK_*_LIMIT, policy.xml, and -list resource/policy."""
+    bad = 0
+
+    def run_bm(args, env_extra=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MAGICK_")}
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run([prog, *args], cwd=base_dir, env=env, capture_output=True, text=True, timeout=30)
+
+    def expect(name, cond, detail=""):
+        nonlocal bad
+        if not cond:
+            bad += 1
+            print(f"--- limit test FAILED: {name}\n  {detail}")
+
+    # 1. Width / height limits on read (A.png is 120x100)
+    r = run_bm(["-limit", "width", "50", "A.png", "null:"])
+    expect("width limit on read", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+    r = run_bm(["-limit", "height", "50", "A.png", "null:"])
+    expect("height limit on read", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+
+    # 2. -resize over the limit fails
+    r = run_bm(["-limit", "width", "150", "A.png", "-resize", "200x100!", "null:"])
+    expect("resize over width limit", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+
+    # 3. list-length on 3-frame an.gif fails at 2, succeeds at 3
+    r = run_bm(["-limit", "list-length", "2", "an.gif", "null:"])
+    expect("list-length 2 rejects 3-frame gif", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+    r = run_bm(["-limit", "list-length", "3", "an.gif", "null:"])
+    expect("list-length 3 accepts 3-frame gif", r.returncode == 0, f"rc={r.returncode} err={r.stderr.strip()}")
+
+    # 4. policy.xml precedence: env/CLI above policy -> policy wins; env below policy -> env wins
+    with tempfile.TemporaryDirectory() as pdir:
+        pol = os.path.join(pdir, "policy.xml")
+        with open(pol, "w") as f:
+            f.write(
+                '<policymap>\n'
+                '  <policy domain="resource" name="width" value="100"/>\n'
+                '  <policy domain="coder" rights="none" pattern="JPEG"/>\n'
+                '  <policy domain="path" rights="none" pattern="*forbidden*"/>\n'
+                '</policymap>\n'
+            )
+        # CLI tries to raise width to 500 -> policy 100 wins -> A.png (120px) fails
+        r = run_bm(["-limit", "width", "500", "A.png", "null:"], {"MAGICK_CONFIGURE_PATH": pdir})
+        expect("policy wins over higher -limit", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+        # Env tries to raise width to 500 -> policy 100 wins -> A.png fails
+        r = run_bm(["A.png", "null:"], {"MAGICK_CONFIGURE_PATH": pdir, "MAGICK_WIDTH_LIMIT": "500"})
+        expect("policy wins over higher env", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+        # Env lowers width to 30 -> lower wins -> an.gif (40x30) fails
+        r = run_bm(["an.gif", "null:"], {"MAGICK_CONFIGURE_PATH": pdir, "MAGICK_WIDTH_LIMIT": "30"})
+        expect("lower env wins over policy", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+        # Coder domain blocks JPEG read
+        r = run_bm(["a.jpg", "null:"], {"MAGICK_CONFIGURE_PATH": pdir})
+        expect("policy coder blocks JPEG", r.returncode == 1 and "policy" in r.stderr.lower(), f"rc={r.returncode} err={r.stderr.strip()}")
+        # Path domain blocks forbidden path
+        forb = os.path.join(pdir, "forbidden.png")
+        shutil.copyfile(os.path.join(base_dir, "A.png"), forb)
+        r = run_bm([forb, "null:"], {"MAGICK_CONFIGURE_PATH": pdir})
+        expect("policy path blocks forbidden", r.returncode == 1 and "policy" in r.stderr.lower(), f"rc={r.returncode} err={r.stderr.strip()}")
+        # -list resource and -list policy
+        r = run_bm(["-list", "resource"], {"MAGICK_CONFIGURE_PATH": pdir})
+        expect("-list resource prints limits", r.returncode == 0 and "Width: 100P" in r.stdout, f"rc={r.returncode} out={r.stdout[:200]}")
+        r = run_bm(["-list", "policy"], {"MAGICK_CONFIGURE_PATH": pdir})
+        expect("-list policy prints loaded path", r.returncode == 0 and pol in r.stdout, f"rc={r.returncode} out={r.stdout[:200]}")
+
+        # Malformed policy.xml must fail, never be ignored
+        with open(pol, "w") as f:
+            f.write("<policymap><policy domain=\"resource\"</policymap>")
+        r = run_bm(["A.png", "null:"], {"MAGICK_CONFIGURE_PATH": pdir})
+        expect("malformed policy.xml fails", r.returncode == 1 and "malformed" in r.stderr.lower(), f"rc={r.returncode} err={r.stderr.strip()}")
+
+        # Unreadable policy.xml must fail (if not running as root)
+        if os.geteuid() != 0:
+            with open(pol, "w") as f:
+                f.write("<policymap/>")
+            os.chmod(pol, 0o000)
+            try:
+                r = run_bm(["A.png", "null:"], {"MAGICK_CONFIGURE_PATH": pdir})
+                expect("unreadable policy.xml fails", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+            finally:
+                os.chmod(pol, 0o644)
+
+        # Synthetic 30000x30000 PNG fails header check immediately
+        huge_png = os.path.join(pdir, "huge.png")
+        with open(huge_png, "wb") as f:
+            f.write(
+                b"\x89PNG\r\n\x1a\n"
+                b"\x00\x00\x00\x0dIHDR"
+                b"\x00\x00\x75\x30\x00\x00\x75\x30\x08\x02\x00\x00\x00"
+                b"\x00\x00\x00\x00"
+            )
+        r = run_bm(["-limit", "memory", "64MiB", huge_png, "null:"])
+        expect("30000x30000 PNG rejected before allocation", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+
+    # 5. Live memory covers +clone; memory + map is the RAM ceiling
+    # A.png is 120x100 RGB = 120*100*3*4 = 144000 bytes; +clone = 288000 bytes
+    r = run_bm(["-limit", "memory", "200000", "A.png", "+clone", "null:"])
+    expect("memory limit catches +clone", r.returncode == 1, f"rc={r.returncode} err={r.stderr.strip()}")
+    r = run_bm(["-limit", "memory", "200000", "-limit", "map", "200000", "A.png", "+clone", "null:"])
+    expect("memory+map ceiling allows +clone", r.returncode == 0, f"rc={r.returncode} err={r.stderr.strip()}")
+
+    # 6. -limit thread reported unsupported
+    r = run_bm(["-limit", "thread", "2", "A.png", "null:"])
+    expect("-limit thread reported unsupported", r.returncode == 1 and "thread" in r.stderr.lower(), f"rc={r.returncode} err={r.stderr.strip()}")
+
+    # 7. -limit time enforced between operators
+    r = run_bm(["-limit", "time", "0", "A.png", "-blur", "0x2", "null:"])
+    expect("-limit time 0 aborts", r.returncode == 1 and "time" in r.stderr.lower(), f"rc={r.returncode} err={r.stderr.strip()}")
+
+    return bad
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--reference", required=True)
@@ -249,6 +362,8 @@ def main():
             else:
                 bad += 1
                 print(f"--- {case}\n  reference ({seen[0][1]}): {seen[0][0].strip()[:700]}\n  ours ({seen[1][1]}): {seen[1][0].strip()[:700]}")
+        if not a.only or "limit" in a.only:
+            bad += check_resource_limits(os.path.abspath(a.bloodmagick), top + "/base")
     print(f"\n{good} of {good + bad + known} commands behave alike, {known} differ in known ways, {bad} otherwise")
     return 1 if bad else 0
 
