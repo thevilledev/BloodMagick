@@ -75,10 +75,12 @@ priv fn option_args(args: Vec<str>, i: u64, end: u64) -> (str, str, u64) fails {
 priv fn is_option(a: str) -> bool { a.len() > 1 && (a.byte(0) == '-' || a.byte(0) == '+') && !(a.byte(1) >= '0' && a.byte(1) <= '9') }
 
 pub fn apply_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    e.st.limits.start_ns = std.sys.Clock.now()
     step(mut e, opt, a, b)?
 }
 
 pub fn exec_args(mut e: Engine, args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    e.st.limits.start_ns = std.sys.Clock.now()
     run_args(mut e, args, 0, args.len())?
 }
 

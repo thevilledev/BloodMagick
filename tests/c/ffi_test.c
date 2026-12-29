@@ -315,7 +315,8 @@ static void test_path_policy(void) {
     snprintf(dest, sizeof dest, "%s/new.png", dir);
     FILE *f = fopen(policy, "w");
     assert(f);
-    fprintf(f, "<policymap><policy domain=\"path\" rights=\"none\" pattern=\"@*\"/>"
+    fprintf(f, "<policymap><policy domain=\"resource\" name=\"time\" value=\"1\"/>"
+               "<policy domain=\"path\" rights=\"none\" pattern=\"@*\"/>"
                "<policy domain=\"path\" rights=\"none\" pattern=\"*private*\"/>"
                "<policy domain=\"path\" rights=\"none\" pattern=\"%s/*\"/></policymap>", dir);
     assert(!fclose(f));
@@ -332,6 +333,9 @@ static void test_path_policy(void) {
     denied(w, bm_save_file(w, dest));
     assert(access(dest, F_OK) != 0);
     assert(bm_clear(w) == BM_OK);
+    sleep(1);
+    const char *idle[] = {"xc:red"};
+    assert(bm_wand_exec(w, 1, idle) == BM_OK);
     const char *args[] = {"private.png"};
     denied(w, bm_wand_exec(w, 1, args));
     bm_free(w);
