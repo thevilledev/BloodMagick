@@ -1,7 +1,7 @@
 # Compatibility
 
 The reference is ImageMagick 7.1.2-40 (Q16 HDRI), built from a pinned commit by
-[reference/build.sh](../reference/build.sh). Some of its behaviour differs from older releases, for
+[tests/compat/reference/build.sh](../tests/compat/reference/build.sh). Some of its behaviour differs from older releases, for
 example in what `compare -metric AE` counts. Everything here ran on x86-64.
 
 ## Supported
@@ -57,14 +57,14 @@ files fail with an error.
 - **Noise** from `+noise` uses other random numbers.
 - **Error messages** are worded differently, and `-list` is short.
 - Differences on purpose, with reasons, are listed as `KNOWN` in
-  [compat/suite.py](../compat/suite.py) and [compat/cli.py](../compat/cli.py).
+  [tests/compat/suite.py](../tests/compat/suite.py) and [tests/compat/cli.py](../tests/compat/cli.py).
 
 ## The checks
 
 | Script | What it compares |
 |---|---|
-| [compat/compare.py](../compat/compare.py) | `-resize` in 2,966 cases, by raw 32-bit samples and written files |
-| [compat/suite.py](../compat/suite.py) | 349 commands, graded by how far the pictures are apart |
-| [compat/cli.py](../compat/cli.py) | 145 shell commands: output, exit codes and files made |
-| [compat/files.py](../compat/files.py) | Files read and written by both programs, and damaged files |
-| [compat/speed.py](../compat/speed.py) | 26 commands, timed on one core and on all |
+| [tests/compat/compare.py](../tests/compat/compare.py) | `-resize` in 2,966 cases, by raw 32-bit samples and written files |
+| [tests/compat/suite.py](../tests/compat/suite.py) | 349 commands, graded by how far the pictures are apart |
+| [tests/compat/cli.py](../tests/compat/cli.py) | 145 shell commands: output, exit codes and files made |
+| [tests/compat/files.py](../tests/compat/files.py) | Files read and written by both programs, and damaged files |
+| [bench/speed.py](../bench/speed.py) | 26 commands, timed on one core and on all |

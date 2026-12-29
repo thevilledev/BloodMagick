@@ -77,7 +77,7 @@ Over all 26 timed commands the median is **2.1x** on eight cores (every command 
 ```
 
 This builds ImageMagick from a pinned commit if needed, then runs the tests, comparisons and timings.
-[reference/build.sh](reference/build.sh) lists what it needs.
+[tests/compat/reference/build.sh](tests/compat/reference/build.sh) lists what it needs.
 
 ## Licence
 

@@ -9,7 +9,7 @@ must exit with the same code. Otherwise two things must match:
 
 This tool deliberately shares no code with bloodmagick. It needs only Python 3.
 
-  compat/compare.py --reference /path/to/magick --bloodmagick build/bloodmagick
+  python3 tests/compat/compare.py --reference /path/to/magick --bloodmagick build/bloodmagick
 """
 import argparse
 import itertools
