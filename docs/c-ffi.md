@@ -25,11 +25,11 @@ blood build bloodmagick --emit staticlib -o build/libbloodmagick.a
 Compile and run the C tests (including the `dlclose()` stress test):
 
 ```sh
-cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c \
+cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/c/ffi_test.c \
    -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test
 ./build/ffi_test
 
-cc -std=c11 -Wall -Wextra -Werror tests/ffi_dlclose_test.c -ldl -o build/ffi_dlclose_test
+cc -std=c11 -Wall -Wextra -Werror tests/c/ffi_dlclose_test.c -ldl -o build/ffi_dlclose_test
 ./build/ffi_dlclose_test build/libbloodmagick.so
 ```
 
