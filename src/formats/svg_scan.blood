@@ -83,7 +83,7 @@ priv fn svg_css_fallback(raw: str) -> bool {
             // For plain numeric colours check arity independently of hue units.
             if args.starts_with("from ") || args.contains("none") || args.contains("(") { return true }
             let channels: u64 = if v.starts_with("device-cmyk(") { 4 } else { 3 }
-            let count = numbers(args.clone()).len()
+            let count = numbers(args).len()
             count == channels || count == channels + 1
         },
         _ => false,
