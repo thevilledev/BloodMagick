@@ -33,6 +33,8 @@ test "SVG honors inline overrides before following paint references" {
     provide { std.tasks.PoolTasks } {
         let defs = "<defs><radialGradient id='g'/></defs>"
         assert svg_result("$defs<rect width='8' height='8' fill='url(#g)' style='fill:red'/>") == ""
+        assert svg_result("$defs<rect style='fill:url(#g) ! important;fill:red'/>") == "SVG: <radialGradient> isn't supported"
+        assert svg_result("$defs<rect style='fill:url(#g) !IMPORTANT;fill:red ! important'/>") == ""
         assert svg_result("<path style='filter:url(#x);filter:none' stroke-dasharray='1'/>") == "SVG: stroke-dasharray isn't supported"
         assert svg_result("<path mask='url(#x)' style='mask:none'/>") == ""
     }
