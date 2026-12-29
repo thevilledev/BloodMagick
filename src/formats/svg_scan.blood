@@ -72,9 +72,10 @@ priv fn svg_valid_override(key: str, value: str) -> bool {
 priv fn svg_css_fallback(raw: str) -> bool {
     let v = std.text.ascii_lower_str(raw.trim())
     if !v.ends_with(")") { return false }
-    if v.starts_with("oklch(") { return color.parse_oklch(std.bytes.of_str(v)).is_some() }
-    // Conservatively check other CSS colour functions outside SVG 1.1.
-    for prefix in ["lab(", "lch(", "oklab(", "hwb(", "color(", "color-mix(", "light-dark(", "var("] {
+    // Renderer parsers cover only part of CSS colour syntax (e.g. hue units).
+    // Keep references for recognised functions rather than guessing their values.
+    for prefix in ["lab(", "lch(", "oklab(", "oklch(", "hwb(", "rgb(", "rgba(",
+                   "color(", "color-mix(", "light-dark(", "var(", "device-cmyk("] {
         if v.starts_with(prefix) && v.len() > prefix.len() + 1 { return true }
     }
     false
