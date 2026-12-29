@@ -132,17 +132,14 @@ pub fn decode_tiff(d: [u8], lim: Limits = .{}) -> Vec<Image> fails { Stop } {
             let halves: u64 = if size == 8 { 2 } else { 1 }
             tags.insert(id, values(d, big, Tag { kind: if size == 8 { 4 } else { kind }, count: count * halves, at: place })?)
         }
-        let pw = one(tags, 256, 0)
-        let ph = one(tags, 257, 0)
-        let psamples = std.num.max(one(tags, 277, 1), 1)
-        let pphoto = one(tags, 262, 2)
-        if pw > 0 && ph > 0 {
-            let base_ch: u64 = if pphoto <= 1 { 1 } else if pphoto == 5 { 4 } else { 3 }
-            let est_ch = if pphoto != 5 && psamples > base_ch { base_ch + 1 } else { base_ch }
-            lim.check_image(pw, ph, est_ch)?
-            lim.check_total_bytes(total_bytes + pw * ph * est_ch * 4)?
+        let rem_lim = lim.clone()
+        let ceil = rem_lim.ram_ceiling()
+        if total_bytes >= ceil { fail Stop.Say("memory limit exceeded (${total_bytes} bytes live, limit ${ceil} bytes)") }
+        if total_bytes > 0 {
+            rem_lim.memory = ceil - total_bytes
+            rem_lim.map = 0
         }
-        let page = tiff_page(d, big, tags, lim)?
+        let page = tiff_page(d, big, tags, rem_lim)?
         total_bytes += image_bytes(page)
         lim.check_total_bytes(total_bytes)?
         out.push(page)
