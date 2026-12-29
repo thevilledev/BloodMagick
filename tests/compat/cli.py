@@ -388,7 +388,25 @@ def check_paths(prog, reference, root):
         if r.returncode != 1 or "not authorized" not in r.stderr or any((base / "out" / f).exists() for f in ("alias.png", "tool.png")):
             print("path policy:", args, r.stderr)
             failures += 1
+    for deny, allow, name, expected in [
+        ("alias.png", str(private / "in.png"), "alias.png", 1),
+        (str(private / "in.png"), "alias.png", "alias.png", 1),
+        ("*", "A.png", "A.png", 0),
+        ("*", str(base / "A.png"), "A.png", 0),
+    ]:
+        policy.write_text(f'<policymap><policy domain="path" rights="none" pattern="{deny}"/>'
+                          f'<policy domain="path" rights="read" pattern="{allow}"/></policymap>')
+        r = subprocess.run([prog, name, "null:"], cwd=root, env=env, capture_output=True, text=True, timeout=20)
+        if r.returncode != expected or (expected and "not authorized" not in r.stderr):
+            print("path allowlist:", deny, allow, name, r.stderr)
+            failures += 1
     policy.unlink()
+    for tool in (reference, prog):
+        r = subprocess.run([tool, "A.png", "-font", "./f.ttf", "-annotate", "+5+30", "@example", "null:"],
+                           cwd=root, env=env, capture_output=True, timeout=20)
+        if r.returncode:
+            print("literal handle:", tool, r.stderr)
+            failures += 1
     for text, name in (("@notimage.txt", "indirect"), ("hello", "literal")):
         subprocess.run([prog, "A.png", "-font", "./f.ttf", "-annotate", "+5+30", text, name + ".rgba"],
                        cwd=root, env=env, check=True, timeout=20)

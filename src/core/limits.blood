@@ -415,28 +415,44 @@ pub fn Limits.read_at_file(lim: Limits, arg: str) -> str needs { std.sys.Fs } fa
 
 /// The @ argument is syntax, not a path to resolve against the filesystem.
 pub fn Limits.check_indirect(lim: Limits, arg: str) fails { Stop } {
-    lim.check_names(arg, arg, "read")?
+    lim.check_names(arg, arg, "read", true)?
 }
 
 pub fn Limits.check_path(lim: Limits, path: str, need: str) needs { std.sys.Fs } fails { Stop } {
     for r in lim.rules {
-        if r.domain == "path" { return lim.check_names(path, real_path(path)?, need)? }
+        if r.domain != "path" { continue }
+        let real = real_path(path)?
+        let absolute = if path.starts_with("/") { path.clone() } else {
+            let cwd = std.path.resolve(".") catch { _ => { fail Stop.Say("path not authorized: cannot resolve current directory") } }
+            std.path.join(cwd, path)
+        }
+        return lim.check_names(path, real, need, std.path.normalize(absolute) == real)?
     }
 }
 
-priv fn Limits.check_names(lim: Limits, path: str, real: str, need: str) fails { Stop } {
-    let allowed = true
-    let target_allowed = true
+priv fn Limits.check_names(lim: Limits, path: str, real: str, need: str, direct: bool) fails { Stop } {
+    let default_grant = true
+    let supplied_allowed: Option<bool> = .None
+    let target_allowed: Option<bool> = .None
     for r in lim.rules {
         if r.domain != "path" { continue }
+        let supplied = policy_glob_match(r.pattern, path, false)
         let target = policy_glob_match(r.pattern, real, false)
-        if target || policy_glob_match(r.pattern, path, false) {
-            allowed = rights_grant(r.rights, need)
-            // An allow rule for an alias must not override a deny on its target.
-            if target { target_allowed = allowed }
+        if !supplied && !target { continue }
+        let grant = rights_grant(r.rights, need)
+        // A wildcard sets the default. Exceptions may name either spelling
+        // of a regular path, but an allowed link cannot grant its target.
+        if r.pattern == "*" {
+            default_grant = grant
+            supplied_allowed = .None
+            target_allowed = .None
+        } else {
+            if supplied { supplied_allowed = .Some(grant) }
+            if target { target_allowed = .Some(grant) }
         }
     }
-    if !allowed || !target_allowed {
+    let grant = target_allowed ?? (if direct { supplied_allowed ?? default_grant } else { default_grant })
+    if !grant || !(supplied_allowed ?? true) {
         fail Stop.Say("attempt to perform an operation not authorized by the security policy '$path'")
     }
 }
