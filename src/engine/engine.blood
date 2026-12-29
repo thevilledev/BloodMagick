@@ -1199,11 +1199,13 @@ priv fn space_for_icc(cs: incantation.icc.ColorSpace) -> Space {
 
 /// Converts `img` pixels from `src_bytes` ICC profile to `dst_bytes` ICC profile using `intent`.
 pub fn apply_icc_transform(mut img: Image, src_bytes: [u8], dst_bytes: [u8], intent: incantation.icc.Intent, bpc: bool) needs { std.tasks.Tasks } fails { Stop } {
-    if bpc { fail Stop.Say("black-point compensation isn't supported for ICC profile transforms") }
     if intent == .AbsoluteColorimetric { fail Stop.Say("absolute colorimetric rendering intent isn't supported for ICC profile transforms") }
     let src_prof = incantation.icc.parse(src_bytes) catch { e => { fail icc_error(e) } }
     let dst_prof = incantation.icc.parse(dst_bytes) catch { e => { fail icc_error(e) } }
-    let t = incantation.icc.Transform.new(src_prof, dst_prof, intent) catch { e => { fail icc_error(e) } }
+    let t = try {
+        if bpc { incantation.icc.Transform.new_bpc(src_prof, dst_prof, intent)? }
+        else { incantation.icc.Transform.new(src_prof, dst_prof, intent)? }
+    } catch { e => { fail icc_error(e) } }
 
     let want_src = space_for_icc(src_prof.color_space)
     if img.space != want_src { img.to_space(want_src) }

@@ -35,8 +35,10 @@ name it with `-font`.
 ## Colour profiles
 
 `-profile` attaches an ICC profile to an untagged image. Applying a different ICC profile to
-a tagged image converts its pixels. Black-point compensation and absolute colorimetric intent
-are unsupported for these transforms.
+a tagged image converts its pixels. `-black-point-compensation` maps the source black
+point to the destination black while preserving D50 white for perceptual, relative
+and saturation intents. `+black-point-compensation` disables it (the default).
+Absolute colorimetric intent remains unsupported for profile transforms.
 
 ## Resource limits and `policy.xml`
 

@@ -205,6 +205,21 @@ test "ICC profile transform sRGB to Display P3 and back" {
     }
 }
 
+test "ICC compensation keeps sRGB to Display P3 matrix pixels and alpha exact" {
+    provide { std.tasks.PoolTasks } {
+        let src = incantation.icc.encode_srgb_icc()
+        let dst = incantation.icc.encode_display_p3_icc()
+        for intent in [incantation.icc.Intent.RelativeColorimetric, .Perceptual, .Saturation] {
+            let img = Image.blank(1, 1, 4, true, 16)
+            img.data = [0.0, FULL, 0.0, 12345.0]
+            let plain = img.clone()
+            apply_icc_transform(mut plain, src, dst, intent, false)?
+            apply_icc_transform(mut img, src, dst, intent, true)?
+            assert img.data == plain.data && img.data[3] == 12345.0
+        }
+    }
+}
+
 test "CMYK resize preserves black channel and alpha" {
     provide { std.tasks.PoolTasks } {
         let img = Image.blank(8, 8, 5, true, 8)
