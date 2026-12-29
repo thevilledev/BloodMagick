@@ -3,7 +3,7 @@
 here must read back right in ImageMagick. With --fuzz N, also feeds N damaged files to bloodmagick,
 which must refuse or read them without crashing or hanging.
 
-  compat/files.py --reference /path/to/magick --bloodmagick build/bloodmagick [--fuzz 2000]
+  python3 tests/compat/files.py --reference /path/to/magick --bloodmagick build/bloodmagick [--fuzz 2000]
 """
 import argparse
 import collections
@@ -191,7 +191,8 @@ def main():
             seen[code] += 1
             if code not in (0, 1):
                 bad += 1
-                keep = f"damaged-{a.seed}-{n}-{name}"
+                os.makedirs("build/reports/failures", exist_ok=True)
+                keep = f"build/reports/failures/damaged-{a.seed}-{n}-{name}"
                 with open(keep, "wb") as f:
                     f.write(b)
                 print(f"FUZZ   {name}: {code}, kept as {keep}")

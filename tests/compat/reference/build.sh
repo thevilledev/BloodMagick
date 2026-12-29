@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the ImageMagick that bloodmagick is compared with, from one pinned commit.
 #
-#   reference/build.sh DIR
+#   tests/compat/reference/build.sh DIR
 #
 # leaves three programs:
 #   DIR/plain/bin/magick   -O2, the usual baseline for x86-64

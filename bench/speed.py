@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Time everyday commands on a 12-megapixel photo-like picture with both programs.
 
-  compat/speed.py --reference /path/to/magick --bloodmagick build/bloodmagick [--runs 7] [--json FILE]
+  python3 bench/speed.py --reference /path/to/magick --bloodmagick build/bloodmagick [--runs 7] [--json FILE]
 
 Runs alternate between the programs, and the median counts. Two settings are timed: everything on
 one core, and all cores with ImageMagick told to use as many threads as there are cores.

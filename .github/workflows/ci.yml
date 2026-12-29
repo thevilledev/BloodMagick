@@ -37,9 +37,9 @@ jobs:
           ./scripts/build-shared.sh build
           readelf -d build/libbloodmagick.so.1 | grep -F 'SONAME' | grep -F 'libbloodmagick.so.1'
           readelf -d build/libbloodmagick.so.1 | grep -F 'FLAGS_1' | grep -F 'NOW' | grep -F 'NODELETE'
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test_shared
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/c/ffi_test.c -Lbuild -Wl,-rpath,'$ORIGIN' -lbloodmagick -lm -o build/ffi_test_shared
           ./build/ffi_test_shared
-          cc -std=c11 -Wall -Wextra -Werror tests/ffi_dlclose_test.c -ldl -o build/ffi_dlclose_test
+          cc -std=c11 -Wall -Wextra -Werror tests/c/ffi_dlclose_test.c -ldl -o build/ffi_dlclose_test
           ./build/ffi_dlclose_test build/libbloodmagick.so
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ffi_test.c build/libbloodmagick.a -lpthread -ldl -lm -o build/ffi_test_static
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/c/ffi_test.c build/libbloodmagick.a -lpthread -ldl -lm -o build/ffi_test_static
           ./build/ffi_test_static

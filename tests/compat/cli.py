@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare what the two programs print, which files they write, and how they exit.
 
-  compat/cli.py --reference /path/to/magick --bloodmagick build/bloodmagick
+  python3 tests/compat/cli.py --reference /path/to/magick --bloodmagick build/bloodmagick
 
 Each line below is a shell command run in a fresh copy of the same folder with each program as
 `magick`. The output, exit code and list of files must match.

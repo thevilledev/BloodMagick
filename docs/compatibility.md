@@ -1,15 +1,15 @@
 # Compatibility
 
-The reference is ImageMagick 7.1.2-40 (Q16 HDRI), built from a pinned commit by
-[reference/build.sh](../reference/build.sh). Some of its behaviour differs from older releases, for
-example in what `compare -metric AE` counts. Everything here ran on x86-64.
+BloodMagick targets ImageMagick 7.1.2-40 (Q16 HDRI). Older releases differ, for example in
+what `compare -metric AE` counts. See [verification](verification.md) for the pinned build,
+comparison suites and results.
 
 ## Supported
 
 | Part | What works |
 |---|---|
-| Read and write | PNG, JPEG, WebP (animated), GIF (animated), TIFF, BMP, ICO, QOI, PNM, raw `rgb:` and `gray:`, `txt:` |
-| Read only | SVG, PSD |
+| Read and write | PNG, JPEG (including CMYK), MIFF, WebP (animated), GIF (animated), TIFF, BMP, ICO, QOI, PNM, raw `rgb:` and `gray:`, `txt:` |
+| Read only | SVG, PSD (merged image) |
 | Write only | PDF (one image a page), `info:`, `json:`, `histogram:` |
 | Made images | `xc:`, `gradient:`, `radial-gradient:`, `label:`, `caption:`, `pattern:checkerboard`, `hald:` |
 | Image lists | Parentheses, `-clone`, `-delete`, `-swap`, `-insert`, `mpr:`, `-write`, `file[0-3]`, `file[200x200]`, wildcards, stdin and stdout |
@@ -31,6 +31,12 @@ These stop with an error:
 These are accepted but do nothing: options about displays and logging, and
 `-quantize`, `-endian`, `-attenuate`, `-style`, `-weight` and `-stretch`. For a bold font,
 name it with `-font`.
+
+## Colour profiles
+
+`-profile` attaches an ICC profile to an untagged image. Applying a different ICC profile to
+a tagged image converts its pixels. Black-point compensation and absolute colorimetric intent
+are unsupported for these transforms.
 
 ## Resource limits and `policy.xml`
 
@@ -57,14 +63,4 @@ files fail with an error.
 - **Noise** from `+noise` uses other random numbers.
 - **Error messages** are worded differently, and `-list` is short.
 - Differences on purpose, with reasons, are listed as `KNOWN` in
-  [compat/suite.py](../compat/suite.py) and [compat/cli.py](../compat/cli.py).
-
-## The checks
-
-| Script | What it compares |
-|---|---|
-| [compat/compare.py](../compat/compare.py) | `-resize` in 2,966 cases, by raw 32-bit samples and written files |
-| [compat/suite.py](../compat/suite.py) | 349 commands, graded by how far the pictures are apart |
-| [compat/cli.py](../compat/cli.py) | 145 shell commands: output, exit codes and files made |
-| [compat/files.py](../compat/files.py) | Files read and written by both programs, and damaged files |
-| [compat/speed.py](../compat/speed.py) | 26 commands, timed on one core and on all |
+  [tests/compat/suite.py](../tests/compat/suite.py) and [tests/compat/cli.py](../tests/compat/cli.py).

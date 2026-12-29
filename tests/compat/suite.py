@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run everyday ImageMagick commands through both programs and grade how close the pictures are.
 
-  compat/suite.py --reference /path/to/magick --bloodmagick build/bloodmagick
+  python3 tests/compat/suite.py --reference /path/to/magick --bloodmagick build/bloodmagick
 
 Grades, by the largest and the root mean square difference of any 16-bit sample:
 
