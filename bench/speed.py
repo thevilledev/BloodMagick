@@ -9,10 +9,13 @@ any median exceeds the baseline by more than five percent.
 
 Runs alternate between the programs, and the median counts. Two settings are timed: everything on
 one core, and all cores with ImageMagick told to use as many threads as there are cores.
+On macOS, where process affinity is unavailable, the first setting limits both
+programs to one worker thread. The report identifies the scheduling mode.
 """
 import argparse
 import json
 import os
+import platform
 import statistics
 import subprocess
 import tempfile
@@ -57,7 +60,9 @@ def main():
     p.add_argument("--json")
     a = p.parse_args()
     ref, ours = os.path.abspath(a.reference), os.path.abspath(a.bloodmagick)
-    cores = len(os.sched_getaffinity(0))
+    affinity = None if platform.system() == "Darwin" else sorted(os.sched_getaffinity(0))
+    cores = len(affinity) if affinity else os.cpu_count() or 1
+    single = "one core" if affinity else "one thread (no affinity)"
     rows = []
     with tempfile.TemporaryDirectory() as d:
         # Soft detail at several sizes with a little grain: closer to a photo than plain noise.
@@ -75,12 +80,14 @@ def main():
 
         def once(prog, args, one):
             env = {**os.environ, "MAGICK_THREAD_LIMIT": "1" if one else str(cores)}
-            cmd = (["taskset", "-c", str(sorted(os.sched_getaffinity(0))[0])] if one else []) + [prog, *args]
+            if one and not affinity:
+                env["BLOOD_THREADS"] = "1"
+            cmd = (["taskset", "-c", str(affinity[0])] if one and affinity else []) + [prog, *args]
             t = time.perf_counter()
             subprocess.run(cmd, cwd=d, env=env, check=True, stdout=subprocess.DEVNULL)
             return (time.perf_counter() - t) * 1000
 
-        print(f"{'one core':>28} {'all ' + str(cores) + ' cores':>26}")
+        print(f"{single:>28} {'all ' + str(cores) + ' cores':>26}")
         print(f"{label:>8} {'blood':>8} {'':>9} {label:>8} {'blood':>8}")
         for line in CASES.strip().splitlines():
             row = {"command": line}
@@ -105,11 +112,13 @@ def main():
             r = [x[key]["ratio"] for x in rows]
             print(f"{key}: median {statistics.median(r):.2f}x, from {min(r):.2f}x to {max(r):.2f}x")
         if a.json:
-            with open("/proc/cpuinfo") as f:
-                cpu = next(l.split(":")[1].strip() for l in f if l.startswith("model name"))
+            cpu = platform.machine()
+            if affinity:
+                with open("/proc/cpuinfo") as f:
+                    cpu = next((l.split(":")[1].strip() for l in f if l.startswith("model name")), cpu)
             version = ref if a.baseline else subprocess.run([ref, "-version"], capture_output=True, text=True).stdout.splitlines()[0]
             with open(a.json, "w") as f:
-                json.dump({"cpu": cpu, "cores": cores, "runs": a.runs, "reference": version, "inputs": sizes, "cases": rows}, f, indent=1)
+                json.dump({"cpu": cpu, "cores": cores, "single": single, "runs": a.runs, "reference": version, "inputs": sizes, "cases": rows}, f, indent=1)
         if regressions:
             raise SystemExit("Over 5% slower:\n" + "\n".join(regressions))
 
