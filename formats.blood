@@ -472,6 +472,7 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
                     for c in move crop(img, n.select, .Undefined)? { some.push(c) }
                 } else {
                     let to = resolve_geometry(n.select, Size { w: img.w, h: img.h }) catch { _ => { fail Stop.Say("invalid geometry '${n.select}'") } }
+                    s.limits.check_image(to.w, to.h, img.channels)?
                     some.push(resize_any(img, to.w, to.h, .None))
                 }
             }

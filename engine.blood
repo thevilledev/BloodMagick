@@ -435,7 +435,17 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
             }
         },
         "combine" => { e.images = [combine(e.images)?] },
-        "separate" => { let out: Vec<Image> = []; for i in e.images { for p in move separate(i, e.st.channels) { out.push(p) } }; e.images = out },
+        "separate" => {
+            let out: Vec<Image> = []
+            for i in e.images { for p in move separate(i, e.st.channels) { out.push(p) } }
+            e.st.limits.check_list_length(out.len())?
+            let cur_bytes: u64 = 0
+            for img in e.images { cur_bytes += image_bytes(img) }
+            let out_bytes: u64 = 0
+            for img in out { out_bytes += image_bytes(img) }
+            e.st.limits.check_total_bytes(e.live_bytes() - cur_bytes + out_bytes)?
+            e.images = out
+        },
         "clut" => {
             e.need(opt, 2)?
             let table_img = e.images[1].clone()
@@ -629,9 +639,12 @@ pub fn Engine.live_bytes(e: Engine) -> u64 {
     total
 }
 
-/// Enforces `list-length` and total live `memory + map` limits across all images in the engine.
+/// Enforces `list-length`, per-image geometry, and total live `memory + map` limits across all images in the engine.
 pub fn Engine.check_limits(e: Engine) fails { Stop } {
     e.st.limits.check_list_length(e.images.len())?
+    for img in e.images {
+        e.st.limits.check_image(img.w, img.h, img.channels)?
+    }
     e.st.limits.check_total_bytes(e.live_bytes())?
 }
 
@@ -651,9 +664,15 @@ pub fn Engine.load(mut e: Engine, arg: str) needs { std.tasks.Tasks, std.sys.Fs,
         fail Stop.Say("no such saved image '$arg'")
     }
     if arg.starts_with("tile:") {
+        e.st.limits.check_coder("tile", "read")?
         let z = size_of(e.st.size)?
-        let t = read_images(arg[5..arg.len()].clone(), Settings {})?
-        e.images.push(tiled(t[0], z.0, z.1))
+        let t = read_images(arg[5..arg.len()].clone(), e.st)?
+        if t.len() == 0 { fail Stop.Say("unable to open image '$arg'") }
+        e.st.limits.check_image(z.0, z.1, t[0].channels)?
+        e.st.limits.check_list_length(e.images.len() + 1)?
+        let out_tile = tiled(t[0], z.0, z.1)
+        e.st.limits.check_total_bytes(e.live_bytes() + image_bytes(out_tile))?
+        e.images.push(out_tile)
         return
     }
     let loaded = read_images(arg, e.st)?
@@ -847,15 +866,17 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         },
         "liquid-rescale" => { fail Stop.Say("'-liquid-rescale' isn't supported") },
         "extent" => {
-            let to = sized(img, value)?
-            s.limits.check_image(to.w, to.h, img.channels)?
+            let sz = extent_size(img, value)?
+            s.limits.check_image(sz.0, sz.1, img.channels)?
             img = extent(img, value, s.style.gravity, s.background)?
         },
         "repage" => { img.page = if on { page_from(value, img)? } else { Page {} } },
         "rotate" => {
             let g = parse_geo(value)?
             if (g.shrink && img.w <= img.h) || (g.grow && img.w >= img.h) { return true }
-            img = rotate(img, g.w ?? g.x ?? 0.0, s.background)?
+            let out = rotate(img, g.w ?? g.x ?? 0.0, s.background)?
+            s.limits.check_image(out.w, out.h, out.channels)?
+            img = out
         },
         "flip" => { img = turn(img, .Flip) }, "flop" => { img = turn(img, .Flop) }, "transpose" => { img = turn(img, .Transpose) }, "transverse" => { img = turn(img, .Transverse) },
         "auto-orient" => { let o = auto_orient(move std.mem.replace<Image>(mut img, solid(1, 1, CLEAR))); o.meta.orientation = 1; img = o },
