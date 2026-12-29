@@ -42,9 +42,9 @@ priv fn svg_property(mut scope: SvgScope, name: str, raw: str, hsl_color: bool) 
     match name {
         "clip-path" | "mask" | "filter" | "marker" | "marker-start" | "marker-mid" | "marker-end"
         | "stroke-dasharray" | "mix-blend-mode" => { scope.feature = name.clone() },
-        "fill" | "stroke" | "color" | "stop-color" => {
+        "fill" | "stroke" | "url:fill" | "url:stroke" | "color" | "stop-color" => {
             if svg_hsl(lower) || (lower == "currentcolor" && hsl_color) { scope.feature = "hsl()" }
-            if (name == "fill" || name == "stroke") && lower.starts_with("url(") {
+            if name != "color" && name != "stop-color" && lower.starts_with("url(") {
                 let end = v.find(")") ?? v.len()
                 let id = v[4..end].trim()
                 if id.len() >= 2 && ((id.starts_with("'") && id.ends_with("'")) || (id.starts_with("\"") && id.ends_with("\""))) {
@@ -91,7 +91,18 @@ priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
                 let value = if important { raw[0..bang].trim().clone() } else { raw.clone() }
                 if value.len() == 0 { continue }
                 let key = std.text.ascii_lower_str(part[0..c].trim())
-                if !svg_valid_override(key, value) { continue }
+                if !svg_valid_override(key, value) {
+                    // A newer CSS fallback colour can make the renderer reject the whole
+                    // declaration. Check the local paint server as well as the retained paint.
+                    if (key == "fill" || key == "stroke") && std.text.ascii_lower_str(value).starts_with("url(") {
+                        let end = value.find(")") ?? value.len()
+                        if end < value.len() {
+                            props.insert("url:$key", value[0..end + 1].clone())
+                        }
+                    }
+                    continue
+                }
+                if key == "fill" || key == "stroke" { let _ = props.remove("url:$key") }
                 props.insert(key, value)
             }
         }

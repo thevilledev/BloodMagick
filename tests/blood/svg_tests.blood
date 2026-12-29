@@ -25,6 +25,9 @@ test "SVG refuses unsupported presentation attributes and inline styles" {
             let msg = "SVG: <$name> isn't supported"
             assert svg_result("$defs<rect fill='url(#Paint)'/>") == msg
             assert svg_result("<path style=\"stroke:url( '#Paint' )\"/>$defs") == msg
+            assert svg_result("$defs<rect style='fill:url(#Paint) oklch(50% 0.1 20)'/>") == msg
+            assert svg_result("$defs<rect fill='url(#Paint)' style='fill:url(#other) bad'/>") == msg
+            assert svg_result("$defs<rect style='fill:url(#Paint) oklch(50% 0.1 20);fill:red'/>") == ""
         }
     }
 }
