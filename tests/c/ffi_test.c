@@ -338,6 +338,14 @@ static void test_path_policy(void) {
     assert(bm_wand_exec(w, 1, idle) == BM_OK);
     const char *args[] = {"private.png"};
     denied(w, bm_wand_exec(w, 1, args));
+    const char *layers[] = {"-size", "1024x1024", "xc:red", "xc:blue"};
+    assert(bm_clear(w) == BM_OK);
+    assert(bm_wand_exec(w, 4, layers) == BM_OK);
+    const char *flatten[] = {"-limit", "time", "1ms", "-flatten"};
+    assert(bm_wand_exec(w, 4, flatten) == BM_ERR_OP);
+    assert(bm_image_count(w) == 2);
+    assert(bm_apply_operator(w, "-flatten", NULL, NULL) == BM_ERR_OP);
+    assert(bm_image_count(w) == 2);
     const char *expired[] = {"-limit", "time", "0"};
     assert(bm_wand_exec(w, 3, expired) == BM_ERR_OP);
     bm_free(w);

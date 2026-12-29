@@ -76,14 +76,29 @@ priv fn is_option(a: str) -> bool { a.len() > 1 && (a.byte(0) == '-' || a.byte(0
 
 pub fn apply_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     e.st.limits.start_ns = std.sys.Clock.now()
-    step(mut e, opt, a, b)?
-    e.st.limits.check_time()?
+    wand_step(mut e, opt, a, b)?
 }
 
 pub fn exec_args(mut e: Engine, args: Vec<str>) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     e.st.limits.start_ns = std.sys.Clock.now()
-    run_args(mut e, args, 0, args.len())?
+    run_args(mut e, args, 0, args.len(), true)?
+}
+
+/// Commit a timed wand operation only after it meets its deadline.
+priv fn wand_step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    if opt == "-limit" {
+        let lim = e.st.limits.clone()
+        lim.set(a, b, .Cli)?
+        lim.check_time()?
+        e.st.limits = lim
+        return
+    }
+    if e.st.limits.time_ns == UNLIMITED { return step(mut e, opt, a, b)? }
     e.st.limits.check_time()?
+    let next = e.clone()
+    step(mut next, opt, a, b)?
+    next.st.limits.check_time()?
+    e = next
 }
 
 /// Carries out one option, whichever sort it is.
@@ -117,25 +132,36 @@ priv fn step(mut e: Engine, opt: str, a: str, b: str) needs { std.tasks.Tasks, s
 }
 
 /// Runs arguments `from..to` as options and inputs.
-priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+priv fn run_args_inner(mut e: Engine, args: Vec<str>, from: u64, to: u64, wand: bool) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let i = from
     while i < to {
         e.st.limits.check_time()?
         let a = args[i]
         if a == "(" { e.open(); i += 1; continue }
         if a == ")" { e.close()?; i += 1; continue }
-        if a == "-read" && i + 1 < to { e.load(args[i + 1])?; i += 2; continue }
-        if !is_option(a) || a == "-" { e.load(a)?; i += 1; continue }
+        if (a == "-read" && i + 1 < to) || !is_option(a) || a == "-" {
+            if a == "-read" { i += 1 }
+            let count = e.images.len()
+            e.load(args[i])?
+            if wand {
+                e.st.limits.check_time() catch { Stop.Say(msg) => {
+                    e.images.truncate(count)
+                    fail Stop.Say(msg)
+                } }
+            }
+            i += 1
+            continue
+        }
         let o = option_args(args, i, to)?
-        step(mut e, a, o.0, o.1)?
+        if wand { wand_step(mut e, a, o.0, o.1)? } else { step(mut e, a, o.0, o.1)? }
         i += 1 + o.2
     }
     if !e.balanced() { fail Stop.Say("unbalanced parenthesis '('") }
 }
 
-priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+priv fn run_args(mut e: Engine, args: Vec<str>, from: u64, to: u64, wand: bool = false) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let depth = e.stack.len()
-    run_args_inner(mut e, args, from, to) catch {
+    run_args_inner(mut e, args, from, to, wand) catch {
         Stop.Say(msg) => {
             e.unwind(depth)
             fail Stop.Say(msg)
