@@ -1,3 +1,6 @@
+// The BloodMagick authors translated and modified portions of ImageMagick 7.1.2-40.
+// Copyright 1999 ImageMagick Studio LLC. See NOTICE for sources and LICENSES/ImageMagick.txt for terms.
+
 /// Operations that look at a pixel's neighbours: blur, sharpen, edges, morphology and statistics.
 /// Kernels follow ImageMagick's MagickCore/morphology.c, effect.c and gem.c.
 ///
