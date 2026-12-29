@@ -30,8 +30,8 @@ Lock {
       name: "incantation.icc"
       url: "https://github.com/thevilledev/blood-incantation.git"
       version: "0.1.0"
-      commit: "93ae2f03305dcadccf875d80a23cf5f5d1471c29"
-      hash: "blake3:a45ec3b17a4d0c00f7cb17ceed0371fb5f65851f86278bf4db4bb749e0d5c6a9"
+      commit: "1b2e09539dfad960ea4dbd9c559eb70aac3bba18"
+      hash: "blake3:d91b038a06f57f205becdc1b6969690fdeb1a2e78d806bdfc0d7de96eb548c86"
       path: "pkg/icc"
     }
     LockedDep {
