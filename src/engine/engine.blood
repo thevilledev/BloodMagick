@@ -1076,7 +1076,11 @@ priv fn one_image(mut img: Image, opt: str, value: str, second: str, s: Settings
         },
         "annotate" => {
             let g = parse_geo(value) catch { _ => { fail deny(opt, value) } }
-            let label = if second.starts_with("@") { s.limits.read_at_file(second)? } else { format_text(second, img, index, count) }
+            let indirect = second.starts_with("@") && second.len() > 1 && match try std.sys.Fs.lstat(second[1..second.len()].clone()) {
+                .Err(std.sys.IoError { kind: .NotFound, .. }) => false,
+                _ => true,
+            }
+            let label = if indirect { s.limits.read_at_file(second)? } else { format_text(second, img, index, count) }
             let f = find_font(s.style.font, s.limits)?
             annotate(mut img, f, label, s.style, g.x ?? 0.0, g.y ?? 0.0, g.w ?? 0.0, g.h ?? g.w ?? 0.0)
             if label.trim().len() > 0 { img.meta.alpha_on = true }
