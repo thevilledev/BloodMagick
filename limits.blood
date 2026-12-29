@@ -193,7 +193,7 @@ pub fn Limits.set(mut lim: Limits, name0: str, val_str: str, source: LimitSource
         "map" => {
             if from_policy {
                 lim.pol_map = std.num.min(lim.pol_map, v)
-                lim.map = std.num.min(lim.map, lim.pol_map)
+                lim.map = if lim.map == 0 { lim.pol_map } else { std.num.min(lim.map, lim.pol_map) }
             } else {
                 lim.map = std.num.min(v, lim.pol_map)
             }
@@ -362,30 +362,36 @@ priv fn canonical_coder(kind: str) -> str {
 }
 
 /// Checks `coder` policy rules for `kind` and `need` (`"read"` or `"write"`).
+/// Rules are evaluated in order (later matching rules override earlier ones within a policy,
+/// and system policies are appended after user policies so user policies cannot weaken system denies).
 pub fn Limits.check_coder(lim: Limits, kind: str, need: str) fails { Stop } {
     if lim.rules.len() == 0 { return }
     let canon = canonical_coder(kind)
     let raw = std.text.ascii_upper_str(kind)
+    let allowed = true
     for r in lim.rules {
         if r.domain != "coder" { continue }
         if policy_glob_match(r.pattern, canon, true) || policy_glob_match(r.pattern, raw, true) {
-            if !rights_grant(r.rights, need) {
-                fail Stop.Say("attempt to perform an operation not authorized by the security policy '$canon'")
-            }
+            allowed = rights_grant(r.rights, need)
         }
+    }
+    if !allowed {
+        fail Stop.Say("attempt to perform an operation not authorized by the security policy '$canon'")
     }
 }
 
 /// Checks `path` policy rules for `path` and `need` (`"read"` or `"write"`).
 pub fn Limits.check_path(lim: Limits, path: str, need: str) fails { Stop } {
     if lim.rules.len() == 0 || path.len() == 0 { return }
+    let allowed = true
     for r in lim.rules {
         if r.domain != "path" { continue }
         if policy_glob_match(r.pattern, path, false) {
-            if !rights_grant(r.rights, need) {
-                fail Stop.Say("attempt to perform an operation not authorized by the security policy '$path'")
-            }
+            allowed = rights_grant(r.rights, need)
         }
+    }
+    if !allowed {
+        fail Stop.Say("attempt to perform an operation not authorized by the security policy '$path'")
     }
 }
 
@@ -546,8 +552,10 @@ pub fn load_limits() -> Limits needs { std.sys.Fs, std.sys.Env, std.sys.Clock } 
     dirs.push("/usr/local/etc/ImageMagick-7")
     dirs.push("/opt/homebrew/etc/ImageMagick-7")
 
+    let seen_paths: Set<str> = Set.new()
     for dir in dirs {
         let p = if dir.ends_with(".xml") { dir.clone() } else { "${dir}/policy.xml" }
+        if !seen_paths.insert(p.clone()) { continue }
         let read_opt: Option<Vec<u8>> = try {
             .Some(std.sys.Fs.read(p)?)
         } catch {
@@ -559,7 +567,6 @@ pub fn load_limits() -> Limits needs { std.sys.Fs, std.sys.Env, std.sys.Clock } 
         let rules = parse_policy_xml(text, p)?
         lim.apply_policy_rules(rules)?
         lim.policy_paths.push(p)
-        break
     }
 
     // Apply MAGICK_*_LIMIT environment variables (clamped by policy ceilings).
