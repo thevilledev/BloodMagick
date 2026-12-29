@@ -541,7 +541,7 @@ pub fn Engine.operator(mut e: Engine, opt: str, value: str, second: str) -> bool
             out.push(e.images[e.images.len() - 1].clone())
             e.images = out
         },
-        "write" => { e.need(opt, 1)?; e.store(value)? },
+        "write" => { e.need(opt, 1)?; e.check_limits()?; e.store(value)? },
         "crop" => {
             let out: Vec<Image> = []
             for i in e.images { for p in move crop(i, value, e.st.style.gravity)? { out.push(p) } }
