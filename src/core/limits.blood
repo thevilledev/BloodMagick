@@ -406,11 +406,19 @@ pub fn Limits.read_file(lim: Limits, path: str) -> Vec<u8> needs { std.sys.Fs } 
 
 /// Reads the text file behind an `@file` argument. Rules may name `@file` or the file itself.
 pub fn Limits.read_at_file(lim: Limits, arg: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let .Some(text) = lim.read_at_text(arg)? else { fail Stop.Say("unable to read '$arg'") }
+    text
+}
+
+pub fn Limits.read_at_text(lim: Limits, arg: str) -> Option<str> needs { std.sys.Fs } fails { Stop } {
     let p = arg[1..arg.len()].clone()
     lim.check_indirect(arg)?
     lim.check_path(p, "read")?
-    let t = std.sys.Fs.read_text(p) catch { _ => { fail Stop.Say("unable to read '$arg'") } }
-    if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t }
+    let t = std.sys.Fs.read_text(p) catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return .None },
+        _ => { fail Stop.Say("unable to read '$arg'") },
+    }
+    .Some(if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t })
 }
 
 /// The @ argument is syntax, not a path to resolve against the filesystem.

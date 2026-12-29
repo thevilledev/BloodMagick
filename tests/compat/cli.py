@@ -400,6 +400,12 @@ def check_paths(prog, reference, root):
         if r.returncode != expected or (expected and "not authorized" not in r.stderr):
             print("path allowlist:", deny, allow, name, r.stderr)
             failures += 1
+    policy.write_text('<policymap><policy domain="path" rights="none" pattern="@*"/></policymap>')
+    r = subprocess.run([prog, "A.png", "-annotate", "+5+30", "@example", "null:"],
+                       cwd=root, env=env, capture_output=True, text=True, timeout=20)
+    if r.returncode != 1 or "not authorized" not in r.stderr:
+        print("denied @ argument leaked file existence:", r.stderr)
+        failures += 1
     policy.unlink()
     for tool in (reference, prog):
         r = subprocess.run([tool, "A.png", "-font", "./f.ttf", "-annotate", "+5+30", "@example", "null:"],
