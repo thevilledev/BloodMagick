@@ -113,7 +113,7 @@ The notes identify the affected behaviour and current implementation limits. The
 | `transform-origin/on-pattern-object-bounding-box.svg` | 38.926% | Object-space origins are resolved before pattern and text path sampling. |
 | `transform-origin/on-text-path.svg` | 7.609% | Object-space origins are resolved before pattern and text path sampling. |
 
-## text (83)
+## text (96)
 
 | File | RMSE | Review note |
 | --- | ---: | --- |
@@ -132,6 +132,7 @@ The notes identify the affected behaviour and current implementation limits. The
 | `font-family/monospace.svg` | 4.459% | Generic family mapping differs from the reference font selection. |
 | `font-family/sans-serif.svg` | 7.040% | Generic family mapping differs from the reference font selection. |
 | `font-family/serif.svg` | 9.735% | Generic family mapping differs from the reference font selection. |
+| `font-kerning/arabic-script.svg` | 4.621% | GPOS contextual kerning in Arabic runs is unavailable. |
 | `font-kerning/as-property.svg` | 6.328% | Kerning comes from horizontal pair adjustments and is not full contextual shaping. |
 | `font-kerning/none.svg` | 2.039% | Kerning comes from horizontal pair adjustments and is not full contextual shaping. |
 | `font-size/em-on-the-root-element.svg` | 11.690% | Named and root-relative font sizes differ from the reference sizing rules. |
@@ -146,10 +147,13 @@ The notes identify the affected behaviour and current implementation limits. The
 | `font-weight/lighter-without-parent.svg` | 7.861% | Relative and unavailable weights use filename-based variant matching. |
 | `lengthAdjust/spacingAndGlyphs.svg` | 2.185% | The length adjustment changes advances per glyph, including in decorated and curved runs. |
 | `lengthAdjust/text-on-path.svg` | 2.493% | The length adjustment changes advances per glyph, including in decorated and curved runs. |
+| `lengthAdjust/vertical.svg` | 15.269% | The glyph scale acts on the local x axis across vertical runs. |
 | `lengthAdjust/with-underline.svg` | 7.036% | The length adjustment changes advances per glyph, including in decorated and curved runs. |
 | `letter-spacing/filter-bbox.svg` | 15.451% | The filter region is based on approximate glyph outline bounds. |
+| `letter-spacing/mixed-scripts.svg` | 7.330% | Visual ordering uses the whole chunk while letter spacing is applied per glyph. |
 | `letter-spacing/non-ASCII-character.svg` | 6.408% | The spacing and filtered bounds use glyph advances instead of complete cluster bounds. |
-| `text-anchor/coordinates-list.svg` | 98.280% | Chunk anchoring restarts when an absolute coordinate is supplied. |
+| `letter-spacing/on-Arabic.svg` | 6.184% | Joining forms are selected before spacing. Contextual changes to the connected run are missing. |
+| `text-anchor/coordinates-list.svg` | 98.280% | The reference uses an opaque white background. This run uses transparent pixels. Chunk anchoring restarts when an absolute coordinate is supplied. |
 | `text-decoration/all-types-inline-comma-separated.svg` | 7.643% | Decoration geometry and colour are computed per glyph and span. |
 | `text-decoration/all-types-inline-no-spaces.svg` | 7.643% | Decoration geometry and colour are computed per glyph and span. |
 | `text-decoration/all-types-inline.svg` | 8.019% | Decoration geometry and colour are computed per glyph and span. |
@@ -160,11 +164,15 @@ The notes identify the affected behaviour and current implementation limits. The
 | `text-decoration/style-resolving-4.svg` | 11.786% | Decoration geometry and colour are computed per glyph and span. |
 | `text-decoration/tspan-decoration.svg` | 2.443% | Decoration geometry and colour are computed per glyph and span. |
 | `text-decoration/with-textLength-on-a-single-character.svg` | 3.379% | Decoration geometry and colour are computed per glyph and span. |
+| `text/bidi-reordering.svg` | 7.138% | Implicit bidi ordering is applied, but Arabic contextual substitutions and positioning are incomplete. |
 | `text/complex-graphemes-and-coordinates-list.svg` | 6.176% | Grapheme positioning, percentage coordinates and ink bounds differ. |
+| `text/fill-rule=evenodd.svg` | 7.450% | The text now uses nonzero winding. Arabic contextual glyph positioning still differs. |
 | `text/filter-bbox.svg` | 19.888% | The filter region is based on approximate glyph outline bounds. |
 | `text/percent-value-on-dx-and-dy.svg` | 2.465% | Grapheme positioning, percentage coordinates and ink bounds differ. |
 | `text/percent-value-on-x-and-y.svg` | 2.465% | Grapheme positioning, percentage coordinates and ink bounds differ. |
 | `text/real-text-height.svg` | 3.095% | Grapheme positioning, percentage coordinates and ink bounds differ. |
+| `textLength/arabic-with-lengthAdjust.svg` | 7.802% | The requested width is distributed over shaped advances without contextual Arabic positioning. |
+| `textLength/arabic.svg` | 6.743% | Spacing adjustment acts on individual joining forms in the visual run. |
 | `textLength/on-a-single-tspan.svg` | 3.495% | Nested target lengths are resolved separately using glyph advances. |
 | `textLength/on-text-and-tspan.svg` | 17.573% | Nested target lengths are resolved separately using glyph advances. |
 | `textPath/closed-path.svg` | 5.382% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
@@ -188,10 +196,10 @@ The notes identify the affected behaviour and current implementation limits. The
 | `textPath/with-coordinates-on-text.svg` | 5.312% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
 | `textPath/with-coordinates-on-textPath.svg` | 5.058% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
 | `textPath/with-filter.svg` | 2.580% | The filter region is based on approximate glyph outline bounds. |
-| `textPath/with-invalid-path-and-xlink-href.svg` | 97.434% | The inline SVG 2 path and the href have different precedence or support in the reference. |
+| `textPath/with-invalid-path-and-xlink-href.svg` | 97.434% | The reference uses an opaque white background. This run uses transparent pixels. The inline SVG 2 path and the href have different precedence or support in the reference. |
 | `textPath/with-letter-spacing.svg` | 5.452% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
-| `textPath/with-path-and-xlink-href.svg` | 97.424% | The inline SVG 2 path and the href have different precedence or support in the reference. |
-| `textPath/with-path.svg` | 97.424% | The inline SVG 2 path and the href have different precedence or support in the reference. |
+| `textPath/with-path-and-xlink-href.svg` | 97.424% | The reference uses an opaque white background. This run uses transparent pixels. The inline SVG 2 path and the href have different precedence or support in the reference. |
+| `textPath/with-path.svg` | 97.424% | The reference uses an opaque white background. This run uses transparent pixels. The inline SVG 2 path and the href have different precedence or support in the reference. |
 | `textPath/with-rotate.svg` | 4.663% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
 | `textPath/with-text-anchor.svg` | 3.597% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
 | `textPath/with-transform-on-a-referenced-path.svg` | 5.047% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
@@ -199,4 +207,9 @@ The notes identify the affected behaviour and current implementation limits. The
 | `textPath/with-underline.svg` | 5.188% | Placement uses a flattened centreline and a tangent at each glyph midpoint. |
 | `tspan/mixed-font-size.svg` | 9.189% | Shaping stops at span boundaries, changing metrics in mixed runs. |
 | `tspan/text-shaping-across-multiple-tspan-2.svg` | 6.870% | Shaping stops at span boundaries, changing metrics in mixed runs. |
+| `writing-mode/arabic-with-rl.svg` | 7.047% | Arabic contextual forms and positioning are incomplete even though the direction is resolved. |
 | `writing-mode/horizontal-tb.svg` | 2.188% | Horizontal text metrics and glyph placement differ. |
+| `writing-mode/japanese-with-tb.svg` | 11.357% | The vertical glyph origin uses vmtx and the TrueType glyph top. The reference baseline differs. |
+| `writing-mode/tb-and-punctuation.svg` | 6.680% | Vertical punctuation uses vert substitutions with vmtx advances. Spacing and alignment differ. |
+| `writing-mode/vertical-lr.svg` | 2.071% | Sideways Latin uses the typographic centre. Outline rasterization and baseline differ slightly. |
+| `writing-mode/vertical-rl.svg` | 2.071% | Sideways Latin uses the typographic centre. Outline rasterization and baseline differ slightly. |

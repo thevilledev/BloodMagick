@@ -24,7 +24,15 @@ assert fallback.returncode == 0 and normal.stdout == fallback.stdout, fallback.s
 for family in ("Missing Family", "../fonts/NotoSans-Regular.ttf", "https://example.com/font"):
     missing = render("ABC", family)
     assert missing.returncode > 0 and family.encode() in missing.stderr, missing.stderr
-for script in ("مرحبا", "שלום", "नमस्ते"):
+for script, family in (("مرحبا", "Amiri"), ("سلام", "Amiri"), ("بَب", "Amiri"),
+                       ("कि", "Noto Sans Devanagari"), ("नमस्ते", "Noto Sans Devanagari"),
+                       ("🏳️‍🌈", "Noto Color Emoji"),
+                       ("😀", "Noto Color Emoji")):
+    result = render(script, family)
+    assert result.returncode == 0 and any(result.stdout), result.stderr
+    if script == "😀":
+        assert any(r != g or r != b for r, g, b, a in zip(*[result.stdout[i::4] for i in range(4)]) if a)
+for script in ("ក", "ก", "अ्‍"):
     result = render(script)
     assert result.returncode > 0 and b"isn't supported" in result.stderr, result.stderr
 
@@ -34,4 +42,8 @@ with tempfile.TemporaryDirectory() as temp:
         '<policymap><policy domain="path" rights="none" pattern="*.ttf"/></policymap>')
     os.environ["MAGICK_CONFIGURE_PATH"] = temp
     denied = render("ABC")
+    assert denied.returncode > 0 and b"not authorized" in denied.stderr, denied.stderr
+    Path(temp, "policy.xml").write_text(
+        '<policymap><policy domain="coder" rights="none" pattern="PNG"/></policymap>')
+    denied = render("😀", "Noto Color Emoji")
     assert denied.returncode > 0 and b"not authorized" in denied.stderr, denied.stderr

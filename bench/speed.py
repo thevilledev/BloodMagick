@@ -3,12 +3,19 @@
 
   python3 bench/speed.py --reference /path/to/magick --bloodmagick build/bloodmagick [--runs 7] [--json FILE]
 
+With --baseline, use ImageMagick only to generate the inputs and time two
+BloodMagick revisions on those same files. In that mode, exit nonzero if
+any median exceeds the baseline by more than five percent.
+
 Runs alternate between the programs, and the median counts. Two settings are timed: everything on
 one core, and all cores with ImageMagick told to use as many threads as there are cores.
+On macOS, where process affinity is unavailable, the first setting limits both
+programs to one worker thread. The report identifies the scheduling mode.
 """
 import argparse
 import json
 import os
+import platform
 import statistics
 import subprocess
 import tempfile
@@ -48,11 +55,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--reference", required=True)
     p.add_argument("--bloodmagick", required=True)
+    p.add_argument("--baseline", help="earlier BloodMagick executable for regression testing")
     p.add_argument("--runs", type=int, default=7)
     p.add_argument("--json")
     a = p.parse_args()
     ref, ours = os.path.abspath(a.reference), os.path.abspath(a.bloodmagick)
-    cores = len(os.sched_getaffinity(0))
+    affinity = None if platform.system() == "Darwin" else sorted(os.sched_getaffinity(0))
+    cores = len(affinity) if affinity else os.cpu_count() or 1
+    single = "one core" if affinity else "one thread (no affinity)"
     rows = []
     with tempfile.TemporaryDirectory() as d:
         # Soft detail at several sizes with a little grain: closer to a photo than plain noise.
@@ -62,15 +72,23 @@ def main():
         subprocess.run([ref, "big.png", "-resize", "240x180!", "small.png"], cwd=d, check=True)
         sizes = {f: os.path.getsize(f"{d}/{f}") for f in ("big.png", "big.jpg", "small.png")}
 
+        key_ms = "baseline_ms" if a.baseline else "imagemagick_ms"
+        label = "baseline" if a.baseline else "IM"
+        if a.baseline:
+            ref = os.path.abspath(a.baseline)
+        regressions = []
+
         def once(prog, args, one):
             env = {**os.environ, "MAGICK_THREAD_LIMIT": "1" if one else str(cores)}
-            cmd = (["taskset", "-c", str(sorted(os.sched_getaffinity(0))[0])] if one else []) + [prog, *args]
+            if one and not affinity:
+                env["BLOOD_THREADS"] = "1"
+            cmd = (["taskset", "-c", str(affinity[0])] if one and affinity else []) + [prog, *args]
             t = time.perf_counter()
             subprocess.run(cmd, cwd=d, env=env, check=True, stdout=subprocess.DEVNULL)
             return (time.perf_counter() - t) * 1000
 
-        print(f"{'one core':>28} {'all ' + str(cores) + ' cores':>26}")
-        print(f"{'IM':>8} {'blood':>8} {'':>9} {'IM':>8} {'blood':>8}")
+        print(f"{single:>28} {'all ' + str(cores) + ' cores':>26}")
+        print(f"{label:>8} {'blood':>8} {'':>9} {label:>8} {'blood':>8}")
         for line in CASES.strip().splitlines():
             row = {"command": line}
             for one in (True, False):
@@ -81,20 +99,28 @@ def main():
                         if n:
                             t[prog].append(ms)
                 key = "one" if one else "all"
-                row[key] = {"imagemagick_ms": round(statistics.median(t[ref]), 1), "bloodmagick_ms": round(statistics.median(t[ours]), 1)}
-                row[key]["ratio"] = round(row[key]["imagemagick_ms"] / row[key]["bloodmagick_ms"], 2)
+                before = statistics.median(t[ref])
+                after = statistics.median(t[ours])
+                row[key] = {key_ms: round(before, 1), "bloodmagick_ms": round(after, 1)}
+                row[key]["ratio"] = round(row[key][key_ms] / row[key]["bloodmagick_ms"], 2)
+                if a.baseline and after > before * 1.05:
+                    regressions.append(f"{key} {line}: {before:.2f} to {after:.2f} ms")
             rows.append(row)
             o, m = row["one"], row["all"]
-            print(f"{o['imagemagick_ms']:8.0f} {o['bloodmagick_ms']:8.0f} {o['ratio']:7.2f}x  {m['imagemagick_ms']:8.0f} {m['bloodmagick_ms']:8.0f} {m['ratio']:7.2f}x  {line}", flush=True)
+            print(f"{o[key_ms]:8.0f} {o['bloodmagick_ms']:8.0f} {o['ratio']:7.2f}x  {m[key_ms]:8.0f} {m['bloodmagick_ms']:8.0f} {m['ratio']:7.2f}x  {line}", flush=True)
         for key in ("one", "all"):
             r = [x[key]["ratio"] for x in rows]
             print(f"{key}: median {statistics.median(r):.2f}x, from {min(r):.2f}x to {max(r):.2f}x")
         if a.json:
-            with open("/proc/cpuinfo") as f:
-                cpu = next(l.split(":")[1].strip() for l in f if l.startswith("model name"))
-            version = subprocess.run([ref, "-version"], capture_output=True, text=True).stdout.splitlines()[0]
+            cpu = platform.machine()
+            if affinity:
+                with open("/proc/cpuinfo") as f:
+                    cpu = next((l.split(":")[1].strip() for l in f if l.startswith("model name")), cpu)
+            version = ref if a.baseline else subprocess.run([ref, "-version"], capture_output=True, text=True).stdout.splitlines()[0]
             with open(a.json, "w") as f:
-                json.dump({"cpu": cpu, "cores": cores, "runs": a.runs, "reference": version, "inputs": sizes, "cases": rows}, f, indent=1)
+                json.dump({"cpu": cpu, "cores": cores, "single": single, "runs": a.runs, "reference": version, "inputs": sizes, "cases": rows}, f, indent=1)
+        if regressions:
+            raise SystemExit("Over 5% slower:\n" + "\n".join(regressions))
 
 
 if __name__ == "__main__":

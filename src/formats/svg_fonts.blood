@@ -45,10 +45,12 @@ priv fn svg_face(files: Map<str, str>, family: str, req: incantation.svg.Request
     .None
 }
 
-priv fn svg_fonts(d: [u8], vp: incantation.svg.Viewport, s: Settings) -> incantation.svg.TextPaths needs { std.sys.Fs, std.sys.Env } fails { Stop } {
-    let plan = incantation.svg.plan_text(d, vp.ref_w, vp.ref_h, incantation.svg.Options {
+priv fn svg_fonts(d: [u8], vp: incantation.svg.Viewport, s: Settings) -> incantation.svg.TextPaths needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { Stop } {
+    let options = incantation.svg.Options {
+        max_pixels: s.limits.area,
         max_layer_bytes: s.limits.ram_ceiling(), time_ns: s.limits.time_ns,
-    }) catch { e => { fail svg_text_failure(e) } }
+    }
+    let plan = incantation.svg.plan_text(d, vp.ref_w, vp.ref_h, options) catch { e => { fail svg_text_failure(e) } }
     let dir = s.define("svg:font-dir")
     let paths: Vec<str> = []
     if dir == "" { paths = all_fonts() }
@@ -81,7 +83,7 @@ priv fn svg_fonts(d: [u8], vp: incantation.svg.Viewport, s: Settings) -> incanta
                     if data.len() > remaining { fail Stop.Say("SVG: font memory limit exceeded") }
                     remaining -= data.len()
                     loaded.insert(path.clone(), fonts.len())
-                    fonts.push(load_font(move data, s.limits)?)
+                    fonts.push(load_font(move data, s.limits, true)?)
                 }
                 if loaded.get_cloned(path) is .Some(index) { ids.push(index) }
                 break
@@ -89,10 +91,23 @@ priv fn svg_fonts(d: [u8], vp: incantation.svg.Viewport, s: Settings) -> incanta
         }
         choices.push(move ids)
     }
-    incantation.svg.outline_text(plan, fonts.view_of(), vp.root_tf.max_scale(), |req: u64, code: u32| -> Option<u64> {
+    let text = incantation.svg.outline_text(plan, fonts.view_of(), vp.root_tf.max_scale(), |req: u64, code: u32| -> Option<u64> {
         for index in choices[req] {
             if fonts[index].glyph(code) != 0 { return .Some(index) }
         }
         .None
     }) catch { e => { fail svg_text_failure(e) } }
+    if !text.bitmaps.is_empty() {
+        s.limits.check_coder("PNG", "read")?
+        let start = std.perf.now_ns()
+        for i in 0..text.bitmaps.len() {
+            if std.perf.now_ns() - start >= s.limits.time_ns { fail Stop.Say("SVG: colour glyph time limit exceeded") }
+            s.limits.check_image(text.bitmaps[i].width, text.bitmaps[i].height, 4)?
+            let img = decode_png(text.bitmaps[i].png, s.limits)?
+            if img.w != text.bitmaps[i].width || img.h != text.bitmaps[i].height { fail Stop.Say("SVG: invalid bitmap glyph dimensions") }
+            let rgba = to_rgba8(img)
+            text.supply_bitmap(i, rgba.pixels, options) catch { _ => { fail Stop.Say("SVG: colour glyph resource limit exceeded") } }
+        }
+    }
+    text
 }

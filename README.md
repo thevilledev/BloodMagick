@@ -38,9 +38,11 @@ See [docs/c-ffi.md](docs/c-ffi.md) for the API overview, ownership rules, and ex
 ## What it does
 
 - Read and write PNG, JPEG (including CMYK), WebP, GIF, TIFF, BMP, ICO, QOI, MIFF and PNM.
-- Read [SVG paths, horizontal text, gradients, patterns, clips and masks](docs/compatibility.md#svg-input),
+- Read [SVG paths, text, gradients, patterns, clips and masks](docs/compatibility.md#svg-input),
   read flattened PSD images, and write PDF. SVG supports embedded raster
-  images and a subset of filters. External images and complex text are refused.
+  images and a subset of filters. Text includes implicit bidirectional ordering,
+  Arabic joining, basic Devanagari, vertical runs and PNG colour emoji.
+  External images, explicit bidi controls and other Indic scripts are refused.
   See the compatibility list for other restrictions.
 - Resize, crop, rotate, change colours, convert ICC profiles, draw, add text and edit animations.
 

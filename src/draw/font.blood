@@ -1,8 +1,8 @@
 /// The application owns font selection, policy checks and file access.
 namespace bloodmagick
 
-priv fn load_font(move d: Vec<u8>, limits: Limits) -> incantation.font.Font fails { Stop } {
-    let opts = incantation.font.Options { max_bytes: std.num.min(limits.ram_ceiling(), 134_217_728) }
+priv fn load_font(move d: Vec<u8>, limits: Limits, script_layout: bool = false) -> incantation.font.Font fails { Stop } {
+    let opts = incantation.font.Options { script_layout, max_bytes: std.num.min(limits.ram_ceiling(), 134_217_728) }
     incantation.font.load_with(move d, opts) catch {
         incantation.font.Error.InvalidFont => { fail Stop.Say("not a usable TrueType or OpenType font") },
         incantation.font.Error.LimitExceeded => { fail Stop.Say("font exceeds resource limit") },
