@@ -62,11 +62,11 @@ priv fn svg_valid_override(key: str, value: str) -> bool {
     if key != "fill" && key != "stroke" && key != "color" && key != "stop-color" { return true }
     let lower = std.text.ascii_lower_str(value)
     if lower == "inherit" || lower == "currentcolor" || svg_hsl(lower) { return true }
-    let span = svg.Span { start: 0, end: value.len() }
+    let span = incantation.svg.Span { start: 0, end: value.len() }
     if key == "fill" || key == "stroke" {
-        return svg.parse_paint(std.bytes.of_str(value), span).is_some()
+        return incantation.svg.parse_paint(std.bytes.of_str(value), span).is_some()
     }
-    svg.parse_color(std.bytes.of_str(value), span).is_some()
+    incantation.svg.parse_color(std.bytes.of_str(value), span).is_some()
 }
 
 priv fn svg_css_fallback(raw: str) -> bool {

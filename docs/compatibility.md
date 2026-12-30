@@ -34,6 +34,13 @@ name it with `-font`.
 
 ## SVG input
 
+The native renderer uses the incantation SVG parser and painter. It reads paths,
+basic shapes, transforms, nested viewports, group opacity, inline styles,
+solid fills, strokes, linear gradients and local references. SVG content cannot
+open files or fetch URLs. The font package reads TrueType and CFF outlines for
+`-annotate`, `-draw`, `label:` and `caption:`. Font selection and policy checks
+remain in BloodMagick.
+
 BloodMagick refuses SVGs that use clipping (`clip-path`), masks, filters, markers,
 `stroke-dasharray`, `mix-blend-mode`, `hsl()`/`hsla()` colours, or stylesheets with rules.
 It checks both presentation attributes and inline `style`. It also refuses `<text>`,
