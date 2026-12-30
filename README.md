@@ -1,5 +1,7 @@
 # bloodmagick
 
+[![BloodPkg](https://bloodpkg.org/badge/thevilledev/bloodmagick.svg)](https://bloodpkg.org/pkg/thevilledev/bloodmagick/)
+
 A fast stand-in for everyday ImageMagick, written in [Blood](https://github.com/anomalyco/blood).
 Use familiar commands from the CLI or embed the C library.
 
