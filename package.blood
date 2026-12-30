@@ -1,6 +1,7 @@
 Package {
     name: "bloodmagick"
     version: "0.2.0"
+    toolchain: "0.0.28"
     entry: "bloodmagick.main"
     deps: [
         Dep { name: "image", source: .Blood },

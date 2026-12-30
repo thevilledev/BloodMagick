@@ -8,7 +8,7 @@ Use familiar commands from the CLI or embed the C library.
 
 ## Get started
 
-You need Blood 0.0.25.
+You need Blood 0.0.28.
 
 ```sh
 blood pkg fetch
