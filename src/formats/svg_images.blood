@@ -1,0 +1,61 @@
+namespace bloodmagick
+
+priv fn svg_bitmap(bytes: [u8], limits: Limits) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    let kind = sniff(bytes)
+    limits.check_coder(kind, "read")?
+    match kind {
+        "PNG" => decode_png(bytes, limits)?,
+        "JPEG" => decode_jpeg(bytes, 8, limits)?,
+        "GIF" => {
+            let frames = decode_gif(bytes, limits)?
+            if frames.len() != 1 { fail Stop.Say("SVG: animated image isn't supported") }
+            frames.pop() catch { _ => { fail Stop.Say("SVG: empty GIF") } }
+        },
+        "SVG" => {
+            if std.bytes.find(bytes, 0, bytes.len, b"<image") < bytes.len || std.bytes.find(bytes, 0, bytes.len, b":image") < bytes.len {
+                fail Stop.Say("SVG: nested embedded image isn't supported")
+            }
+            let child = Settings { limits: limits.clone(), background: CLEAR }
+            let frames = decode_bytes(bytes, "svg", child)?
+            frames.pop() catch { _ => { fail Stop.Say("SVG: empty embedded document") } }
+        },
+        _ => { fail Stop.Say("SVG: embedded image format isn't supported") },
+    }
+}
+
+priv fn svg_images(data: [u8], limits: Limits, options: incantation.svg.Options) -> incantation.svg.Images needs { std.tasks.Tasks } fails { Stop } {
+    let images = incantation.svg.Images.new()
+    if std.bytes.find(data, 0, data.len, b"<image") == data.len &&
+        std.bytes.find(data, 0, data.len, b":image") == data.len { return images }
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+    let remaining = std.num.min(67108864u64, limits.ram_ceiling())
+    let count: u64 = 0
+    let start = if limits.time_ns == std.u64.MAX { 0 } else { std.perf.now_ns() }
+    loop {
+        let next = scanner.next() catch { _ => { fail Stop.Say("SVG: invalid XML") } }
+        let .Token { token } = next else { break }
+        if !(token.kind is .StartTag) && !(token.kind is .EmptyTag) { continue }
+        let buf = scanner.buffer()
+        if !std.bytes.eq(buf[token.local_start..token.name_end], b"image") { continue }
+        let href = token.attr_qualified(buf, "href")
+        if href.is_none() { href = token.attr_qualified(buf, "xlink:href") }
+        let .Some(a) = href else { continue }
+        let raw = a.value(buf).trim()
+        if !raw.starts_with("data:") { continue }
+        if limits.time_ns != std.u64.MAX && std.perf.now_ns() - start >= limits.time_ns { fail Stop.Say("SVG: image time limit exceeded") }
+        count += 1
+        if count > 128 || raw.len() > remaining { fail Stop.Say("SVG: image resource limit exceeded") }
+        remaining -= raw.len()
+        let comma = raw.find(",") catch { NotFound => { fail Stop.Say("SVG: invalid image data") } }
+        if !raw[0..comma].ends_with(";base64") { fail Stop.Say("SVG: non-base64 image isn't supported") }
+        let body = raw[comma + 1..raw.len()].clone().replace("\n", "").replace("\r", "").replace(" ", "").replace("\t", "")
+        let bytes = std.enc.base64_decode_vec(body, .Standard) catch { _ => { fail Stop.Say("SVG: invalid base64 image") } }
+        let img = svg_bitmap(bytes, limits)?
+        limits.check_image(img.w, img.h, 4)?
+        let rgba = to_rgba8(img)
+        images.add(token.local_start, img.w, img.h, rgba.pixels, options) catch { _ => { fail Stop.Say("SVG: decoded image exceeds resource limit") } }
+    }
+    images
+}
