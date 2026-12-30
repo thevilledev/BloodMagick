@@ -1,7 +1,7 @@
 # Checking BloodMagick
 
 For everyday changes, run the same Blood checks as [CI](../.github/workflows/ci.yml)
-from the repository root with Blood 0.0.25.
+from the repository root with Blood 0.0.28.
 
 ```sh
 blood pkg fetch
