@@ -1,0 +1,98 @@
+/// Only the application chooses directories. A document can name a family
+/// but never supplies a path, even when it contains a slash or an extension.
+namespace bloodmagick
+
+priv fn svg_text_failure(error: incantation.svg.TextError) -> Stop {
+    match error {
+        .Unsupported(name) => Stop.Say("SVG: $name isn't supported"),
+        .Missing(family) => Stop.Say("SVG: missing family or glyph in $family"),
+        .Invalid => Stop.Say("SVG: invalid text or font"),
+        .Limit => Stop.Say("SVG: text exceeds resource limit"),
+    }
+}
+
+priv fn svg_families(raw: str) -> Vec<str> {
+    let v = raw.trim()
+    if v.contains("/") || v.contains("\\") || v.contains(":") || v.contains("@") { return [] }
+    let name = plain_name(v)
+    match name {
+        "sansserif" | "systemui" => ["notosans", "dejavusans", "liberationsans", "arial"],
+        "serif" => ["notoserif", "dejavuserif", "liberationserif", "timesnewroman"],
+        "monospace" => ["notomono", "dejavusansmono", "liberationmono", "couriernew"],
+        "cursive" => ["yellowtail", "applechancery"],
+        "fantasy" => ["sedgwickavedisplay", "papyrus"],
+        _ => if name.is_empty() { [] } else { [name] },
+    }
+}
+
+priv fn svg_face(files: Map<str, str>, family: str, req: incantation.svg.Request) -> Option<str> {
+    let stretch = if req.stretch == "normal" { "" } else { plain_name(req.stretch) }
+    let weight = if req.weight < 150 { "thin" } else if req.weight < 250 { "extralight" }
+        else if req.weight < 350 { "light" } else if req.weight < 450 { "" }
+        else if req.weight < 550 { "medium" } else if req.weight < 650 { "semibold" }
+        else if req.weight < 750 { "bold" } else if req.weight < 850 { "extrabold" } else { "black" }
+    for width in [stretch, ""] {
+        for w in [weight.clone(), ""] {
+            let prefix = "$family$width$w"
+            if req.italic {
+                if files.get_cloned("${prefix}italic") is .Some(path) { return .Some(path) }
+                if files.get_cloned("${prefix}oblique") is .Some(path) { return .Some(path) }
+            }
+            if files.get_cloned("${prefix}regular") is .Some(path) { return .Some(path) }
+            if files.get_cloned(prefix) is .Some(path) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+priv fn svg_fonts(d: [u8], vp: incantation.svg.Viewport, s: Settings) -> incantation.svg.TextPaths needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    let plan = incantation.svg.plan_text(d, vp.ref_w, vp.ref_h, incantation.svg.Options {
+        max_layer_bytes: s.limits.ram_ceiling(), time_ns: s.limits.time_ns,
+    }) catch { e => { fail svg_text_failure(e) } }
+    let dir = s.define("svg:font-dir")
+    let paths: Vec<str> = []
+    if dir == "" { paths = all_fonts() }
+    else {
+        s.limits.check_path(dir, "read")?
+        font_files(dir, 0, mut paths)
+    }
+    let files: Map<str, str> = Map.new()
+    for path in paths {
+        let start = path.len()
+        while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+        let name = plain_name(path[start..path.len() - 4].clone())
+        if !files.contains(name) { files.insert(name, path.clone()) }
+    }
+    let fonts: Vec<incantation.font.Font> = []
+    let choices: Vec<Vec<u64>> = []
+    let loaded: Map<str, u64> = Map.new()
+    let remaining = std.num.min(s.limits.ram_ceiling(), 134_217_728)
+    let lookups: u64 = 0
+    for req in plan.requests {
+        let ids: Vec<u64> = []
+        for raw in req.family.split(",") {
+            for family in svg_families(raw) {
+                lookups += 1
+                if lookups > 16384 { fail Stop.Say("SVG: too many font requests") }
+                let .Some(path) = svg_face(files, family, req) else { continue }
+                if !loaded.contains(path) {
+                    if fonts.len() >= 32 { fail Stop.Say("SVG: too many fonts") }
+                    let data = s.limits.read_file(path)?
+                    if data.len() > remaining { fail Stop.Say("SVG: font memory limit exceeded") }
+                    remaining -= data.len()
+                    loaded.insert(path.clone(), fonts.len())
+                    fonts.push(load_font(move data, s.limits)?)
+                }
+                if loaded.get_cloned(path) is .Some(index) { ids.push(index) }
+                break
+            }
+        }
+        choices.push(move ids)
+    }
+    incantation.svg.outline_text(plan, fonts.view_of(), vp.root_tf.max_scale(), |req: u64, code: u32| -> Option<u64> {
+        for index in choices[req] {
+            if fonts[index].glyph(code) != 0 { return .Some(index) }
+        }
+        .None
+    }) catch { e => { fail svg_text_failure(e) } }
+}

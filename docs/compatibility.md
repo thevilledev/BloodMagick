@@ -51,17 +51,40 @@ masks and clip paths hide the target. Reference cycles produce an error.
 CSS basic-shape clips, external references for masks and clips, `transform-origin`
 on a clip definition, and clipping the root when both intrinsic dimensions are
 absent are refused. Clip geometry ignores paint, strokes, markers and filters.
-Text outlines cannot yet be used in a clip or mask.
+
+The CLI can paint horizontal `<text>` and nested `<tspan>` outlines, including
+inside masks and clips. It reads position and rotation lists, anchors,
+spacing, baseline shifts, common baseline values, `textLength`, decoration
+and `xml:space`. Text uses ordinary paint and stroke rules. A `<textPath>`
+can follow a local path with a start offset. The renderer measures the
+flattened curve at each glyph midpoint. Curved text, decorated spans and
+mixed font sizes can differ from other renderers. Percentage positions in
+nested SVGs use the outer viewport.
+
+Set `-define svg:font-dir=/path/to/fonts` before the input to restrict the
+catalogue to one directory tree. Otherwise the CLI searches installed fonts.
+It matches family, width, weight and style by filename, trying regular faces
+when variants are missing. Generic families use a fixed preference order
+starting with Noto Sans, Noto Serif or Noto Mono for the corresponding
+generic name. A missing glyph tries the next family in the list. If none
+fits, decoding stops with the requested family in the error. SVG names are
+never opened as paths. Font reads obey the application's path policy.
+
+The font package supports Latin or default OpenType pair positioning,
+mark-to-base attachment, ligatures and legacy kerning. Complex scripts,
+right-to-left and vertical layout, colour emoji, `tref`, nested text paths,
+stretching or reversing text on a path, and font shorthand are unsupported.
+The byte-only decoder has no font catalogue and refuses visible text.
 
 BloodMagick refuses SVGs that use filters, markers,
 `stroke-dasharray`, `mix-blend-mode`, `hsl()`/`hsla()` colours, or stylesheets with rules.
-It checks both presentation attributes and inline `style`. It also refuses `<text>`,
+It checks both presentation attributes and inline `style`. It also refuses
 `<image>`, `<switch>` and `<foreignObject>`, including content reached through local
 `<use>` references. Radial gradients and patterns are refused when used for fill or stroke.
 Plain shapes, linear gradients, unused definitions and `none` values still work.
 
 Put `-define svg:unsupported=ignore` **before** the input to request best-effort rendering.
-This skips the check; objects or effects may be missing from the result.
+This skips the check and font preparation. Text and other objects or effects may be missing from the result.
 
 ## Colour profiles
 

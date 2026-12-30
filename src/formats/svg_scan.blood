@@ -6,6 +6,7 @@ priv struct SvgScope {
     feature: str = ""
     children: Vec<u64> = []
     refs: Vec<str> = []
+    text: bool = false
     seen: bool = false
     seen_clip: bool = false
     clip_feature: str = ""
@@ -149,6 +150,11 @@ priv fn svg_attributes(token: xml.Token, buf: [u8]) -> Map<str, str> {
 }
 
 pub fn check_svg(data: [u8]) fails { Stop } {
+    let _ = scan_svg(data, false)?
+}
+
+priv fn scan_svg(data: [u8], allow_text: bool) -> bool fails { Stop } {
+    let needs_text = false
     let sc = xml.Scanner.new()
     sc.push(data)
     sc.finish()
@@ -207,8 +213,11 @@ pub fn check_svg(data: [u8]) fails { Stop } {
                 if open { stack.push((at, hsl_color)) }
                 match el {
                     "text" | "image" | "foreignObject" | "switch" | "radialGradient" | "pattern" => {
-                        scopes[at].feature = "<$el>"
-                        if el == "text" { scopes[at].clip_feature = "<text>" }
+                        if el == "text" && allow_text { scopes[at].text = true }
+                        else {
+                            scopes[at].feature = "<$el>"
+                            if el == "text" { scopes[at].clip_feature = "<text>" }
+                        }
                     },
                     "use" | "linearGradient" => {
                         let href = token.attr_qualified(buf, "href")
@@ -267,6 +276,7 @@ pub fn check_svg(data: [u8]) fails { Stop } {
             scopes[i].seen = true
             if !scopes[i].feature.is_empty() { fail Stop.Say("SVG: ${scopes[i].feature} isn't supported") }
         }
+        if scopes[i].text { needs_text = true }
         for child in scopes[i].children { pending.push((child, clipping)) }
         for key in scopes[i].refs {
             if clipping && (key.starts_with("mask:") || key.starts_with("paint:")) { continue }
@@ -274,4 +284,5 @@ pub fn check_svg(data: [u8]) fails { Stop } {
             pending.push((target, clipping || key.starts_with("clip-path:")))
         }
     }
+    needs_text
 }

@@ -204,6 +204,10 @@ priv fn pattern(name: str, w: u64, h: u64) -> Image fails { Stop } {
 
 /// Turns the bytes of a file into images.
 pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
+    decode_prepared(d, prefix, s, incantation.svg.TextPaths.new(), false)?
+}
+
+priv fn decode_prepared(d: [u8], prefix: str, s: Settings, move text: incantation.svg.TextPaths, checked: bool) -> Vec<Image> needs { std.tasks.Tasks } fails { Stop } {
     match prefix {
         "gray" | "graya" | "rgb" | "rgba" | "bgr" | "bgra" => {
             s.limits.check_coder(prefix, "read")?
@@ -245,7 +249,7 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
             [from_rgba8(px.pixels, px.w.to_u64(), px.h.to_u64(), false, true)]
         },
         "PPM" | "PGM" | "PAM" => [decode_pnm(d, s.limits) catch { e => { fail Stop.Say(pnm_text(e)) } }],
-        "SVG" => [decode_svg(d, s)?],
+        "SVG" => [decode_svg(d, s, move text, checked)?],
         _ => { fail Stop.Say("no decode delegate for this image format") },
     }
     s.limits.check_list_length(out.len())?
@@ -257,8 +261,7 @@ pub fn decode_bytes(d: [u8], prefix: str, s: Settings) -> Vec<Image> needs { std
     out
 }
 
-priv fn decode_svg(d: [u8], s: Settings) -> Image needs { std.tasks.Tasks } fails { Stop } {
-    if s.define("svg:unsupported") != "ignore" { check_svg(d)? }
+priv fn svg_size(d: [u8], s: Settings) -> (u64, u64, incantation.svg.Viewport) fails { Stop } {
     let z = size_of(s.size)?
     let w = z.0
     let h = z.1
@@ -271,12 +274,18 @@ priv fn decode_svg(d: [u8], s: Settings) -> Image needs { std.tasks.Tasks } fail
     let cw = if w > 0 { w } else { vp.width }
     let ch = if h > 0 { h } else { vp.height }
     if cw > 0 && ch > 0 { s.limits.check_image(cw, ch, 4)? }
+    (w, h, vp)
+}
+
+priv fn decode_svg(d: [u8], s: Settings, move text: incantation.svg.TextPaths, checked: bool) -> Image needs { std.tasks.Tasks } fails { Stop } {
+    if !checked && s.define("svg:unsupported") != "ignore" { check_svg(d)? }
+    let (w, h, _) = svg_size(d, s)?
     let options = incantation.svg.Options {
         max_pixels: s.limits.area
         max_layer_bytes: std.num.min(s.limits.ram_ceiling(), 536_870_912)
         time_ns: s.limits.time_ns
     }
-    let r = incantation.svg.render_with(d, w, h, options) catch {
+    let r = incantation.svg.render_text(d, w, h, options, move text) catch {
         incantation.paint.Error.LimitExceeded => { fail Stop.Say("SVG: XML, rendering work, memory or time limit exceeded") },
         e => { fail Stop.Say("SVG: ${incantation.svg.error_message(e)}") },
     }
@@ -463,7 +472,18 @@ pub fn read_images(arg: str, s: Settings) -> Vec<Image> needs { std.tasks.Tasks,
     } else {
         s.limits.read_file(n.path)?
     }
-    let all = decode_bytes(bytes, n.prefix, s) catch { Stop.Say(t) => { fail Stop.Say("$t '${n.path}'") } }
+    let text = incantation.svg.TextPaths.new()
+    let checked = false
+    if sniff(bytes) == "SVG" && s.define("svg:unsupported") != "ignore" &&
+        (std.bytes.find(bytes, 0, bytes.len(), b"<text") < bytes.len() || std.bytes.find(bytes, 0, bytes.len(), b":text") < bytes.len()) {
+        s.limits.check_coder("SVG", "read")?
+        if scan_svg(bytes, true)? {
+            let (_, _, viewport) = svg_size(bytes, s)?
+            text = svg_fonts(bytes, viewport, s)?
+        }
+        checked = true
+    }
+    let all = decode_prepared(bytes, n.prefix, s, move text, checked) catch { Stop.Say(t) => { fail Stop.Say("$t '${n.path}'") } }
     for k in 0..all.len() {
         all[k].meta.file = n.path.clone()
         all[k].meta.scene = k

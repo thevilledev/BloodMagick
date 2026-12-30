@@ -60,7 +60,9 @@ def main():
             ref = svg.with_suffix(".png")
             width, height = size(ref.read_bytes())
             key = str(svg.relative_to(tests))
-            case = measure(args.executable, ref, ["-size", f"{width}x{height}", str(svg)])
+            case = measure(args.executable, ref, [
+                "-define", f"svg:font-dir={args.suite / 'fonts'}",
+                "-size", f"{width}x{height}", str(svg)])
             results[key] = case
             counts[case["result"]] += 1
         print(group.name, sum(counts.values()), dict(counts), flush=True)
