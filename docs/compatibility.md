@@ -41,7 +41,19 @@ open files or fetch URLs. The font package reads TrueType and CFF outlines for
 `-annotate`, `-draw`, `label:` and `caption:`. Font selection and policy checks
 remain in BloodMagick.
 
-BloodMagick refuses SVGs that use clipping (`clip-path`), masks, filters, markers,
+Local `url(#id)` references support masks and clip paths on shapes and groups.
+Masks use luminance times alpha by default. The renderer also supports
+`mask-type="alpha"`, `maskUnits`, `maskContentUnits`, the mask region and nested
+masks. Clip paths combine shapes and support `clip-rule`, `clipPathUnits`,
+transforms and nested clipping. Missing references have no effect. Empty
+masks and clip paths hide the target. Reference cycles produce an error.
+
+CSS basic-shape clips, external references for masks and clips, `transform-origin`
+on a clip definition, and clipping the root when both intrinsic dimensions are
+absent are refused. Clip geometry ignores paint, strokes, markers and filters.
+Text outlines cannot yet be used in a clip or mask.
+
+BloodMagick refuses SVGs that use filters, markers,
 `stroke-dasharray`, `mix-blend-mode`, `hsl()`/`hsla()` colours, or stylesheets with rules.
 It checks both presentation attributes and inline `style`. It also refuses `<text>`,
 `<image>`, `<switch>` and `<foreignObject>`, including content reached through local

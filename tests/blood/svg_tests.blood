@@ -12,7 +12,7 @@ priv fn svg_result(body: str, ignore: bool = false) -> str needs { std.tasks.Tas
 test "SVG refuses unsupported presentation attributes and inline styles" {
     provide { std.tasks.PoolTasks } {
         for (key, value, feature) in [
-            ("clip-path", "url(#x)", "clip-path"), ("mask", "url(#x)", "mask"),
+            ("clip-path", "circle(10px)", "clip-path"), ("mask", "url(other.svg#x)", "mask"),
             ("filter", "url(#x)", "filter"), ("stroke-dasharray", "2 3", "stroke-dasharray"),
             ("fill", "hsl(20,50%,50%)", "hsl()"), ("stroke", "HSL(90,70%,30%)", "hsl()"),
         ] {
@@ -82,7 +82,7 @@ test "SVG follows use references through groups and nested definitions" {
         assert svg_result("<style>rect &#123; fill: red }</style>") == "SVG: <style> isn't supported"
         assert svg_result("<defs><text id='t'>x</text></defs><use href='#t'/>") == "SVG: <text> isn't supported"
         assert svg_result("<use xlink:href='#a'/><defs><g id='a'><use href='#b'/></g><g id='b'><image/></g></defs>") == "SVG: <image> isn't supported"
-        assert svg_result("<defs><g id='a'><use href='#a'/><path style='mask:url(#x)'/></g></defs><use href='#a'/>") == "SVG: mask isn't supported"
+        assert svg_result("<defs><g id='a'><use href='#a'/><path style='mask:url(#x)'/></g></defs><use href='#a'/>") == ""
     }
 }
 
@@ -98,4 +98,30 @@ test "SVG accepts supported paints, inert content and explicit best effort" {
         assert svg_result("<title>Test</title><metadata><style>.a{}</style><image/></metadata><desc><text/></desc><style> </style>$shape") == ""
         assert svg_result("<text>x</text>$shape", true) == ""
     }
+}
+
+test "SVG follows mask and clip references and keeps unsupported descendants visible to the scanner" {
+    provide { std.tasks.PoolTasks } {
+        assert svg_result("<mask id='m'><rect width='4' height='8' fill='white'/></mask><g mask='url(#m)'><rect width='8' height='8'/></g>") == ""
+        assert svg_result("<clipPath id='a'><text>test</text></clipPath><rect clip-path='url(#a)'/>") == "SVG: <text> isn't supported"
+        assert svg_result("<mask id='a'><image/></mask><rect style='mask:url(#a)'/>") == "SVG: <image> isn't supported"
+        assert svg_result("<rect mask='url(https://example.org/a.svg#m)'/>") == "SVG: mask isn't supported"
+        assert svg_result("<rect clip-path='circle(20px)'/>") == "SVG: clip-path isn't supported"
+    }
+}
+
+test "clip geometry ignores paint without hiding unsupported visible uses" {
+    provide { std.tasks.PoolTasks } {
+        let clip = "<clipPath id='a'><path id='p' d='M0 0h8v8z' filter='url(#f)' marker-start='url(#m)'/></clipPath>"
+        assert svg_result("$clip<rect width='8' height='8' clip-path='url(#a)'/>") == ""
+        assert svg_result("$clip<use href='#p'/>").contains("isn't supported")
+        assert svg_result("<mask id='m' mask='url(#m)'><rect width='8' height='8'/></mask><rect width='8' height='8' mask='url(#m)'/>") == "SVG: cyclic mask or clip-path reference"
+    }
+}
+
+test "root clipping requires an explicit viewport when its reference resolves" {
+    let absent = "<svg viewBox='0 0 2 2' clip-path='url(#clip)'/>"
+    assert (try check_svg(absent)).is_ok()
+    let clipped = "<svg viewBox='0 0 2 2' clip-path='url(#clip)'><clipPath id='clip'><rect width='1' height='1'/></clipPath></svg>"
+    assert (try check_svg(clipped)).is_err()
 }
